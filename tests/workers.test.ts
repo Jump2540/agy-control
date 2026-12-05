@@ -560,8 +560,25 @@ test('Automatic Provisioner generates non-plaintext setup scripts, enforces 3-ga
   assert.match(setupScript, /icacls/);
   assert.match(setupScript, /Register-ScheduledTask/);
   assert.match(setupScript, /AGY_WORKER_ROLE=worker/);
+  assert.match(setupScript, /AGY_CONTROL_APP_HTML/);
+  assert.match(setupScript, /shared-dist/);
+  assert.match(setupScript, /gateway\.json/);
   await fs.rm(winPlan.plan!.scriptPath!, { force: true }).catch(() => undefined);
   await coord.engine.removeManagedWorker(winPlan.workerId);
+
+  // 1b. Provision wsl2-distro plan -> turnkey setup-wsl.sh & clean cleanup
+  const wslPlan = await coord.engine.provisionWorker({
+    alias: 'WSL2 Ubuntu B',
+    envType: 'wsl2-distro',
+    targetDistroOrHost: 'Ubuntu-24.04',
+  });
+  const wslShPath = path.join(wslPlan.dataDir, 'setup-wsl.sh');
+  const wslSh = await fs.readFile(wslShPath, 'utf8');
+  assert.match(wslSh, /antigravity\.google\/cli\/install\.sh/);
+  assert.match(wslSh, /AGY_WORKER_ROLE=worker/);
+  assert.match(wslSh, /AGY_CONTROL_APP_HTML/);
+  assert.match(wslSh, /chmod 600/);
+  await coord.engine.removeManagedWorker(wslPlan.workerId);
 
   // 2. Peer Worker with SAME OS user + host -> MUST FAIL 3-gate isolation verification!
   const sharedPeerState: MockFullWorkerState = {
@@ -697,16 +714,20 @@ test('Live Host Non-Destructive Headless CLI Check (agy --version / acp --stdio 
   }
 
   const ver = await new Promise<string>((resolve) => {
-    const child = spawn(cli, ['--version'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn(cli, ['--version'], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
     let out = '';
     child.stdout.on('data', (d: Buffer) => {
       out += d.toString('utf8');
     });
     child.on('close', () => resolve(out.trim()));
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       child.kill();
       resolve(out.trim());
-    }, 8000);
+    }, 20_000);
+    timer.unref();
   });
   assert.ok(ver.length > 0, 'Installed agy CLI must return version non-destructively');
 });

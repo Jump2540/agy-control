@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import type {
   AgyEventType,
   HostProvisioningDiagnostics,
@@ -35,7 +36,54 @@ import {
   launchElevatedSetupPrompt,
   probeHostProvisioningDiagnostics,
   probeWindowsUserAndTaskState,
+  windowsProgramDataWorkerDir,
 } from './worker-provisioner.js';
+
+const execFileAsync = promisify(execFile);
+
+async function sealWorkerToken(token: string): Promise<string> {
+  if (process.platform === 'win32' && process.env.AGY_FAST_DIAGNOSTICS !== '1') {
+    try {
+      const b64 = Buffer.from(token, 'utf8').toString('base64');
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `Add-Type -AssemblyName System.Security; $b=[Convert]::FromBase64String('${b64}'); [Convert]::ToBase64String([System.Security.Cryptography.ProtectedData]::Protect($b,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser))`,
+        ],
+        { timeout: 6000, windowsHide: true },
+      );
+      const enc = stdout.trim();
+      if (enc) return `dpapi:${enc}`;
+    } catch {
+      // fallback cleanly if DPAPI unavailable in current context
+    }
+  }
+  return token;
+}
+
+async function unsealWorkerToken(stored: string): Promise<string> {
+  if (!stored.startsWith('dpapi:')) return stored;
+  const enc = stored.slice('dpapi:'.length).trim();
+  if (process.platform !== 'win32' || !enc) return '';
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `Add-Type -AssemblyName System.Security; $b=[Convert]::FromBase64String('${enc}'); [Text.Encoding]::UTF8.GetString([System.Security.Cryptography.ProtectedData]::Unprotect($b,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser))`,
+      ],
+      { timeout: 6000, windowsHide: true },
+    );
+    return stdout.trim();
+  } catch {
+    return '';
+  }
+}
 
 const WORKERS_FILE = 'workers-registry.json';
 const WORKER_SECRETS_FILE = 'worker-secrets.json';
@@ -318,7 +366,14 @@ export class WorkerLifecycleManager {
       accountsFile(paths, WORKER_SECRETS_FILE),
       {},
     );
-    return raw.tokens && typeof raw.tokens === 'object' ? raw.tokens : {};
+    const map = raw.tokens && typeof raw.tokens === 'object' ? raw.tokens : {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(map)) {
+      if (typeof v === 'string' && v) {
+        out[k] = await unsealWorkerToken(v);
+      }
+    }
+    return out;
   }
 
   private async saveWorkerToken(
@@ -326,16 +381,24 @@ export class WorkerLifecycleManager {
     workerId: string,
     token: string,
   ): Promise<void> {
-    const tokens = await this.readWorkerTokens(paths);
-    tokens[workerId] = token;
-    await writeJsonAtomic(accountsFile(paths, WORKER_SECRETS_FILE), { tokens });
+    const raw = await readJsonFile<Partial<WorkerSecretsFile>>(
+      accountsFile(paths, WORKER_SECRETS_FILE),
+      {},
+    );
+    const existingRaw = raw.tokens && typeof raw.tokens === 'object' ? { ...raw.tokens } : {};
+    existingRaw[workerId] = await sealWorkerToken(token);
+    await writeJsonAtomic(accountsFile(paths, WORKER_SECRETS_FILE), { tokens: existingRaw });
   }
 
   private async deleteWorkerToken(paths: AntigravityPaths, workerId: string): Promise<void> {
-    const tokens = await this.readWorkerTokens(paths);
-    if (workerId in tokens) {
-      delete tokens[workerId];
-      await writeJsonAtomic(accountsFile(paths, WORKER_SECRETS_FILE), { tokens });
+    const raw = await readJsonFile<Partial<WorkerSecretsFile>>(
+      accountsFile(paths, WORKER_SECRETS_FILE),
+      {},
+    );
+    const existingRaw = raw.tokens && typeof raw.tokens === 'object' ? { ...raw.tokens } : {};
+    if (workerId in existingRaw) {
+      delete existingRaw[workerId];
+      await writeJsonAtomic(accountsFile(paths, WORKER_SECRETS_FILE), { tokens: existingRaw });
     }
   }
 
@@ -555,76 +618,87 @@ export class WorkerLifecycleManager {
       diagnostics: diag,
     });
 
-    const effectiveToken =
-      input.envType === 'remote-peer' && input.peerToken?.trim()
-        ? input.peerToken.trim()
-        : bearerToken;
-    await this.saveWorkerToken(paths, workerId, effectiveToken);
+    try {
+      const effectiveToken =
+        input.envType === 'remote-peer' && input.peerToken?.trim()
+          ? input.peerToken.trim()
+          : bearerToken;
+      await this.saveWorkerToken(paths, workerId, effectiveToken);
 
-    const now = new Date().toISOString();
-    const rec: ManagedWorkerRecord = {
-      workerId,
-      runtimeId: null,
-      alias,
-      envType: input.envType,
-      osUser: plan.targetOsUser,
-      distroOrHost: plan.targetDistroOrHost,
-      bindHost: plan.bindHost,
-      port: plan.port,
-      workerUrl: plan.workerUrl,
-      dataDir: plan.dataDir,
-      taskName: plan.taskName,
-      autoStartAtBoot: Boolean(input.autoStartAtBoot),
-      lazyStart: Boolean(input.lazyStart),
-      idleTimeoutMinutes: input.idleTimeoutMinutes ?? 0,
-      lifecycleState:
-        input.envType === 'remote-peer'
-          ? 'awaiting_oauth'
-          : plan.requiresAdminApproval
-            ? 'awaiting_admin_approval'
-            : 'provisioning',
-      authVerified: false,
-      isolationVerified: false,
-      modelCallVerified: false,
-      supportsAutoSwitch: false,
-      verifiedEmail: null,
-      expectedEmail: input.expectedEmail?.trim() || null,
-      userTierName: null,
-      lastModelCheckAt: null,
-      lastModelResponsePreview: null,
-      tokenPreview: maskToken(effectiveToken),
-      telemetry: null,
-      plan,
-      lastIdleActiveAt: now,
-      lastRestartAt: null,
-      restartCount: 0,
-      lastError: null,
-      createdAt: now,
-      updatedAt: now,
-    };
+      const now = new Date().toISOString();
+      const rec: ManagedWorkerRecord = {
+        workerId,
+        runtimeId: null,
+        alias,
+        envType: input.envType,
+        osUser: plan.targetOsUser,
+        distroOrHost: plan.targetDistroOrHost,
+        bindHost: plan.bindHost,
+        port: plan.port,
+        workerUrl: plan.workerUrl,
+        dataDir: plan.dataDir,
+        taskName: plan.taskName,
+        autoStartAtBoot: Boolean(input.autoStartAtBoot),
+        lazyStart: Boolean(input.lazyStart),
+        idleTimeoutMinutes: input.idleTimeoutMinutes ?? 0,
+        lifecycleState:
+          input.envType === 'remote-peer'
+            ? 'awaiting_oauth'
+            : plan.requiresAdminApproval
+              ? 'awaiting_admin_approval'
+              : 'provisioning',
+        authVerified: false,
+        isolationVerified: false,
+        modelCallVerified: false,
+        supportsAutoSwitch: false,
+        verifiedEmail: null,
+        expectedEmail: input.expectedEmail?.trim() || null,
+        userTierName: null,
+        lastModelCheckAt: null,
+        lastModelResponsePreview: null,
+        tokenPreview: maskToken(effectiveToken),
+        telemetry: null,
+        plan,
+        lastIdleActiveAt: now,
+        lastRestartAt: null,
+        restartCount: 0,
+        lastError: null,
+        createdAt: now,
+        updatedAt: now,
+      };
 
-    existing.push(rec);
-    await this.writeWorkers(paths, existing);
+      existing.push(rec);
+      await this.writeWorkers(paths, existing);
 
-    await this.emitEventFn(
-      'worker.provisioned',
-      `Worker 프로비저닝 계획 생성: ${rec.alias} (${rec.envType}, ${rec.workerUrl})`,
-      {
-        workerId: rec.workerId,
-        envType: rec.envType,
-        requiresAdminApproval: plan.requiresAdminApproval,
-      },
-    );
+      await this.emitEventFn(
+        'worker.provisioned',
+        `Worker 프로비저닝 계획 생성: ${rec.alias} (${rec.envType}, ${rec.workerUrl})`,
+        {
+          workerId: rec.workerId,
+          envType: rec.envType,
+          requiresAdminApproval: plan.requiresAdminApproval,
+        },
+      );
 
-    if (input.launchUac && plan.scriptPath) {
-      await launchElevatedSetupPrompt(plan.scriptPath);
+      if (input.launchUac && plan.scriptPath) {
+        await launchElevatedSetupPrompt(plan.scriptPath).catch((err) => {
+          rec.lastError = `UAC 관리자 승인 취소 또는 실행 실패: ${
+            err instanceof Error ? err.message : String(err)
+          }`;
+        });
+      }
+
+      if (input.envType === 'remote-peer') {
+        return this.checkWorkerActivation(workerId).catch(() => rec);
+      }
+
+      return rec;
+    } catch (err) {
+      // Atomic rollback on provisioning failure before Worker record persists
+      await this.deleteWorkerToken(paths, workerId).catch(() => undefined);
+      await fs.rm(plan.dataDir, { recursive: true, force: true }).catch(() => undefined);
+      throw err;
     }
-
-    if (input.envType === 'remote-peer') {
-      return this.checkWorkerActivation(workerId).catch(() => rec);
-    }
-
-    return rec;
   }
 
   /**
@@ -1048,6 +1122,11 @@ export class WorkerLifecycleManager {
     if (worker.dataDir && worker.dataDir.includes(`${path.sep}workers${path.sep}`)) {
       await fs.rm(worker.dataDir, { recursive: true, force: true }).catch(() => undefined);
     }
+    if (worker.envType === 'windows-local-user') {
+      await fs
+        .rm(windowsProgramDataWorkerDir(worker.workerId), { recursive: true, force: true })
+        .catch(() => undefined);
+    }
 
     await this.emitEventFn('worker.removed', `Worker 제거됨: ${worker.alias}`, { workerId });
     return { removedWorkerId: workerId };
@@ -1144,6 +1223,22 @@ export class WorkerLifecycleManager {
     const worker = list.find((w) => w.workerId === workerId);
     if (!worker) throw new Error(`Worker를 찾을 수 없습니다: ${workerId}`);
     if (worker.envType === 'windows-local-user') {
+      const { gatewayScriptPath, uiHtmlPath } = await this.resolveGatewayBundlePaths(paths);
+      const sharedDistDir = path.join(
+        path.dirname(path.dirname(windowsProgramDataWorkerDir(workerId))),
+        'shared-dist',
+      );
+      try {
+        await fs.mkdir(path.join(sharedDistDir, 'ui'), { recursive: true });
+        if (await pathExists(gatewayScriptPath)) {
+          await fs.copyFile(gatewayScriptPath, path.join(sharedDistDir, 'gateway.mjs'));
+        }
+        if (await pathExists(uiHtmlPath)) {
+          await fs.copyFile(uiHtmlPath, path.join(sharedDistDir, 'ui', 'index.html'));
+        }
+      } catch {
+        // Admin-owned shared-dist may require UAC if ACL doesn't allow overwrite by standard user
+      }
       return await this.restartWorker(workerId);
     }
     return await this.checkWorkerActivation(workerId);

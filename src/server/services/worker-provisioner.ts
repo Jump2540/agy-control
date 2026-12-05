@@ -437,6 +437,11 @@ function workerBaseDir(paths: AntigravityPaths, workerId: string): string {
   return path.join(paths.pluginDataDir, 'workers', workerId);
 }
 
+export function windowsProgramDataWorkerDir(workerId: string): string {
+  const progData = process.env.ProgramData?.trim() || 'C:\\ProgramData';
+  return path.join(progData, 'AGYControl', 'workers', workerId);
+}
+
 /**
  * Generates provisioning artifacts, strict 127.0.0.1 Gateway config, high-entropy
  * worker Bearer token, UAC elevation script (when OS/WSL feature changes are needed),
@@ -486,7 +491,8 @@ export async function createWorkerProvisioningArtifacts(
       : null;
 
   // Stage Worker Gateway config cleanly with strict loopback bind & worker role metadata
-  await writeJsonAtomic(path.join(pluginDataSubdir, 'gateway.json'), {
+  const stagedGatewayJsonPath = path.join(pluginDataSubdir, 'gateway.json');
+  await writeJsonAtomic(stagedGatewayJsonPath, {
     host: bindHost,
     port: input.port,
     token: bearerToken,
@@ -509,59 +515,85 @@ export async function createWorkerProvisioningArtifacts(
     requiresAdminApproval = !input.diagnostics.isAdmin;
     adminApprovalReason = userExists
       ? `기존 Windows 사용자 '${osUser}' 전용 작업 스케줄러 등록 및 NTFS 폴더 격리 권한 부여에 1회 관리자(UAC) 승인이 필요합니다.`
-      : `새 독립 Windows 사용자 '${osUser}' 생성, 전용 프로필 디렉터리 ACL 격리 및 백그라운드 실행 작업 등록에 1회 관리자(UAC) 승인이 필요합니다 (재부팅 불필요).`;
+      : `새 독립 Windows 사용자 '${osUser}' 생성, ProgramData 전용 프로필 ACL 격리 및 백그라운드 실행 작업 등록에 1회 관리자(UAC) 승인이 필요합니다 (재부팅 불필요).`;
 
     const nodeBin = process.execPath;
-    const targetCliDir = `C:\\Users\\${osUser}\\AppData\\Local\\agy\\bin`;
     const localCliSrc = input.agyCliPath || '';
+    const progDataRoot = windowsProgramDataWorkerDir(input.workerId);
+    const progDataBase = path.dirname(path.dirname(progDataRoot));
+    const sharedDistDir = path.join(progDataBase, 'shared-dist');
+    const sharedCliDir = path.join(progDataBase, 'shared-cli');
     const bootTriggerBlock = input.autoStartAtBoot
       ? `$trStart = New-ScheduledTaskTrigger -AtStartup\n$triggers = @($trStart)`
       : `$triggers = @()`;
 
     scriptPreview = `# AGY Control v1.2.0 — Windows 독립 사용자 Worker 프로비저닝 스크립트
 # 1. OAuth 토큰·키링 복제 없음 / OS 평문 비밀번호 디스크 저장 없음 (Task Scheduler LSA 직접 암호화)
-# 2. Worker Gateway는 오직 127.0.0.1:${input.port} 루프백으로만 바인딩됩니다.
+# 2. C:\\ProgramData\\AGYControl 하위 전용 ACL 격리 (호스트 사용자 홈 디렉터리 접근 차단 유지)
+# 3. Worker Gateway는 오직 127.0.0.1:${input.port} 루프백으로만 바인딩됩니다.
 $ErrorActionPreference = 'Stop'
-$WorkerUser = '${osUser}'
-$WorkerDir  = '${dir.replace(/'/g, "''")}'
-$TaskName   = '${taskName}'
+$WorkerUser        = '${osUser}'
+$StagingDir        = '${dir.replace(/'/g, "''")}'
+$StagedGatewayJson = '${stagedGatewayJsonPath.replace(/'/g, "''")}'
+$WorkerRoot        = '${progDataRoot.replace(/'/g, "''")}'
+$WorkerPluginData  = Join-Path $WorkerRoot 'plugin_data'
+$SharedDistDir     = '${sharedDistDir.replace(/'/g, "''")}'
+$SharedUiDir       = Join-Path $SharedDistDir 'ui'
+$SharedCliDir      = '${sharedCliDir.replace(/'/g, "''")}'
+$TaskName          = '${taskName}'
 
 $existingUser = Get-LocalUser -Name $WorkerUser -ErrorAction SilentlyContinue
 if (-not $existingUser) {
-  Write-Host "[1/5] 새 Windows 독립 사용자 '$WorkerUser'의 비밀번호를 입력하세요 (LSA 보안 저장):"
+  Write-Host "[1/6] 새 Windows 독립 사용자 '$WorkerUser'의 비밀번호를 입력하세요 (LSA 보안 저장):"
   $pw = Read-Host -Prompt "Password for $WorkerUser" -AsSecureString
   New-LocalUser -Name $WorkerUser -Password $pw -FullName "AGY Control Worker ($WorkerUser)" -Description "Isolated Google Antigravity Worker Account" -PasswordNeverExpires | Out-Null
 } else {
   $pw = Read-Host -Prompt "Confirm password for $WorkerUser (Scheduled Task 실행 자격)" -AsSecureString
 }
-$cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\\$WorkerUser", $pw)
+$cred = New-Object System.Management.Automation.PSCredential("$($env:COMPUTERNAME)\\$WorkerUser", $pw)
 
-Write-Host "[2/5] Worker 디렉터리 NTFS 접근 권한 격리..."
-icacls $WorkerDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "$WorkerUser:(OI)(CI)F" | Out-Null
+Write-Host "[2/6] 공용 읽기 전용 Worker 런타임 번들 준비 (shared-dist / shared-cli)..."
+New-Item -ItemType Directory -Path $SharedUiDir -Force | Out-Null
+New-Item -ItemType Directory -Path $SharedCliDir -Force | Out-Null
+Copy-Item -Path '${input.gatewayScriptPath.replace(/'/g, "''")}' -Destination (Join-Path $SharedDistDir 'gateway.mjs') -Force
+if (Test-Path '${input.uiHtmlPath.replace(/'/g, "''")}') {
+  Copy-Item -Path '${input.uiHtmlPath.replace(/'/g, "''")}' -Destination (Join-Path $SharedUiDir 'index.html') -Force
+}
+icacls $SharedDistDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "Users:(OI)(CI)RX" | Out-Null
 
-Write-Host "[3/5] Worker 프로필 및 공식 agy.exe CLI 구성..."
-$UserLocalBin = "C:\\Users\\$WorkerUser\\AppData\\Local\\agy\\bin"
-if (-not (Test-Path $UserLocalBin)) { New-Item -ItemType Directory -Path $UserLocalBin -Force | Out-Null }
-if ('${localCliSrc.replace(/'/g, "''")}' -and (Test-Path '${localCliSrc.replace(/'/g, "''")}') -and -not (Test-Path "$UserLocalBin\\agy.exe")) {
-  Copy-Item -Path '${localCliSrc.replace(/'/g, "''")}' -Destination "$UserLocalBin\\agy.exe" -Force
+Write-Host "[3/6] 공식 agy.exe CLI 구성..."
+if ('${localCliSrc.replace(/'/g, "''")}' -and (Test-Path '${localCliSrc.replace(/'/g, "''")}')) {
+  Copy-Item -Path '${localCliSrc.replace(/'/g, "''")}' -Destination (Join-Path $SharedCliDir 'agy.exe') -Force
+  $UserLocalBin = "C:\\Users\\$WorkerUser\\AppData\\Local\\agy\\bin"
+  New-Item -ItemType Directory -Path $UserLocalBin -Force | Out-Null
+  Copy-Item -Path '${localCliSrc.replace(/'/g, "''")}' -Destination (Join-Path $UserLocalBin 'agy.exe') -Force
+}
+icacls $SharedCliDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "Users:(OI)(CI)RX" | Out-Null
+
+Write-Host "[4/6] Worker 전용 NTFS ACL 격리 디렉터리 및 게이트웨이 토큰 구성..."
+New-Item -ItemType Directory -Path $WorkerPluginData -Force | Out-Null
+icacls $WorkerRoot /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "\${WorkerUser}:(OI)(CI)F" | Out-Null
+if (Test-Path $StagedGatewayJson) {
+  Copy-Item -Path $StagedGatewayJson -Destination (Join-Path $WorkerPluginData 'gateway.json') -Force
+  Remove-Item -Path $StagedGatewayJson -Force -ErrorAction SilentlyContinue
 }
 
-Write-Host "[4/5] Worker 기동 런처 작성..."
+Write-Host "[5/6] Worker 기동 런처 작성..."
 $RunnerCmd = @"
 @echo off
 set AGY_WORKER_MODE=1
 set AGY_WORKER_ROLE=worker
 set AGY_GATEWAY_HOST=127.0.0.1
 set AGY_GATEWAY_PORT=${input.port}
-set PLUGIN_DATA=${pluginDataSubdir}
-set AGY_UI_HTML=${input.uiHtmlPath}
-set AGY_DISABLE_RUNTIME_MONITOR=0
-"${nodeBin}" "${input.gatewayScriptPath}"
+set PLUGIN_DATA=$WorkerPluginData
+set AGY_CONTROL_APP_HTML=$SharedUiDir\\index.html
+set PATH=$SharedCliDir;%PATH%
+"${nodeBin}" "$SharedDistDir\\gateway.mjs"
 "@
-Set-Content -Path "$WorkerDir\\run-worker.cmd" -Value $RunnerCmd -Encoding Ascii
+Set-Content -Path (Join-Path $WorkerRoot 'run-worker.cmd') -Value $RunnerCmd -Encoding Ascii
 
-Write-Host "[5/5] Task Scheduler 등록 (LSA 보안 자격 · 실패 자동 복구)..."
-$action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/d /c \`"$WorkerDir\\run-worker.cmd\`"" -WorkingDirectory $WorkerDir
+Write-Host "[6/6] Task Scheduler 등록 (LSA 보안 자격 · 실패 자동 복구)..."
+$action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/d /c \`"$WorkerRoot\\run-worker.cmd\`"" -WorkingDirectory $WorkerRoot
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 0)
 ${bootTriggerBlock}
 Register-ScheduledTask -TaskName $TaskName -Action $action -Settings $settings -User $cred.UserName -Password $cred.GetNetworkCredential().Password -RunLevel Limited -Force | Out-Null
@@ -576,10 +608,13 @@ Write-Host "DONE: Worker '$TaskName' started on 127.0.0.1:${input.port} (under $
 $ErrorActionPreference = 'SilentlyContinue'
 Stop-ScheduledTask -TaskName '${taskName}'
 Unregister-ScheduledTask -TaskName '${taskName}' -Confirm:$false
+if (Test-Path '${progDataRoot.replace(/'/g, "''")}') {
+  Remove-Item -Path '${progDataRoot.replace(/'/g, "''")}' -Recurse -Force
+}
 if (Test-Path '${dir.replace(/'/g, "''")}') {
   Remove-Item -Path '${dir.replace(/'/g, "''")}' -Recurse -Force
 }
-# 선택: 사용자 계정까지 완전히 삭제하려면 -RemoveUser 스위치 또는 아래 명령 실행:
+# 선택: Windows 사용자 계정 자체를 삭제하려면 아래 주석을 해제하세요:
 # Remove-LocalUser -Name '${osUser}'
 Write-Host "Uninstalled Worker '${taskName}' cleanly."
 `;
@@ -597,21 +632,65 @@ Write-Host "Uninstalled Worker '${taskName}' cleanly."
 
     const wslSh = `#!/usr/bin/env bash
 set -euo pipefail
-curl -fsSL ${LINUX_CLI_INSTALLER_URL} | bash
+GATEWAY_SRC="$1"
+UI_SRC="$2"
+CONFIG_SRC="$3"
+WORKER_HOME="$HOME/.agy-control-worker"
+mkdir -p "$WORKER_HOME/dist/ui" "$WORKER_HOME/plugin_data"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "[1/4] Node.js 22 설치 중..."
+  curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+  sudo apt-get install -y nodejs
+fi
+
+if ! command -v agy >/dev/null 2>&1; then
+  echo "[2/4] 공식 Antigravity Linux CLI 설치 중..."
+  curl -fsSL ${LINUX_CLI_INSTALLER_URL} | bash
+fi
 export PATH="$HOME/.local/bin:$PATH"
-agy --version
+agy --version || true
+
+echo "[3/4] AGY Control Worker 번들 및 루프백 보안 설정 복사 중..."
+cp "$GATEWAY_SRC" "$WORKER_HOME/dist/gateway.mjs"
+if [ -f "$UI_SRC" ]; then cp "$UI_SRC" "$WORKER_HOME/dist/ui/index.html"; fi
+cp "$CONFIG_SRC" "$WORKER_HOME/plugin_data/gateway.json"
+chmod 600 "$WORKER_HOME/plugin_data/gateway.json"
+
+cat > "$WORKER_HOME/start-worker.sh" <<'EOF'
+#!/usr/bin/env bash
+export PATH="$HOME/.local/bin:$PATH"
+export AGY_WORKER_MODE=1
+export AGY_WORKER_ROLE=worker
+export AGY_GATEWAY_HOST=127.0.0.1
+export AGY_GATEWAY_PORT=${input.port}
+export PLUGIN_DATA="$HOME/.agy-control-worker/plugin_data"
+export AGY_CONTROL_APP_HTML="$HOME/.agy-control-worker/dist/ui/index.html"
+exec node "$HOME/.agy-control-worker/dist/gateway.mjs"
+EOF
+chmod +x "$WORKER_HOME/start-worker.sh"
+
+echo "[4/4] 백그라운드 WSL2 Worker Gateway 시작 중 (127.0.0.1:${input.port})..."
+nohup "$WORKER_HOME/start-worker.sh" > "$WORKER_HOME/worker.log" 2>&1 &
+sleep 1
+echo "DONE: WSL2 Worker started on 127.0.0.1:${input.port}"
 `;
     const wslShPath = path.join(dir, 'setup-wsl.sh');
     await fs.writeFile(wslShPath, wslSh, 'utf8');
-    scriptPreview = `# AGY Control v1.2.0 — WSL2 Worker 설정 스크립트
-${wslNeedsFeature ? 'wsl.exe --install --no-distribution\n# [주의] 위 명령 후 PC 재부팅 1회가 필요합니다.' : ''}
+    scriptPreview = `# AGY Control v1.2.0 — WSL2 Worker 통합 설정 스크립트 (${distro})
+$ErrorActionPreference = 'Stop'
+${wslNeedsFeature ? 'wsl.exe --install --no-distribution\n# [주의] VirtualMachinePlatform 활성화 후 PC 재부팅 1회가 필요합니다.' : '# VirtualMachinePlatform 활성화됨'}
 wsl.exe --install -d ${distro}
-# 배포판 내에서 공식 Linux Antigravity CLI(${LINUX_CLI_INSTALLER_URL}) 및 Worker Gateway(127.0.0.1:${input.port})를 구동합니다.
+$GwWsl = (wsl.exe -d ${distro} wslpath -a '${input.gatewayScriptPath.replace(/'/g, "''")}').Trim()
+$UiWsl = (wsl.exe -d ${distro} wslpath -a '${input.uiHtmlPath.replace(/'/g, "''")}').Trim()
+$CfgWsl = (wsl.exe -d ${distro} wslpath -a '${stagedGatewayJsonPath.replace(/'/g, "''")}').Trim()
+$ShWsl = (wsl.exe -d ${distro} wslpath -a '${wslShPath.replace(/'/g, "''")}').Trim()
+wsl.exe -d ${distro} bash "$ShWsl" "$GwWsl" "$UiWsl" "$CfgWsl"
 `;
     await fs.writeFile(setupScriptPath, scriptPreview, 'utf8');
     await fs.writeFile(
       uninstallScriptPath,
-      `# Stop & remove WSL worker\nRemove-Item -Path '${dir.replace(/'/g, "''")}' -Recurse -Force -ErrorAction SilentlyContinue\n`,
+      `# Stop & remove WSL worker\nwsl.exe -d ${distro} bash -lc 'pkill -f "agy-control-worker/dist/gateway.mjs" || true; rm -rf "$HOME/.agy-control-worker"'\nRemove-Item -Path '${dir.replace(/'/g, "''")}' -Recurse -Force -ErrorAction SilentlyContinue\n`,
       'utf8',
     );
     elevationCommand = wslNeedsFeature

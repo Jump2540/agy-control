@@ -449,7 +449,7 @@ export async function listAgyModels(paths: AntigravityPaths): Promise<string[]> 
   const cliPath = await resolveAgyCliBinary(paths);
   if (!cliPath) return [];
   try {
-    const stdout = await execAgyCli(cliPath, ['models'], 10_000, 512 * 1024);
+    const stdout = await execAgyCli(cliPath, ['models'], 20_000, 512 * 1024);
     return parseAgyModelsOutput(stdout);
   } catch {
     return [];
