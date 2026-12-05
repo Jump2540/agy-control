@@ -1132,6 +1132,15 @@ textarea {
   white-space: nowrap;
 }
 
+@media (max-width: 600px) {
+  .usage-chart {
+    gap: 3px;
+  }
+  .usage-bar-col:nth-child(odd) .usage-bar-label {
+    visibility: hidden;
+  }
+}
+
 .quota-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));

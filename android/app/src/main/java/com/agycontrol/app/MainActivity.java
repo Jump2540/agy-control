@@ -19,6 +19,11 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.FileProvider;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.WebViewAssetLoader;
 
 import org.json.JSONObject;
@@ -49,6 +54,16 @@ public class MainActivity extends AppCompatActivity {
 
         webView = new WebView(this);
         setContentView(webView);
+
+        // Handle Android 15 edge-to-edge system bars and soft keyboard insets cleanly
+        ViewCompat.setOnApplyWindowInsetsListener(webView, (view, windowInsets) -> {
+            Insets insets = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime()
+            );
+            view.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
+        applySystemBarsTheme(false);
 
         final WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
                 .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
@@ -129,6 +144,20 @@ public class MainActivity extends AppCompatActivity {
     protected void onDestroy() {
         super.onDestroy();
         executor.shutdownNow();
+    }
+
+    private void applySystemBarsTheme(boolean isLight) {
+        final int bgColor = isLight ? 0xFFF9F9F9 : 0xFF171717;
+        getWindow().setStatusBarColor(bgColor);
+        getWindow().setNavigationBarColor(bgColor);
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
+                getWindow(),
+                getWindow().getDecorView()
+        );
+        if (controller != null) {
+            controller.setAppearanceLightStatusBars(isLight);
+            controller.setAppearanceLightNavigationBars(isLight);
+        }
     }
 
     private void openExternalBrowser(@NonNull String url) {
@@ -229,6 +258,11 @@ public class MainActivity extends AppCompatActivity {
             if (url != null && (url.startsWith("https://") || url.startsWith("http://"))) {
                 openExternalBrowser(url);
             }
+        }
+
+        @JavascriptInterface
+        public void setSystemBarTheme(boolean isLight) {
+            runOnUiThread(() -> applySystemBarsTheme(isLight));
         }
 
         @JavascriptInterface

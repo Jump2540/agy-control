@@ -379,8 +379,8 @@ export function ConversationsTab({
                 const displayTitle = conv.title || conv.summary || conv.id;
                 return (
                   <div key={conv.id} className="item-card">
-                    <div className="item-title-row">
-                      <div style={{ minWidth: 0 }}>
+                    <div className="item-title-row" style={{ flexWrap: 'wrap' }}>
+                      <div style={{ minWidth: 0, flex: '1 1 200px' }}>
                         <div className="row" style={{ gap: 6 }}>
                           <button
                             type="button"

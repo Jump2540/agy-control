@@ -143,7 +143,11 @@ async function ensureReleaseKeystore(javaHome, keystorePath) {
 async function main() {
   const pkg = JSON.parse(await fs.readFile(path.join(rootDir, 'package.json'), 'utf8'));
   const versionName = process.env.AGY_VERSION_NAME || pkg.version || '1.0.0';
-  const versionCode = process.env.AGY_VERSION_CODE || '1';
+  const [maj = 1, min = 0, pat = 0] = versionName
+    .split('.')
+    .map((n) => Number.parseInt(n, 10) || 0);
+  const computedCode = String(maj * 10000 + min * 100 + pat);
+  const versionCode = process.env.AGY_VERSION_CODE || computedCode;
   const githubRepo = process.env.AGY_GITHUB_REPO || 'Jump2540/agy-control';
 
   // 1. Build singlefile web bundle if not skipped

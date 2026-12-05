@@ -44,6 +44,7 @@ import {
   callTool,
   createStandaloneBridge,
   formatBytes,
+  sendChatMessage,
 } from './api.js';
 import {
   type UpdaterProgressEvent,
@@ -245,6 +246,9 @@ function StandaloneAppShell() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     window.localStorage.setItem(STORAGE_THEME_KEY, theme);
+    const android = (window as { AgyAndroid?: { setSystemBarTheme?: (isLight: boolean) => void } })
+      .AgyAndroid;
+    android?.setSystemBarTheme?.(theme === 'light');
   }, [theme]);
 
   const disconnect = useCallback((reason?: string) => {
@@ -885,6 +889,11 @@ function DashboardWorkspace({
 
   async function handleQuickPrompt(prompt: string, model: string) {
     try {
+      if (!lsConnected && canMessage) {
+        await sendChatMessage(bridge, prompt, { newBackgroundConversation: true });
+        showToast('success', '백그라운드 대화를 시작했습니다.');
+        return;
+      }
       const created = await callTool<ConversationItem>(
         bridge,
         'app_create_conversation',
