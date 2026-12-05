@@ -78,7 +78,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
 
   // Public minimal health endpoint (no sensitive internals)
   app.get('/api/v1/health', (_req, res) => {
-    res.json({ ok: true, service: 'agy-control-gateway', version: '1.1.0' });
+    res.json({ ok: true, service: 'agy-control-gateway', version: APP_VERSION });
   });
 
   // Public Standalone Desktop/Web App Shell & Manifest (no secrets embedded)
