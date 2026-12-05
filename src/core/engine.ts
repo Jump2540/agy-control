@@ -21,6 +21,7 @@ import { getSystemOverview } from '../server/services/overview.js';
 import { getUsageMetrics } from '../server/services/usage.js';
 import {
   getAccountQuota,
+  listAgyModels,
   saveStatusLineQuota,
 } from '../server/services/quota.js';
 import {
@@ -84,6 +85,9 @@ import {
   AccountManager,
   type SwitchTimingOptions,
 } from '../server/services/account-manager.js';
+import { AcpClientService } from '../server/services/acp-client.js';
+import { RuntimeBroker } from '../server/services/runtime-broker.js';
+import { RuntimeRouter } from './runtime-router.js';
 import type {
   AccountProfile,
   AccountQuotaData,
@@ -92,6 +96,7 @@ import type {
   AgyEventType,
   AuthMethodId,
   AuthSwitchSession,
+  AutoSwitchExecutionReport,
   CommandExecutionResult,
   ConversationItem,
   ConversationListResult,
@@ -99,6 +104,10 @@ import type {
   CustomizationsInventory,
   IntegrationsData,
   IsolatedRuntimeStatus,
+  RuntimeBrokerSnapshot,
+  RuntimeDescriptor,
+  RuntimeIsolationDriver,
+  RuntimeWorkerIdentity,
   SendConversationMessageResult,
   SystemOverview,
   UsageMetricsData,
@@ -109,7 +118,10 @@ import type {
 
 export class AgyControlEngine {
   readonly api: AntigravityApiClient;
+  readonly acp: AcpClientService;
   readonly accountManager: AccountManager;
+  readonly runtimeBroker: RuntimeBroker;
+  readonly runtimeRouter: RuntimeRouter;
   private readonly baseExtraDirs: string[];
   private readonly bus = new EventEmitter();
   private gatewayProxyDisabled = false;
@@ -121,16 +133,56 @@ export class AgyControlEngine {
     accountTimings?: SwitchTimingOptions;
   }) {
     this.api = options?.api ?? new AntigravityApiClient();
+    this.acp = new AcpClientService();
     this.baseExtraDirs = options?.extraWorkspaceDirs ?? [];
     this.gatewayProxyDisabled = Boolean(options?.disableGatewayProxy);
     this.bus.setMaxListeners(100);
     this.accountManager = new AccountManager({
       api: this.api,
+      acp: this.acp,
       getPaths: () => this.getPaths(),
       emitEvent: async (type, summary, payload) => {
         await this.emitEvent(type, 'account-manager', summary, payload);
       },
       timings: options?.accountTimings,
+    });
+    this.runtimeBroker = new RuntimeBroker({
+      api: this.api,
+      acp: this.acp,
+      accountManager: this.accountManager,
+      getPaths: () => this.getPaths(),
+      emitEvent: async (type, summary, payload) => {
+        await this.emitEvent(type, 'runtime-broker', summary, payload);
+      },
+    });
+    this.runtimeRouter = new RuntimeRouter({
+      broker: this.runtimeBroker,
+      acp: this.acp,
+      getPaths: () => this.getPaths(),
+      emitEvent: async (type, summary, payload) => {
+        await this.emitEvent(type, 'runtime-router', summary, payload);
+      },
+      local: {
+        getOverview: (workspaceDir) => this.localGetOverview(workspaceDir),
+        listConversations: (opts) => this.localListConversations(opts),
+        getConversation: (conversationId) =>
+          this.localGetConversation(conversationId),
+        getTranscript: (conversationId, limit) =>
+          this.localGetConversationTranscript(conversationId, limit),
+        sendMessage: (input, source) =>
+          this.localSendConversationMessage(input, source),
+        createConversation: (input, source) =>
+          this.localCreateConversation(input, source),
+        updateConversation: (input, source) =>
+          this.localUpdateConversation(input, source),
+        deleteConversation: (conversationId, source) =>
+          this.localDeleteConversation(conversationId, source),
+        getAccountQuota: (forceRefresh) =>
+          this.localGetAccountQuota(forceRefresh),
+        getUsageMetrics: (range, opts) =>
+          this.localGetUsageMetrics(range, opts),
+        listModels: async () => listAgyModels(await this.getPaths()),
+      },
     });
   }
 
@@ -183,19 +235,21 @@ export class AgyControlEngine {
 
   // --- Read Queries ---
 
-  async getOverview(workspaceDir?: string) {
+  async getOverview(workspaceDir?: string, runtimeId?: string) {
     const paths = await this.getPaths(workspaceDir ? [workspaceDir] : []);
-    const local = await getSystemOverview(this.api, paths);
-    if (!local.environment.lsConnected && this.canProxyGateway()) {
-      const q = workspaceDir
-        ? `?workspaceDir=${encodeURIComponent(workspaceDir)}`
-        : '';
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const sp = new URLSearchParams();
+      if (workspaceDir) sp.set('workspaceDir', workspaceDir);
+      if (runtimeId) sp.set('runtimeId', runtimeId);
+      const qs = sp.toString();
       const proxied = await tryProxyGateway<SystemOverview>(
         paths,
         'GET',
-        `/api/v1/overview${q}`,
+        `/api/v1/overview${qs ? `?${qs}` : ''}`,
       ).catch(() => null);
-      if (proxied && proxied.environment.lsConnected) {
+      if (proxied && (proxied.environment.lsConnected || runtimeId)) {
+        if (runtimeId) return proxied;
+        const local = await this.localGetOverview(workspaceDir);
         return {
           ...local,
           environment: {
@@ -215,38 +269,57 @@ export class AgyControlEngine {
         };
       }
     }
-    return local;
+    return this.runtimeRouter.routeGetOverview(runtimeId, workspaceDir);
   }
 
-  async listConversations(options: {
-    pageSize?: number;
-    pageToken?: string;
-    projectId?: string;
-    tags?: string[];
-    includeArchived?: boolean;
-  } = {}) {
+  private async localGetOverview(workspaceDir?: string) {
+    const paths = await this.getPaths(workspaceDir ? [workspaceDir] : []);
+    return getSystemOverview(this.api, paths);
+  }
+
+  async listConversations(
+    options: {
+      pageSize?: number;
+      pageToken?: string;
+      projectId?: string;
+      tags?: string[];
+      includeArchived?: boolean;
+      runtimeId?: string;
+    } = {},
+  ) {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const sp = new URLSearchParams();
+      if (options.pageSize) sp.set('pageSize', String(options.pageSize));
+      if (options.includeArchived) sp.set('includeArchived', 'true');
+      if (options.projectId) sp.set('projectId', options.projectId);
+      if (options.runtimeId) sp.set('runtimeId', options.runtimeId);
+      const qs = sp.toString();
+      const proxied = await tryProxyGateway<ConversationListResult>(
+        paths,
+        'GET',
+        `/api/v1/conversations${qs ? `?${qs}` : ''}`,
+      ).catch(() => null);
+      if (proxied && (proxied.lsConnected || options.runtimeId)) {
+        return { ...proxied, viaGateway: true };
+      }
+    }
+    return this.runtimeRouter.routeListConversations(options);
+  }
+
+  private async localListConversations(
+    options: {
+      pageSize?: number;
+      pageToken?: string;
+      projectId?: string;
+      tags?: string[];
+      includeArchived?: boolean;
+    } = {},
+  ) {
     const paths = await this.getPaths();
     if (this.api.isConfigured()) {
       return listConversations(this.api, paths, options);
     }
-
-    const sp = new URLSearchParams();
-    if (options.pageSize) sp.set('pageSize', String(options.pageSize));
-    if (options.includeArchived) sp.set('includeArchived', 'true');
-    if (options.projectId) sp.set('projectId', options.projectId);
-    const qs = sp.toString();
-    const proxied = this.canProxyGateway()
-      ? await tryProxyGateway<ConversationListResult>(
-          paths,
-          'GET',
-          `/api/v1/conversations${qs ? `?${qs}` : ''}`,
-        ).catch(() => null)
-      : null;
-
-    if (proxied && proxied.lsConnected) {
-      return { ...proxied, viaGateway: true };
-    }
-
     const [fallback, localSessions] = await Promise.all([
       listConversations(this.api, paths, options),
       listLocalBrainSessions(paths),
@@ -257,21 +330,54 @@ export class AgyControlEngine {
     };
   }
 
-  async getConversation(conversationId: string) {
+  async getConversation(conversationId: string, runtimeId?: string) {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const q = runtimeId ? `?runtimeId=${encodeURIComponent(runtimeId)}` : '';
+      const proxied = await tryProxyGateway<ConversationItem>(
+        paths,
+        'GET',
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}${q}`,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.runtimeRouter.routeGetConversation(conversationId, runtimeId);
+  }
+
+  private async localGetConversation(conversationId: string) {
     const paths = await this.getPaths();
     return getConversation(this.api, paths, conversationId);
   }
 
-  async getConversationTranscript(conversationId: string, limit = 120) {
+  async getConversationTranscript(
+    conversationId: string,
+    limit = 120,
+    runtimeId?: string,
+  ) {
     const paths = await this.getPaths();
     if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const q = runtimeId
+        ? `&runtimeId=${encodeURIComponent(runtimeId)}`
+        : '';
       const proxied = await tryProxyGateway<ConversationTranscriptResult>(
         paths,
         'GET',
-        `/api/v1/conversations/${encodeURIComponent(conversationId)}/transcript?limit=${limit}`,
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}/transcript?limit=${limit}${q}`,
       ).catch(() => null);
       if (proxied) return proxied;
     }
+    return this.runtimeRouter.routeGetTranscript(
+      conversationId,
+      limit,
+      runtimeId,
+    );
+  }
+
+  private async localGetConversationTranscript(
+    conversationId: string,
+    limit = 120,
+  ) {
+    const paths = await this.getPaths();
     return getConversationTranscript(this.api, paths, conversationId, { limit });
   }
 
@@ -281,6 +387,7 @@ export class AgyControlEngine {
       message: string;
       model?: string;
       allowContinueFallback?: boolean;
+      runtimeId?: string;
     },
     source = 'mcp',
   ): Promise<SendConversationMessageResult> {
@@ -294,12 +401,26 @@ export class AgyControlEngine {
           message: input.message,
           model: input.model,
           allowContinueFallback: input.allowContinueFallback,
+          runtimeId: input.runtimeId,
         },
         20_000,
       );
       if (proxied) return proxied;
     }
 
+    return this.runtimeRouter.routeSendMessage(input, source);
+  }
+
+  private async localSendConversationMessage(
+    input: {
+      conversationId: string;
+      message: string;
+      model?: string;
+      allowContinueFallback?: boolean;
+    },
+    source = 'mcp',
+  ): Promise<SendConversationMessageResult> {
+    const paths = await this.getPaths();
     const res = await sendMessageToConversation(this.api, paths, input);
     if (res.ok) {
       await this.emitEvent(
@@ -349,7 +470,31 @@ export class AgyControlEngine {
     return getProjectsAndSettings(paths);
   }
 
-  async getAccountQuota(forceRefresh = false): Promise<AccountQuotaData> {
+  async getAccountQuota(
+    forceRefresh = false,
+    runtimeId?: string,
+  ): Promise<AccountQuotaData> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const sp = new URLSearchParams();
+      if (forceRefresh) sp.set('refresh', 'true');
+      if (runtimeId) sp.set('runtimeId', runtimeId);
+      const qs = sp.toString();
+      const proxied = await tryProxyGateway<AccountQuotaData>(
+        paths,
+        'GET',
+        `/api/v1/quota${qs ? `?${qs}` : ''}`,
+      ).catch(() => null);
+      if (proxied && (proxied.available || runtimeId)) {
+        return proxied;
+      }
+    }
+    return this.runtimeRouter.routeGetAccountQuota(forceRefresh, runtimeId);
+  }
+
+  private async localGetAccountQuota(
+    forceRefresh = false,
+  ): Promise<AccountQuotaData> {
     const paths = await this.getPaths();
     const quota = await getAccountQuota(paths, { forceRefresh });
     if (quota.available) {
@@ -369,11 +514,32 @@ export class AgyControlEngine {
 
   async getUsageMetrics(
     range: UsageRange = 'all',
+    options: { refreshQuota?: boolean; runtimeId?: string } = {},
+  ): Promise<UsageMetricsData> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const sp = new URLSearchParams({ range });
+      if (options.refreshQuota) sp.set('refreshQuota', 'true');
+      if (options.runtimeId) sp.set('runtimeId', options.runtimeId);
+      const proxied = await tryProxyGateway<UsageMetricsData>(
+        paths,
+        'GET',
+        `/api/v1/usage?${sp.toString()}`,
+      ).catch(() => null);
+      if (proxied && (proxied.quota?.available || options.runtimeId)) {
+        return proxied;
+      }
+    }
+    return this.runtimeRouter.routeGetUsageMetrics(range, options);
+  }
+
+  private async localGetUsageMetrics(
+    range: UsageRange = 'all',
     options: { refreshQuota?: boolean } = {},
   ): Promise<UsageMetricsData> {
     const paths = await this.getPaths();
     const [convs, quota] = await Promise.all([
-      this.listConversations({
+      this.localListConversations({
         pageSize: 100,
         includeArchived: true,
       }).catch(() => null),
@@ -402,6 +568,20 @@ export class AgyControlEngine {
       ...metrics,
       quota,
     };
+  }
+
+  async listModels(runtimeId?: string): Promise<string[]> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const q = runtimeId ? `?runtimeId=${encodeURIComponent(runtimeId)}` : '';
+      const proxied = await tryProxyGateway<{ models?: string[] }>(
+        paths,
+        'GET',
+        `/api/v1/models${q}`,
+      ).catch(() => null);
+      if (proxied?.models) return proxied.models;
+    }
+    return this.runtimeRouter.routeListModels(runtimeId);
   }
 
   async notifyUsageSnapshot(
@@ -441,6 +621,7 @@ export class AgyControlEngine {
       tags?: string[];
       projectId?: string;
       prompt?: string;
+      runtimeId?: string;
     },
     source = 'mcp',
   ) {
@@ -455,6 +636,23 @@ export class AgyControlEngine {
       );
       if (proxied) return proxied;
     }
+    return this.runtimeRouter.routeCreateConversation(
+      { ...input, prompt: input.prompt ?? '' },
+      source,
+    );
+  }
+
+  private async localCreateConversation(
+    input: {
+      title?: string;
+      model?: string;
+      tags?: string[];
+      projectId?: string;
+      prompt?: string;
+    },
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths();
     const conv = await createConversation(this.api, paths, input);
     await this.emitEvent(
       'conversation.created',
@@ -475,6 +673,7 @@ export class AgyControlEngine {
       starred?: boolean;
       tags?: string[];
       conversationGroupId?: string;
+      runtimeId?: string;
     },
     source = 'mcp',
   ) {
@@ -490,6 +689,22 @@ export class AgyControlEngine {
       );
       if (proxied) return proxied;
     }
+    return this.runtimeRouter.routeUpdateConversation(input, source);
+  }
+
+  private async localUpdateConversation(
+    input: {
+      conversationId: string;
+      title?: string;
+      archived?: boolean;
+      pinned?: boolean;
+      starred?: boolean;
+      tags?: string[];
+      conversationGroupId?: string;
+    },
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths();
     const conv = await updateConversation(this.api, paths, input);
     await this.emitEvent(
       'conversation.updated',
@@ -501,18 +716,38 @@ export class AgyControlEngine {
     return conv;
   }
 
-  async deleteConversation(conversationId: string, source = 'mcp') {
+  async deleteConversation(
+    conversationId: string,
+    source = 'mcp',
+    runtimeId?: string,
+  ) {
     const paths = await this.getPaths();
     if (!this.api.isConfigured() && this.canProxyGateway()) {
-      const proxied = await tryProxyGateway<{ deleted: true; conversationId: string }>(
+      const q = runtimeId ? `?runtimeId=${encodeURIComponent(runtimeId)}` : '';
+      const proxied = await tryProxyGateway<{
+        deleted: true;
+        conversationId: string;
+      }>(
         paths,
         'DELETE',
-        `/api/v1/conversations/${encodeURIComponent(conversationId)}`,
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}${q}`,
         undefined,
         10000,
       );
       if (proxied) return proxied;
     }
+    return this.runtimeRouter.routeDeleteConversation(
+      conversationId,
+      source,
+      runtimeId,
+    );
+  }
+
+  private async localDeleteConversation(
+    conversationId: string,
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths();
     const res = await deleteConversation(this.api, conversationId);
     await this.emitEvent(
       'conversation.deleted',
@@ -1102,6 +1337,9 @@ export class AgyControlEngine {
       base === 'gateway.json' ||
       base === 'integrations.json' ||
       base === 'mcp_config.json' ||
+      base === 'runtime-secrets.json' ||
+      base === 'runtimes-registry.json' ||
+      base === 'runtime-router-state.json' ||
       base === '.env' ||
       base.startsWith('.env.')
     ) {
@@ -1321,5 +1559,136 @@ export class AgyControlEngine {
 
   async shutdownAccounts(): Promise<void> {
     await this.accountManager.shutdown();
+  }
+
+  // --- Runtime Broker & Multi-Runtime Router ---
+
+  async getLocalWorkerIdentity(): Promise<RuntimeWorkerIdentity> {
+    return this.runtimeBroker.buildLocalWorkerIdentity();
+  }
+
+  async getRuntimesSnapshot(probeAll = false): Promise<RuntimeBrokerSnapshot> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<RuntimeBrokerSnapshot>(
+        paths,
+        'GET',
+        `/api/v1/runtimes?probe=${probeAll ? 'true' : 'false'}`,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.runtimeBroker.getSnapshot(probeAll);
+  }
+
+  async probeRuntime(runtimeId: string): Promise<RuntimeDescriptor> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<RuntimeDescriptor>(
+        paths,
+        'POST',
+        `/api/v1/runtimes/${encodeURIComponent(runtimeId)}/probe`,
+        {},
+        15_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.runtimeBroker.probeRuntime(runtimeId);
+  }
+
+  async registerRuntime(input: {
+    alias: string;
+    driver: RuntimeIsolationDriver;
+    expectedEmail?: string;
+    peerUrl?: string;
+    peerToken?: string;
+    envVarRef?: string;
+    osUser?: string;
+    hostname?: string;
+    gcpProject?: string;
+    gcpLocation?: string;
+    workspaceDir?: string;
+  }): Promise<RuntimeDescriptor> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<RuntimeDescriptor>(
+        paths,
+        'POST',
+        '/api/v1/runtimes',
+        input,
+        15_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.runtimeBroker.registerRuntime(input);
+  }
+
+  async startRuntime(runtimeId: string): Promise<RuntimeDescriptor> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<RuntimeDescriptor>(
+        paths,
+        'POST',
+        `/api/v1/runtimes/${encodeURIComponent(runtimeId)}/start`,
+        {},
+        20_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.runtimeBroker.startRuntime(runtimeId);
+  }
+
+  async stopRuntime(runtimeId: string): Promise<RuntimeDescriptor> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<RuntimeDescriptor>(
+        paths,
+        'POST',
+        `/api/v1/runtimes/${encodeURIComponent(runtimeId)}/stop`,
+        {},
+        15_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.runtimeBroker.stopRuntime(runtimeId);
+  }
+
+  async deleteRuntime(
+    runtimeId: string,
+  ): Promise<{ deletedRuntimeId: string }> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<{ deletedRuntimeId: string }>(
+        paths,
+        'DELETE',
+        `/api/v1/runtimes/${encodeURIComponent(runtimeId)}`,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.runtimeBroker.deleteRuntime(runtimeId);
+  }
+
+  async switchActiveRuntime(
+    targetRuntimeId: string,
+  ): Promise<AutoSwitchExecutionReport> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<AutoSwitchExecutionReport>(
+        paths,
+        'POST',
+        '/api/v1/runtimes/switch',
+        { targetRuntimeId },
+        25_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.runtimeRouter.switchActiveRuntime(targetRuntimeId);
+  }
+
+  startRuntimeHealthMonitor(intervalMs?: number): void {
+    this.runtimeBroker.startHealthMonitor(intervalMs);
+  }
+
+  async shutdownRuntimes(): Promise<void> {
+    await this.runtimeBroker.shutdown();
   }
 }

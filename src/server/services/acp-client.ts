@@ -116,6 +116,17 @@ export function buildIsolatedEnv(profile: AccountProfile): {
     if (iso?.cloudsdkConfigDir) {
       env.CLOUDSDK_CONFIG = iso.cloudsdkConfigDir;
     }
+    const adcEnvRef = profile.envVarRef?.trim();
+    if (adcEnvRef) {
+      const credPath = process.env[adcEnvRef]?.trim();
+      if (!credPath) {
+        return {
+          env,
+          missingCredentialReason: `ADC 경로 환경 변수 '${adcEnvRef}'가 설정되어 있지 않습니다.`,
+        };
+      }
+      env.GOOGLE_APPLICATION_CREDENTIALS = credPath;
+    }
   }
   return { env };
 }
@@ -280,6 +291,7 @@ class AcpStdioConnection {
 interface ManagedRuntimeRecord {
   conn: AcpStdioConnection;
   status: IsolatedRuntimeStatus;
+  sessionId: string | null;
 }
 
 /**
@@ -321,9 +333,9 @@ export class AcpClientService {
         {
           protocolVersion: 1,
           clientCapabilities: { auth: { terminal: true }, terminal: true },
-          clientInfo: { name: 'agy-control-account-manager', version: '1.0.4' },
+          clientInfo: { name: 'agy-control-account-manager', version: '1.1.0' },
         },
-        options?.timeoutMs ?? 10_000,
+        options?.timeoutMs ?? 15_000,
       );
       return { conn, init };
     } catch (err) {
@@ -547,6 +559,15 @@ export class AcpClientService {
     });
 
     try {
+      const methods = init.authMethods ?? [];
+      if (methods.some((m) => m.id === profile.authMethod)) {
+        await conn.request(
+          'authenticate',
+          { methodId: profile.authMethod },
+          10_000,
+        );
+      }
+
       const sess = await conn.request<AcpSessionNewResult>(
         'session/new',
         {
@@ -574,7 +595,11 @@ export class AcpClientService {
         startedAt: now,
         lastCheckedAt: now,
       };
-      this.isolatedRuntimes.set(profile.id, { conn, status });
+      this.isolatedRuntimes.set(profile.id, {
+        conn,
+        status,
+        sessionId: sess.sessionId ?? null,
+      });
       return { ...status };
     } catch (err) {
       conn.close();
@@ -612,6 +637,51 @@ export class AcpClientService {
       stopped.push(id);
     }
     return stopped;
+  }
+
+  isRuntimeAlive(accountId: string): boolean {
+    const rec = this.isolatedRuntimes.get(accountId);
+    if (!rec) return false;
+    if (!rec.conn.isAlive) {
+      this.isolatedRuntimes.delete(accountId);
+      return false;
+    }
+    return true;
+  }
+
+  getRuntimeSessionId(accountId: string): string | null {
+    return this.isolatedRuntimes.get(accountId)?.sessionId ?? null;
+  }
+
+  async sendIsolatedPrompt(
+    accountId: string,
+    prompt: string,
+    sessionId?: string | null,
+  ): Promise<{ sessionId: string | null; result: unknown }> {
+    const rec = this.isolatedRuntimes.get(accountId);
+    if (!rec || !rec.conn.isAlive) {
+      throw new Error(`격리 런타임 '${accountId}'이(가) 실행 중이 아닙니다.`);
+    }
+    const targetSession = sessionId || rec.sessionId;
+    if (!targetSession) {
+      const created = await rec.conn.request<AcpSessionNewResult>(
+        'session/new',
+        { cwd: os.tmpdir(), mcpServers: [] },
+        15_000,
+      );
+      rec.sessionId = created.sessionId ?? null;
+    }
+    const finalSessionId = sessionId || rec.sessionId;
+    const result = await rec.conn.request(
+      'session/prompt',
+      {
+        sessionId: finalSessionId,
+        prompt: [{ type: 'text', text: prompt }],
+      },
+      60_000,
+    );
+    rec.status.lastCheckedAt = new Date().toISOString();
+    return { sessionId: finalSessionId, result };
   }
 
   listIsolatedRuntimes(): IsolatedRuntimeStatus[] {

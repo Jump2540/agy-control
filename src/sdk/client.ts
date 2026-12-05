@@ -5,6 +5,7 @@ import type {
   AgyEvent,
   AuthMethodId,
   AuthSwitchSession,
+  AutoSwitchExecutionReport,
   CommandExecutionResult,
   ConversationItem,
   ConversationListResult,
@@ -14,6 +15,10 @@ import type {
   IsolatedRuntimeStatus,
   OrchestrationData,
   ProjectsAndSettingsData,
+  RuntimeBrokerSnapshot,
+  RuntimeDescriptor,
+  RuntimeIsolationDriver,
+  RuntimeWorkerIdentity,
   SendConversationMessageResult,
   SystemOverview,
   UsageMetricsData,
@@ -76,22 +81,25 @@ export class AgyControlClient {
     };
   }
 
-  getOverview(workspaceDir?: string): Promise<SystemOverview> {
-    const q = workspaceDir
-      ? `?workspaceDir=${encodeURIComponent(workspaceDir)}`
-      : '';
-    return this.request('GET', `/api/v1/overview${q}`);
+  getOverview(workspaceDir?: string, runtimeId?: string): Promise<SystemOverview> {
+    const sp = new URLSearchParams();
+    if (workspaceDir) sp.set('workspaceDir', workspaceDir);
+    if (runtimeId) sp.set('runtimeId', runtimeId);
+    const qs = sp.toString();
+    return this.request('GET', `/api/v1/overview${qs ? `?${qs}` : ''}`);
   }
 
   listConversations(params?: {
     pageSize?: number;
     includeArchived?: boolean;
     projectId?: string;
+    runtimeId?: string;
   }): Promise<ConversationListResult> {
     const sp = new URLSearchParams();
     if (params?.pageSize) sp.set('pageSize', String(params.pageSize));
     if (params?.includeArchived) sp.set('includeArchived', 'true');
     if (params?.projectId) sp.set('projectId', params.projectId);
+    if (params?.runtimeId) sp.set('runtimeId', params.runtimeId);
     const qs = sp.toString();
     return this.request('GET', `/api/v1/conversations${qs ? `?${qs}` : ''}`);
   }
@@ -102,6 +110,7 @@ export class AgyControlClient {
     tags?: string[];
     projectId?: string;
     prompt?: string;
+    runtimeId?: string;
   }): Promise<ConversationItem> {
     return this.request('POST', '/api/v1/conversations', input);
   }
@@ -114,6 +123,7 @@ export class AgyControlClient {
       pinned?: boolean;
       starred?: boolean;
       tags?: string[];
+      runtimeId?: string;
     },
   ): Promise<ConversationItem> {
     return this.request(
@@ -126,17 +136,23 @@ export class AgyControlClient {
   getConversationTranscript(
     conversationId: string,
     limit = 120,
+    runtimeId?: string,
   ): Promise<ConversationTranscriptResult> {
+    const q = runtimeId ? `&runtimeId=${encodeURIComponent(runtimeId)}` : '';
     return this.request(
       'GET',
-      `/api/v1/conversations/${encodeURIComponent(conversationId)}/transcript?limit=${limit}`,
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}/transcript?limit=${limit}${q}`,
     );
   }
 
   sendConversationMessage(
     conversationId: string,
     message: string,
-    options?: { model?: string; allowContinueFallback?: boolean },
+    options?: {
+      model?: string;
+      allowContinueFallback?: boolean;
+      runtimeId?: string;
+    },
   ): Promise<SendConversationMessageResult> {
     return this.request(
       'POST',
@@ -165,16 +181,94 @@ export class AgyControlClient {
 
   getUsageMetrics(
     range: UsageRange = 'all',
-    options?: { refreshQuota?: boolean },
+    options?: { refreshQuota?: boolean; runtimeId?: string },
   ): Promise<UsageMetricsData> {
     const sp = new URLSearchParams({ range });
     if (options?.refreshQuota) sp.set('refreshQuota', 'true');
+    if (options?.runtimeId) sp.set('runtimeId', options.runtimeId);
     return this.request('GET', `/api/v1/usage?${sp.toString()}`);
   }
 
-  getAccountQuota(forceRefresh = false): Promise<AccountQuotaData> {
-    const q = forceRefresh ? '?refresh=true' : '';
-    return this.request('GET', `/api/v1/quota${q}`);
+  getAccountQuota(
+    forceRefresh = false,
+    runtimeId?: string,
+  ): Promise<AccountQuotaData> {
+    const sp = new URLSearchParams();
+    if (forceRefresh) sp.set('refresh', 'true');
+    if (runtimeId) sp.set('runtimeId', runtimeId);
+    const qs = sp.toString();
+    return this.request('GET', `/api/v1/quota${qs ? `?${qs}` : ''}`);
+  }
+
+  listModels(runtimeId?: string): Promise<{ models: string[] }> {
+    const q = runtimeId ? `?runtimeId=${encodeURIComponent(runtimeId)}` : '';
+    return this.request('GET', `/api/v1/models${q}`);
+  }
+
+  getWorkerIdentity(): Promise<RuntimeWorkerIdentity> {
+    return this.request('GET', '/api/v1/runtime/identity');
+  }
+
+  getRuntimesSnapshot(probe = false): Promise<RuntimeBrokerSnapshot> {
+    return this.request(
+      'GET',
+      `/api/v1/runtimes?probe=${probe ? 'true' : 'false'}`,
+    );
+  }
+
+  registerRuntime(input: {
+    alias: string;
+    driver: RuntimeIsolationDriver;
+    expectedEmail?: string;
+    peerUrl?: string;
+    peerToken?: string;
+    envVarRef?: string;
+    osUser?: string;
+    hostname?: string;
+    gcpProject?: string;
+    gcpLocation?: string;
+    workspaceDir?: string;
+  }): Promise<RuntimeDescriptor> {
+    return this.request('POST', '/api/v1/runtimes', input);
+  }
+
+  probeRuntime(runtimeId: string): Promise<RuntimeDescriptor> {
+    return this.request(
+      'POST',
+      `/api/v1/runtimes/${encodeURIComponent(runtimeId)}/probe`,
+      {},
+    );
+  }
+
+  startRuntime(runtimeId: string): Promise<RuntimeDescriptor> {
+    return this.request(
+      'POST',
+      `/api/v1/runtimes/${encodeURIComponent(runtimeId)}/start`,
+      {},
+    );
+  }
+
+  stopRuntime(runtimeId: string): Promise<RuntimeDescriptor> {
+    return this.request(
+      'POST',
+      `/api/v1/runtimes/${encodeURIComponent(runtimeId)}/stop`,
+      {},
+    );
+  }
+
+  deleteRuntime(runtimeId: string): Promise<{ deletedRuntimeId: string }> {
+    return this.request(
+      'DELETE',
+      `/api/v1/runtimes/${encodeURIComponent(runtimeId)}`,
+    );
+  }
+
+  switchActiveRuntime(
+    targetRuntimeId: string,
+  ): Promise<AutoSwitchExecutionReport> {
+    return this.request('POST', '/api/v1/runtimes/switch', {
+      targetRuntimeId,
+    });
   }
 
   getAccountsSnapshot(verifyLive = true): Promise<AccountsSystemSnapshot> {

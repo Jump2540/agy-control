@@ -30,12 +30,14 @@ import type {
   AuthFsmState,
   AuthMethodId,
   AuthSwitchSession,
+  RuntimeBrokerSnapshot,
 } from '../../shared/types.js';
 import {
   type AppOrBridge,
   callTool,
   formatRelativeTime,
 } from '../api.js';
+import { RuntimeBrokerSection } from './RuntimeBrokerSection.js';
 import { Modal } from './UiPrimitives.js';
 
 const ALL_FSM_STATES: AuthFsmState[] = [
@@ -130,15 +132,19 @@ function fsmBadgeClass(state: AuthFsmState): string {
 export function AccountsTab({
   app,
   snapshot,
+  runtimeSnapshot,
   loading,
   onRefreshSnapshot,
+  onRefreshRuntimes,
   onAfterAccountMutation,
   onToast,
 }: {
   app: AppOrBridge;
   snapshot: AccountsSystemSnapshot | null;
+  runtimeSnapshot?: RuntimeBrokerSnapshot | null;
   loading: boolean;
   onRefreshSnapshot: (verifyLive?: boolean) => Promise<void> | void;
+  onRefreshRuntimes?: (probeAll?: boolean) => Promise<void> | void;
   onAfterAccountMutation: () => Promise<void> | void;
   onToast: (kind: 'info' | 'success' | 'error', msg: string) => void;
 }) {
@@ -337,7 +343,7 @@ export function AccountsTab({
         <div>
           <h1 className="page-title">계정 관리 &amp; 전환 시스템</h1>
           <p className="page-subtitle">
-            공식 Language Server · ACP · CLI 인터페이스로 활성 계정, 모델별 할당량, 격리 런타임 및 15단계 안전 전환 FSM을 제어합니다.
+            Runtime Broker 다중 독립 런타임 무중단 자동 전환(12단계)과 동일 OS 호스트 반자동 OAuth 전환(15단계)을 함께 관리합니다.
           </p>
         </div>
         <div className="row account-header-actions">
@@ -361,6 +367,20 @@ export function AccountsTab({
           </button>
         </div>
       </div>
+
+      {/* Independent Runtimes & 12-Step Zero-Interaction Auto-Switch Broker */}
+      <RuntimeBrokerSection
+        app={app}
+        snapshot={runtimeSnapshot ?? null}
+        loading={loading}
+        onRefreshRuntimes={(probe) =>
+          onRefreshRuntimes
+            ? onRefreshRuntimes(probe)
+            : onRefreshSnapshot(Boolean(probe))
+        }
+        onAfterRuntimeSwitch={onAfterAccountMutation}
+        onToast={onToast}
+      />
 
       {/* Active Session Card */}
       <div className="card account-active-card">

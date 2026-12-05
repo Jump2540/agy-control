@@ -18,6 +18,7 @@ import type {
   AccountQuotaData,
   AccountsSystemSnapshot,
   ConversationItem,
+  RuntimeBrokerSnapshot,
   SystemOverview,
   TabId,
 } from '../../shared/types.js';
@@ -32,6 +33,7 @@ export function OverviewTab({
   overview,
   quota,
   accounts,
+  runtimes,
   conversations,
   loading,
   canMessage,
@@ -40,10 +42,12 @@ export function OverviewTab({
   onNavigate,
   onOpenConversation,
   onQuickPrompt,
+  onSwitchRuntime,
 }: {
   overview: SystemOverview | null;
   quota?: AccountQuotaData | null;
   accounts?: AccountsSystemSnapshot | null;
+  runtimes?: RuntimeBrokerSnapshot | null;
   conversations?: ConversationItem[];
   loading: boolean;
   canMessage: boolean;
@@ -52,6 +56,7 @@ export function OverviewTab({
   onNavigate: (tab: TabId) => void;
   onOpenConversation?: (conv: ConversationItem) => void;
   onQuickPrompt: (prompt: string, model: string) => Promise<void> | void;
+  onSwitchRuntime?: (runtimeId: string) => Promise<void> | void;
 }) {
   const [prompt, setPrompt] = useState('');
   const [modelTier, setModelTier] = useState('flash');
@@ -82,6 +87,12 @@ export function OverviewTab({
         ),
     ) ??
     null;
+
+  const activeRuntime =
+    runtimes?.runtimes.find((r) => r.runtimeId === runtimes.activeRuntimeId) ??
+    null;
+  const autoSwitchTargets =
+    runtimes?.runtimes.filter((r) => r.supportsAutoSwitch) ?? [];
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -151,7 +162,32 @@ export function OverviewTab({
 
         {/* Live Quota & System Status Pills */}
         <div className="chatgpt-status-strip">
-          {accounts?.activeSession && (
+          {autoSwitchTargets.length >= 2 && onSwitchRuntime ? (
+            <select
+              className="select runtime-quick-select mono"
+              aria-label="활성 런타임 즉시 자동 전환"
+              value={runtimes?.activeRuntimeId ?? ''}
+              onChange={(e) => void onSwitchRuntime(e.target.value)}
+            >
+              {autoSwitchTargets.map((rt) => (
+                <option key={rt.runtimeId} value={rt.runtimeId}>
+                  ● {rt.alias} ({rt.verifiedEmail ?? rt.authCategory})
+                </option>
+              ))}
+            </select>
+          ) : activeRuntime ? (
+            <button
+              type="button"
+              className={`pill mono ${activeRuntime.hasValidAuth ? 'pill-success' : 'pill-warning'}`}
+              style={{ cursor: 'pointer', maxWidth: '100%' }}
+              onClick={() => onNavigate('accounts')}
+            >
+              <UserCheck size={11} />
+              <span className="nav-title-ellipsis">
+                {activeRuntime.alias} · {activeRuntime.verifiedEmail ?? '미인증'}
+              </span>
+            </button>
+          ) : accounts?.activeSession ? (
             <button
               type="button"
               className={`pill mono ${accounts.activeSession.hasValidAuth ? 'pill-success' : 'pill-warning'}`}
@@ -163,7 +199,7 @@ export function OverviewTab({
                 {accounts.activeSession.email ?? '계정 미인증'}
               </span>
             </button>
-          )}
+          ) : null}
           {quota?.available &&
             quota.groups.flatMap((g) =>
               g.buckets.map((b) => (

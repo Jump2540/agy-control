@@ -204,6 +204,8 @@ export interface ConversationItem {
   conversationGroupId: string;
   artifactFiles: string[];
   liveTask?: ConversationLiveTask | null;
+  runtimeId?: string;
+  accountId?: string;
 }
 
 export interface LocalSessionSummary {
@@ -211,6 +213,8 @@ export interface LocalSessionSummary {
   updatedAt: string;
   artifactFiles: string[];
   liveTask?: ConversationLiveTask | null;
+  runtimeId?: string;
+  accountId?: string;
 }
 
 export interface ConversationListResult {
@@ -456,6 +460,10 @@ export type AgyEventType =
   | 'account.auth_state'
   | 'account.logout'
   | 'account.quota_updated'
+  | 'runtime.registered'
+  | 'runtime.switched'
+  | 'runtime.status'
+  | 'runtime.restarted'
   | 'test.ping';
 
 export interface AgyEvent {
@@ -757,4 +765,156 @@ export interface AccountsSystemSnapshot {
   fsm: AuthSwitchSession;
   capabilities: InterfaceCapabilitiesSnapshot;
   isolatedRuntimes: IsolatedRuntimeStatus[];
+}
+
+// --- Multi-Runtime Broker, Peer Workers & Automatic Runtime Router Types ---
+
+export type RuntimeIsolationDriver =
+  | 'local-host-oauth'
+  | 'os-user-worker'
+  | 'vm-peer-worker'
+  | 'isolated-api-key'
+  | 'isolated-adc';
+
+export type RuntimeAuthCategory =
+  | 'google-oauth'
+  | 'gemini-api-key'
+  | 'vertex-adc';
+
+export type RuntimeWorkerStatus =
+  | 'online'
+  | 'starting'
+  | 'stopped'
+  | 'unauthenticated'
+  | 'auth_expired'
+  | 'unreachable'
+  | 'error';
+
+export interface RuntimeWorkerIdentity {
+  workerId: string;
+  service: string;
+  version: string;
+  osUser: string;
+  hostname: string;
+  platform: string;
+  geminiDir: string;
+  appDataDir: string;
+  lsConnected: boolean;
+  hasValidAuth: boolean | null;
+  authExpired: boolean;
+  verifiedEmail: string | null;
+  userTierName: string | null;
+  planName: string | null;
+  authMethod: AuthMethodId;
+  availableModels: string[];
+  runningConversationsCount: number;
+  checkedAt: string;
+}
+
+export interface AutoSwitchStepResult {
+  step: number;
+  key:
+    | 'check_runtime'
+    | 'check_connection'
+    | 'start_runtime'
+    | 'verify_auth'
+    | 'verify_account'
+    | 'switch_active_runtime'
+    | 'update_gateway_routes'
+    | 'update_mcp_routes'
+    | 'refresh_models'
+    | 'refresh_usage'
+    | 'refresh_conversations'
+    | 'sync_frontend';
+  label: string;
+  status: 'done' | 'skipped' | 'failed';
+  detail?: string;
+}
+
+export interface AutoSwitchExecutionReport {
+  id: string;
+  startedAt: string;
+  completedAt: string;
+  durationMs: number;
+  ok: boolean;
+  previousRuntimeId: string | null;
+  targetRuntimeId: string;
+  previousEmail: string | null;
+  targetEmail: string | null;
+  reauthRequired: boolean;
+  preservedRunningConversations: number;
+  errorCode: string;
+  errorMessage: string | null;
+  steps: AutoSwitchStepResult[];
+}
+
+export interface RuntimeDescriptor {
+  runtimeId: string;
+  accountId: string;
+  alias: string;
+  driver: RuntimeIsolationDriver;
+  authCategory: RuntimeAuthCategory;
+  authMethod: AuthMethodId;
+  status: RuntimeWorkerStatus;
+  supportsAutoSwitch: boolean;
+  autoSwitchReason: string;
+  independenceLevel: AccountIndependenceLevel;
+  isPrimaryLocal: boolean;
+  isActive: boolean;
+  osUser: string | null;
+  hostname: string | null;
+  platform: string | null;
+  workerId: string | null;
+  peerUrl: string | null;
+  tokenPreview: string | null;
+  envVarRef: string | null;
+  adcCredentialsPath: string | null;
+  gcpProject: string | null;
+  gcpLocation: string | null;
+  geminiDir: string | null;
+  appDataDir: string | null;
+  verifiedEmail: string | null;
+  expectedEmail: string | null;
+  userTierName: string | null;
+  planName: string | null;
+  hasValidAuth: boolean | null;
+  authExpired: boolean;
+  lsConnected: boolean;
+  acpConnected: boolean;
+  availableModels: string[];
+  quotaSnapshot: AccountQuotaData | null;
+  runningConversationsCount: number;
+  activeConversationsCount: number;
+  pid: number | null;
+  restartCount: number;
+  autoRestartEnabled: boolean;
+  lastHeartbeatAt: string | null;
+  lastVerifiedAt: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RuntimeArchitectureAudit {
+  checkedAt: string;
+  osEditionHost: string;
+  hostOsUser: string;
+  credentialManagerTarget: string;
+  cliVersion: string | null;
+  supportsInProcessMultiOAuth: boolean;
+  supportsStandaloneHeadlessLsOAuth: boolean;
+  standaloneHeadlessLsFinding: string;
+  supportsOsUserIsolation: boolean;
+  supportsVmPeerIsolation: boolean;
+  supportsApiKeyAndAdcIsolation: boolean;
+  policyNotes: string[];
+}
+
+export interface RuntimeBrokerSnapshot {
+  activeRuntimeId: string;
+  activeAccountId: string | null;
+  runtimes: RuntimeDescriptor[];
+  conversationBindings: Record<string, string>;
+  lastSwitch: AutoSwitchExecutionReport | null;
+  audit: RuntimeArchitectureAudit;
 }

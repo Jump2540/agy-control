@@ -76,7 +76,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
 
   // Public minimal health endpoint (no sensitive internals)
   app.get('/api/v1/health', (_req, res) => {
-    res.json({ ok: true, service: 'agy-control-gateway', version: '1.0.4' });
+    res.json({ ok: true, service: 'agy-control-gateway', version: '1.1.0' });
   });
 
   // Public Standalone Desktop/Web App Shell & Manifest (no secrets embedded)
@@ -202,12 +202,11 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
         const msg = err instanceof Error ? err.message : String(err);
         const isConflict =
           (err instanceof Error && err.name === 'DuplicateSwitchError') ||
-          msg.startsWith('DUPLICATE_SWITCH:');
-        const status = isConflict
-          ? 409
-          : err instanceof Error && err.message.includes('not found')
-            ? 404
-            : 400;
+          msg.startsWith('DUPLICATE_SWITCH:') ||
+          msg.startsWith('AFFINITY_MISMATCH:');
+        const isNotFound =
+          msg.startsWith('RUNTIME_NOT_FOUND:') || msg.includes('not found');
+        const status = isConflict ? 409 : isNotFound ? 404 : 400;
         res.status(status).json({
           error: msg,
         });
@@ -218,7 +217,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const internalMcpServer = createAgyControlServer({ engine });
   const internalMcpClient = new Client(
-    { name: 'agy-control-standalone-bridge', version: '1.0.4' },
+    { name: 'agy-control-standalone-bridge', version: '1.1.0' },
     { capabilities: {} },
   );
   await Promise.all([
@@ -260,7 +259,11 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
         typeof req.query.workspaceDir === 'string'
           ? req.query.workspaceDir
           : undefined;
-      res.json(await engine.getOverview(ws));
+      const runtimeId =
+        typeof req.query.runtimeId === 'string'
+          ? req.query.runtimeId
+          : undefined;
+      res.json(await engine.getOverview(ws, runtimeId));
     }),
   );
 
@@ -278,7 +281,11 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
       const range =
         r === 'today' || r === '7d' || r === '30d' || r === 'all' ? r : 'all';
       const refreshQuota = req.query.refreshQuota === 'true';
-      res.json(await engine.getUsageMetrics(range, { refreshQuota }));
+      const runtimeId =
+        typeof req.query.runtimeId === 'string'
+          ? req.query.runtimeId
+          : undefined;
+      res.json(await engine.getUsageMetrics(range, { refreshQuota, runtimeId }));
     }),
   );
 
@@ -286,7 +293,22 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     '/api/v1/quota',
     wrap(async (req, res) => {
       const refresh = req.query.refresh === 'true';
-      res.json(await engine.getAccountQuota(refresh));
+      const runtimeId =
+        typeof req.query.runtimeId === 'string'
+          ? req.query.runtimeId
+          : undefined;
+      res.json(await engine.getAccountQuota(refresh, runtimeId));
+    }),
+  );
+
+  app.get(
+    '/api/v1/models',
+    wrap(async (req, res) => {
+      const runtimeId =
+        typeof req.query.runtimeId === 'string'
+          ? req.query.runtimeId
+          : undefined;
+      res.json({ models: await engine.listModels(runtimeId) });
     }),
   );
 
@@ -448,6 +470,81 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     }),
   );
 
+  // --- Multi-Runtime Broker & Router ---
+  app.get(
+    '/api/v1/runtime/identity',
+    wrap(async (_req, res) => {
+      res.json(await engine.getLocalWorkerIdentity());
+    }),
+  );
+
+  app.get(
+    '/api/v1/runtimes',
+    wrap(async (req, res) => {
+      const probe = req.query.probe === 'true';
+      res.json(await engine.getRuntimesSnapshot(probe));
+    }),
+  );
+
+  app.post(
+    '/api/v1/runtimes',
+    wrap(async (req, res) => {
+      const created = await engine.registerRuntime({
+        alias: String(req.body?.alias ?? ''),
+        driver: req.body?.driver,
+        expectedEmail: req.body?.expectedEmail,
+        peerUrl: req.body?.peerUrl,
+        peerToken: req.body?.peerToken,
+        envVarRef: req.body?.envVarRef,
+        osUser: req.body?.osUser,
+        hostname: req.body?.hostname,
+        gcpProject: req.body?.gcpProject,
+        gcpLocation: req.body?.gcpLocation,
+        workspaceDir: req.body?.workspaceDir,
+      });
+      res.status(201).json(created);
+    }),
+  );
+
+  app.post(
+    '/api/v1/runtimes/switch',
+    wrap(async (req, res) => {
+      const targetRuntimeId = String(req.body?.targetRuntimeId ?? '');
+      if (!targetRuntimeId) {
+        throw new Error('targetRuntimeId is required');
+      }
+      res.json(await engine.switchActiveRuntime(targetRuntimeId));
+    }),
+  );
+
+  app.post(
+    '/api/v1/runtimes/:id/probe',
+    wrap(async (req, res) => {
+      res.json(await engine.probeRuntime(paramStr(req.params.id)));
+    }),
+  );
+
+  app.post(
+    '/api/v1/runtimes/:id/start',
+    wrap(async (req, res) => {
+      res.json(await engine.startRuntime(paramStr(req.params.id)));
+    }),
+  );
+
+  app.post(
+    '/api/v1/runtimes/:id/stop',
+    wrap(async (req, res) => {
+      res.json(await engine.stopRuntime(paramStr(req.params.id)));
+    }),
+  );
+
+  app.delete(
+    '/api/v1/runtimes/:id',
+    wrap(async (req, res) => {
+      res.json(await engine.deleteRuntime(paramStr(req.params.id)));
+    }),
+  );
+
   // --- Conversations ---
   app.get(
     '/api/v1/conversations',
@@ -458,8 +555,15 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
       const includeArchived = req.query.includeArchived === 'true';
       const projectId =
         typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
+      const runtimeId =
+        typeof req.query.runtimeId === 'string' ? req.query.runtimeId : undefined;
       res.json(
-        await engine.listConversations({ pageSize, includeArchived, projectId }),
+        await engine.listConversations({
+          pageSize,
+          includeArchived,
+          projectId,
+          runtimeId,
+        }),
       );
     }),
   );
@@ -468,6 +572,15 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     '/api/v1/conversations',
     wrap(async (req, res) => {
       res.status(201).json(await engine.createConversation(req.body ?? {}, 'rest-api'));
+    }),
+  );
+
+  app.get(
+    '/api/v1/conversations/:id',
+    wrap(async (req, res) => {
+      const runtimeId =
+        typeof req.query.runtimeId === 'string' ? req.query.runtimeId : undefined;
+      res.json(await engine.getConversation(paramStr(req.params.id), runtimeId));
     }),
   );
 
@@ -486,7 +599,15 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
   app.delete(
     '/api/v1/conversations/:id',
     wrap(async (req, res) => {
-      res.json(await engine.deleteConversation(paramStr(req.params.id), 'rest-api'));
+      const runtimeId =
+        typeof req.query.runtimeId === 'string' ? req.query.runtimeId : undefined;
+      res.json(
+        await engine.deleteConversation(
+          paramStr(req.params.id),
+          'rest-api',
+          runtimeId,
+        ),
+      );
     }),
   );
 
@@ -494,8 +615,14 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     '/api/v1/conversations/:id/transcript',
     wrap(async (req, res) => {
       const limit = req.query.limit ? Number(req.query.limit) : 120;
+      const runtimeId =
+        typeof req.query.runtimeId === 'string' ? req.query.runtimeId : undefined;
       res.json(
-        await engine.getConversationTranscript(paramStr(req.params.id), limit),
+        await engine.getConversationTranscript(
+          paramStr(req.params.id),
+          limit,
+          runtimeId,
+        ),
       );
     }),
   );
@@ -510,6 +637,10 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
           model:
             typeof req.body?.model === 'string' ? req.body.model : undefined,
           allowContinueFallback: Boolean(req.body?.allowContinueFallback),
+          runtimeId:
+            typeof req.body?.runtimeId === 'string'
+              ? req.body.runtimeId
+              : undefined,
         },
         'rest-api',
       );
@@ -791,6 +922,10 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     s.on('error', reject);
   });
 
+  if (process.env.AGY_DISABLE_RUNTIME_MONITOR !== '1') {
+    engine.startRuntimeHealthMonitor();
+  }
+
   const addr = server.address();
   const actualPort = typeof addr === 'object' && addr ? addr.port : port;
   const connectHost =
@@ -806,6 +941,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     token: expectedToken,
     close: async () => {
       await Promise.allSettled([
+        engine.shutdownRuntimes(),
         engine.shutdownAccounts(),
         internalMcpClient.close(),
         internalMcpServer.close(),

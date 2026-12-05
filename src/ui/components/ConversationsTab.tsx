@@ -16,6 +16,7 @@ import type {
   ConversationItem,
   ConversationListResult,
   ProjectItem,
+  RuntimeBrokerSnapshot,
 } from '../../shared/types.js';
 import {
   type AppOrBridge,
@@ -31,6 +32,7 @@ export function ConversationsTab({
   app,
   data,
   projects,
+  runtimes,
   loading,
   canMessage,
   canUpdateContext,
@@ -44,6 +46,7 @@ export function ConversationsTab({
   app: AppOrBridge;
   data: ConversationListResult | null;
   projects: ProjectItem[];
+  runtimes?: RuntimeBrokerSnapshot | null;
   loading: boolean;
   canMessage: boolean;
   canUpdateContext: boolean;
@@ -62,6 +65,7 @@ export function ConversationsTab({
   const [createOpen, setCreateOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newProjectId, setNewProjectId] = useState('');
+  const [newRuntimeId, setNewRuntimeId] = useState('');
   const [newModel, setNewModel] = useState('flash');
   const [newTags, setNewTags] = useState('');
   const [newPrompt, setNewPrompt] = useState('');
@@ -116,6 +120,7 @@ export function ConversationsTab({
               .map((t) => t.trim())
               .filter(Boolean),
             prompt: newPrompt || undefined,
+            runtimeId: newRuntimeId || undefined,
           },
         );
         onToast('success', '새 대화를 생성했습니다.');
@@ -436,6 +441,13 @@ export function ConversationsTab({
                           >
                             {isRunning ? '실행 중' : conv.runState.replace('RUN_STATE_', '')}
                           </span>
+                          {conv.runtimeId && (
+                            <span className="pill pill-info mono" title="이 대화가 귀속된 Antigravity 런타임">
+                              {runtimes?.runtimes.find(
+                                (r) => r.runtimeId === conv.runtimeId,
+                              )?.alias ?? conv.runtimeId}
+                            </span>
+                          )}
                           {conv.archived && (
                             <span className="pill pill-warning">보관됨</span>
                           )}
@@ -646,6 +658,29 @@ export function ConversationsTab({
               </select>
             </div>
           </div>
+          {runtimes && runtimes.runtimes.length > 1 && (
+            <div>
+              <label className="field-label">실행 런타임 (기본: 현재 활성 런타임)</label>
+              <select
+                className="select"
+                value={newRuntimeId}
+                onChange={(e) => setNewRuntimeId(e.target.value)}
+              >
+                <option value="">
+                  현재 활성 런타임 (
+                  {runtimes.runtimes.find(
+                    (r) => r.runtimeId === runtimes.activeRuntimeId,
+                  )?.alias ?? runtimes.activeRuntimeId}
+                  )
+                </option>
+                {runtimes.runtimes.map((rt) => (
+                  <option key={rt.runtimeId} value={rt.runtimeId}>
+                    {rt.alias} ({rt.verifiedEmail ?? rt.authCategory} · {rt.status})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div>
             <label className="field-label">태그 (쉼표로 구분)</label>
             <input
@@ -698,6 +733,29 @@ export function ConversationsTab({
               onChange={(e) => setEditTitle(e.target.value)}
             />
           </div>
+          {runtimes && runtimes.runtimes.length > 1 && (
+            <div>
+              <label className="field-label">실행 런타임 (기본: 현재 활성 런타임)</label>
+              <select
+                className="select"
+                value={newRuntimeId}
+                onChange={(e) => setNewRuntimeId(e.target.value)}
+              >
+                <option value="">
+                  현재 활성 런타임 (
+                  {runtimes.runtimes.find(
+                    (r) => r.runtimeId === runtimes.activeRuntimeId,
+                  )?.alias ?? runtimes.activeRuntimeId}
+                  )
+                </option>
+                {runtimes.runtimes.map((rt) => (
+                  <option key={rt.runtimeId} value={rt.runtimeId}>
+                    {rt.alias} ({rt.verifiedEmail ?? rt.authCategory} · {rt.status})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div>
             <label className="field-label">태그 (쉼표로 구분)</label>
             <input

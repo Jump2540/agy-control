@@ -66,7 +66,7 @@ export function createAgyControlServer(options?: {
   const server = new McpServer(
     {
       name: 'agy-control',
-      version: '1.0.4',
+      version: '1.1.0',
     },
     {
       capabilities: {
@@ -172,12 +172,16 @@ export function createAgyControlServer(options?: {
         'Return Antigravity environment health, Language Server status, asset counts, and local storage usage.',
       inputSchema: z.object({
         workspaceDir: z.string().optional(),
+        runtimeId: z.string().optional(),
       }),
       _meta: { ui: { visibility: ['model', 'app'] } },
     },
     async (args) => {
       try {
-        const overview = await engine.getOverview(args?.workspaceDir);
+        const overview = await engine.getOverview(
+          args?.workspaceDir,
+          args?.runtimeId,
+        );
         const text = `Overview: LS=${overview.environment.lsConnected ? 'connected' : 'disconnected'}, projects=${overview.counts.projects}, skills=${overview.counts.skills}, plugins=${overview.counts.plugins}, automations=${overview.counts.automations}`;
         return jsonResult(text, overview);
       } catch (err) {
@@ -198,6 +202,7 @@ export function createAgyControlServer(options?: {
         projectId: z.string().optional(),
         tags: z.array(z.string()).optional(),
         includeArchived: z.boolean().optional(),
+        runtimeId: z.string().optional(),
       }),
       _meta: { ui: { visibility: ['model', 'app'] } },
     },
@@ -286,12 +291,16 @@ export function createAgyControlServer(options?: {
         'Fetch real-time remaining Antigravity account quota percentages (5-hour and weekly windows) and reset timestamps via official Antigravity CLI (`agy usage --json`).',
       inputSchema: z.object({
         forceRefresh: z.boolean().optional(),
+        runtimeId: z.string().optional(),
       }),
       _meta: { ui: { visibility: ['model', 'app'] } },
     },
     async (args) => {
       try {
-        const data = await engine.getAccountQuota(Boolean(args?.forceRefresh));
+        const data = await engine.getAccountQuota(
+          Boolean(args?.forceRefresh),
+          args?.runtimeId,
+        );
         const text = formatQuotaCompactSummary(data);
         return jsonResult(text, data);
       } catch (err) {
@@ -309,6 +318,7 @@ export function createAgyControlServer(options?: {
       inputSchema: z.object({
         range: z.enum(['all', 'today', '7d', '30d']).optional(),
         refreshQuota: z.boolean().optional(),
+        runtimeId: z.string().optional(),
       }),
       _meta: { ui: { visibility: ['model', 'app'] } },
     },
@@ -316,6 +326,7 @@ export function createAgyControlServer(options?: {
       try {
         const data = await engine.getUsageMetrics(args?.range ?? 'all', {
           refreshQuota: Boolean(args?.refreshQuota),
+          runtimeId: args?.runtimeId,
         });
         const quotaText = formatQuotaCompactSummary(data.quota);
         const text = `Quota: ${quotaText} | Usage (${data.range}): ${data.totals.turns} turns, ${data.totals.totalTokens} total tokens (cache hit ${data.totals.cacheHitRatio}%), ${data.totals.toolCalls} tool calls across ${data.sessionsScanned} sessions.`;
@@ -343,6 +354,55 @@ export function createAgyControlServer(options?: {
         const s = snap.activeSession;
         const text = `Active account: ${s.email ?? 'unauthenticated/unverified'} | Tier: ${s.userTierName ?? 'N/A'} | Auth: ${s.hasValidAuth ? 'valid' : s.expiredDetected ? 'expired' : 'none'} | FSM: ${snap.fsm.state} (step ${snap.fsm.currentStep}/15) | Profiles: ${snap.accounts.length} | Isolated runtimes: ${snap.isolatedRuntimes.length}`;
         return jsonResult(text, snap);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'list_runtimes',
+    {
+      title: 'List Verified Antigravity Runtimes',
+      description:
+        'List all registered Google OAuth peer runtimes and isolated API-Key/ADC runtimes managed by Runtime Broker, including activeRuntimeId, auto-switch eligibility, auth status, models, and architecture audit.',
+      inputSchema: z.object({
+        probeAll: z.boolean().optional(),
+      }),
+      _meta: { ui: { visibility: ['model', 'app'] } },
+    },
+    async (args) => {
+      try {
+        const snap = await engine.getRuntimesSnapshot(Boolean(args?.probeAll));
+        const active = snap.runtimes.find(
+          (r) => r.runtimeId === snap.activeRuntimeId,
+        );
+        const text = `Active runtime: ${active?.alias ?? snap.activeRuntimeId} (${active?.verifiedEmail ?? 'unverified'}, autoSwitch=${active?.supportsAutoSwitch ?? false}) | Registered runtimes: ${snap.runtimes.length}`;
+        return jsonResult(text, snap);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'switch_active_runtime',
+    {
+      title: 'Switch Active Verified Runtime',
+      description:
+        'Execute the 12-step automatic runtime switch to route new Antigravity requests to another already-authenticated runtime without logging out existing runtimes or interrupting bound running conversations.',
+      inputSchema: z.object({
+        targetRuntimeId: z.string(),
+      }),
+      _meta: { ui: { visibility: ['model', 'app'] } },
+    },
+    async (args) => {
+      try {
+        const report = await engine.switchActiveRuntime(args.targetRuntimeId);
+        const text = report.ok
+          ? `Switched active runtime -> ${report.targetRuntimeId} (${report.targetEmail ?? 'unverified'}) in ${report.durationMs}ms`
+          : `Runtime switch failed (${report.errorCode}): ${report.errorMessage}`;
+        return jsonResult(text, report);
       } catch (err) {
         return errorResult(err);
       }
@@ -404,6 +464,7 @@ export function createAgyControlServer(options?: {
         message: z.string(),
         model: z.string().optional(),
         allowContinueFallback: z.boolean().optional(),
+        runtimeId: z.string().optional(),
       }),
       _meta: APP_ONLY,
     },
@@ -432,6 +493,7 @@ export function createAgyControlServer(options?: {
         tags: z.array(z.string()).optional(),
         projectId: z.string().optional(),
         prompt: z.string().optional(),
+        runtimeId: z.string().optional(),
       }),
       _meta: APP_ONLY,
     },
@@ -1337,6 +1399,114 @@ export function createAgyControlServer(options?: {
       try {
         const res = await engine.manageIsolatedRuntime(args.accountId, args.action);
         return jsonResult(`Isolated runtime ${args.action}: ${res.runtime?.status ?? (res.stopped ? 'stopped' : 'not running')}`, res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  const runtimeDriverSchema = z.enum([
+    'os-user-worker',
+    'vm-peer-worker',
+    'isolated-api-key',
+    'isolated-adc',
+  ]);
+
+  server.registerTool(
+    'app_register_runtime',
+    {
+      description:
+        'Register an independent OS-User/VM Peer Worker Gateway or isolated API-Key/ADC runtime with Runtime Broker',
+      inputSchema: z.object({
+        alias: z.string(),
+        driver: runtimeDriverSchema,
+        expectedEmail: z.string().optional(),
+        peerUrl: z.string().optional(),
+        peerToken: z.string().optional(),
+        envVarRef: z.string().optional(),
+        osUser: z.string().optional(),
+        hostname: z.string().optional(),
+        gcpProject: z.string().optional(),
+        gcpLocation: z.string().optional(),
+        workspaceDir: z.string().optional(),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const rt = await engine.registerRuntime(args);
+        return jsonResult(
+          `Registered runtime ${rt.alias} (${rt.driver}, autoSwitch=${rt.supportsAutoSwitch})`,
+          rt,
+        );
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_probe_runtime',
+    {
+      description: 'Probe a registered runtime for connection, auth status, verified email, models, and isolation',
+      inputSchema: z.object({ runtimeId: z.string() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const rt = await engine.probeRuntime(args.runtimeId);
+        return jsonResult(`Probed ${rt.alias}: ${rt.status} (${rt.verifiedEmail ?? 'unverified'})`, rt);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_start_runtime',
+    {
+      description: 'Start or connect a registered runtime worker',
+      inputSchema: z.object({ runtimeId: z.string() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const rt = await engine.startRuntime(args.runtimeId);
+        return jsonResult(`Started ${rt.alias}: ${rt.status}`, rt);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_stop_runtime',
+    {
+      description: 'Stop/disconnect a registered runtime worker',
+      inputSchema: z.object({ runtimeId: z.string() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const rt = await engine.stopRuntime(args.runtimeId);
+        return jsonResult(`Stopped ${rt.alias}: ${rt.status}`, rt);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_delete_runtime',
+    {
+      description: 'Remove a non-primary runtime from Runtime Broker',
+      inputSchema: z.object({ runtimeId: z.string() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const res = await engine.deleteRuntime(args.runtimeId);
+        return jsonResult(`Deleted runtime ${res.deletedRuntimeId}`, res);
       } catch (err) {
         return errorResult(err);
       }

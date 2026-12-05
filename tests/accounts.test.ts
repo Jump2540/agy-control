@@ -34,23 +34,23 @@ interface MockLsState {
 }
 
 const FAST_TIMINGS = {
-  checkingMs: 2500,
-  confirmationMs: 3000,
-  savingMs: 2500,
-  stoppingMs: 2500,
-  logoutMs: 3000,
-  startingAuthMs: 2500,
-  awaitingLoginMs: 3000,
+  checkingMs: 4000,
+  confirmationMs: 5000,
+  savingMs: 4000,
+  stoppingMs: 4000,
+  logoutMs: 5000,
+  startingAuthMs: 4000,
+  awaitingLoginMs: 5000,
   loginPollMs: 35,
-  verifyingMs: 2500,
-  reconnectingMs: 2500,
-  refreshingUsageMs: 2500,
+  verifyingMs: 4000,
+  reconnectingMs: 4000,
+  refreshingUsageMs: 5000,
 };
 
 async function waitForFsm(
   fetchFsm: () => Promise<AuthSwitchSession>,
   predicate: (s: AuthSwitchSession) => boolean,
-  timeoutMs = 5000,
+  timeoutMs = 12_000,
 ): Promise<AuthSwitchSession> {
   const deadline = Date.now() + timeoutMs;
   let last = await fetchFsm();

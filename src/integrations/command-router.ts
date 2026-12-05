@@ -29,6 +29,14 @@ export const AVAILABLE_COMMANDS = [
     description: '현재 활성 계정 및 저장된 프로필·전환 상태(FSM) 요약 조회',
   },
   {
+    command: 'runtimes',
+    description: '등록된 독립 런타임(OS-User/VM Peer/API Key/ADC) 및 자동 전환 가능 여부 조회',
+  },
+  {
+    command: 'switch-runtime <idOrAlias>',
+    description: '인증이 유효한 다른 런타임으로 무중단 12단계 즉시 자동 전환',
+  },
+  {
     command: 'verify-auth',
     description: '현재 Antigravity 인증 세션 및 활성 계정 할당량 즉시 재검증',
   },
@@ -647,6 +655,104 @@ export async function executeCommand(
       fields,
       discordEmbed: makeEmbed('계정 전환 상태 머신(FSM)', summary, 0x6366f1, fields),
       data: fsm,
+    };
+  }
+
+  if (cmd === 'runtimes' || cmd === 'rt') {
+    const snap = await engine.getRuntimesSnapshot(false);
+    const fields: CommandField[] = snap.runtimes.slice(0, 8).map((rt) => ({
+      name: `${rt.runtimeId === snap.activeRuntimeId ? '● [활성] ' : ''}${rt.alias}`,
+      value: `${rt.verifiedEmail ?? '미인증'} · ${rt.status} · 자동전환=${rt.supportsAutoSwitch ? '가능' : '불가'} (${rt.driver})`,
+      inline: false,
+    }));
+    const activeRt = snap.runtimes.find(
+      (r) => r.runtimeId === snap.activeRuntimeId,
+    );
+    const summary = `활성 런타임: ${activeRt?.alias ?? snap.activeRuntimeId} (${activeRt?.verifiedEmail ?? '미확인'}) · 등록 수: ${snap.runtimes.length}`;
+    return {
+      ok: true,
+      command: 'runtimes',
+      title: 'Runtime Broker 목록 및 상태',
+      summary,
+      fields,
+      discordEmbed: makeEmbed(
+        'Runtime Broker 목록 및 상태',
+        summary,
+        0x0ea5e9,
+        fields,
+      ),
+      data: snap,
+    };
+  }
+
+  if (cmd === 'switch-runtime' || cmd === 'use-runtime') {
+    if (!rest) {
+      const msg = "사용법: `switch-runtime <runtimeId 또는 별칭>`";
+      return {
+        ok: false,
+        command: 'switch-runtime',
+        title: '런타임 전환 오류',
+        summary: msg,
+        fields: [],
+        discordEmbed: makeEmbed('런타임 전환 오류', msg, 0xef4444, []),
+      };
+    }
+    const snap = await engine.getRuntimesSnapshot(false);
+    const needle = rest.toLowerCase();
+    const target = snap.runtimes.find(
+      (r) =>
+        r.runtimeId.toLowerCase() === needle ||
+        r.alias.toLowerCase() === needle ||
+        (r.verifiedEmail?.toLowerCase() ?? '') === needle,
+    );
+    if (!target) {
+      const msg = `일치하는 런타임 '${rest}'을(를) 찾을 수 없습니다. 'runtimes' 명령으로 확인하세요.`;
+      return {
+        ok: false,
+        command: 'switch-runtime',
+        title: '런타임 미발견',
+        summary: msg,
+        fields: [],
+        discordEmbed: makeEmbed('런타임 미발견', msg, 0xf59e0b, []),
+      };
+    }
+    const report = await engine.switchActiveRuntime(target.runtimeId);
+    const fields: CommandField[] = [
+      {
+        name: '활성 런타임',
+        value: `${target.alias} (${report.targetRuntimeId})`,
+        inline: true,
+      },
+      {
+        name: '검증 계정',
+        value: report.targetEmail ?? '미확인',
+        inline: true,
+      },
+      {
+        name: '소요 / 보존된 실행 작업',
+        value: `${report.durationMs}ms · 보존 ${report.preservedRunningConversations}건`,
+        inline: true,
+      },
+    ];
+    if (report.errorMessage) {
+      fields.push({ name: '상태 상세', value: report.errorMessage, inline: false });
+    }
+    const summary = report.ok
+      ? `즉시 자동 전환 완료: ${target.alias} (${report.targetEmail ?? '미확인'}) [${report.durationMs}ms]`
+      : `전환 실패 (${report.errorCode}): ${report.errorMessage}`;
+    return {
+      ok: report.ok,
+      command: 'switch-runtime',
+      title: '자동 런타임 전환 결과 (12단계)',
+      summary,
+      fields,
+      discordEmbed: makeEmbed(
+        '자동 런타임 전환 결과 (12단계)',
+        summary,
+        report.ok ? 0x10b981 : report.reauthRequired ? 0xf59e0b : 0xef4444,
+        fields,
+      ),
+      data: report,
     };
   }
 
