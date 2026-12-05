@@ -1,0 +1,654 @@
+import fs from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import readline from 'node:readline';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import path from 'node:path';
+import { AntigravityApiClient, RawConversation } from '../antigravity-api.js';
+import { AntigravityPaths, pathExists } from '../paths.js';
+import { listProjects } from './projects.js';
+import type {
+  ChatTurn,
+  ConversationItem,
+  ConversationListResult,
+  ConversationTranscriptResult,
+  LocalSessionSummary,
+  SendConversationMessageResult,
+} from '../../shared/types.js';
+
+const execFileAsync = promisify(execFile);
+
+export async function listLocalBrainSessions(
+  paths: AntigravityPaths,
+  limit = 40,
+): Promise<LocalSessionSummary[]> {
+  const brainDir = path.join(paths.appDataDir, 'brain');
+  if (!(await pathExists(brainDir))) return [];
+  const entries = await fs.readdir(brainDir, { withFileTypes: true });
+  const sessions: LocalSessionSummary[] = [];
+
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const dirPath = path.join(brainDir, entry.name);
+    try {
+      const [stat, files] = await Promise.all([
+        fs.stat(dirPath),
+        getConversationArtifactFiles(paths, entry.name),
+      ]);
+      sessions.push({
+        id: entry.name,
+        updatedAt: stat.mtime.toISOString(),
+        artifactFiles: files,
+      });
+    } catch {
+      // Ignore transient directories
+    }
+  }
+
+  sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return sessions.slice(0, limit);
+}
+
+async function getConversationArtifactFiles(
+  paths: AntigravityPaths,
+  conversationId: string,
+): Promise<string[]> {
+  const brainDir = path.join(paths.appDataDir, 'brain', conversationId);
+  if (!(await pathExists(brainDir))) return [];
+  try {
+    const entries = await fs.readdir(brainDir, { withFileTypes: true });
+    return entries
+      .filter((e) => e.isFile() && !e.name.startsWith('.'))
+      .map((e) => e.name)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+async function mapRawConversation(
+  raw: RawConversation,
+  projectMap: Map<string, string>,
+  paths: AntigravityPaths,
+): Promise<ConversationItem> {
+  const projectId = raw.metadata?.projectId ?? '';
+  const mergedTags = Array.from(
+    new Set([
+      ...(raw.metadata?.tags ?? []),
+      ...(raw.annotations?.tags ?? []),
+    ]),
+  );
+  const artifactFiles = await getConversationArtifactFiles(paths, raw.id);
+
+  return {
+    id: raw.id,
+    title: raw.annotations?.title ?? '',
+    summary: raw.state?.summary ?? '',
+    runState: raw.state?.runState ?? 'RUN_STATE_IDLE',
+    createTime: raw.metadata?.createTime ?? '',
+    updateTime: raw.state?.updateTime ?? raw.metadata?.createTime ?? '',
+    projectId,
+    projectName: projectId ? (projectMap.get(projectId) ?? null) : null,
+    environmentId: raw.metadata?.environmentId ?? '',
+    parentConversationId: raw.metadata?.parentConversationId ?? '',
+    rootConversationId: raw.metadata?.rootConversationId ?? '',
+    tags: mergedTags,
+    archived: Boolean(raw.annotations?.archived),
+    pinned: Boolean(raw.annotations?.pinned),
+    starred: Boolean(raw.annotations?.starred),
+    conversationGroupId: raw.annotations?.conversationGroupId ?? '',
+    artifactFiles,
+  };
+}
+
+export async function listConversations(
+  api: AntigravityApiClient,
+  paths: AntigravityPaths,
+  options: {
+    pageSize?: number;
+    pageToken?: string;
+    projectId?: string;
+    tags?: string[];
+    includeArchived?: boolean;
+  } = {},
+): Promise<ConversationListResult> {
+  if (!api.isConfigured()) {
+    return {
+      lsConnected: false,
+      error:
+        'Language Server 환경 변수(ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN)가 MCP 서버 프로세스에 전달되지 않아 실시간 대화 API에 연결되지 않았습니다.',
+      conversations: [],
+    };
+  }
+
+  try {
+    const body: Record<string, unknown> = {
+      pageSize: Math.min(Math.max(options.pageSize ?? 50, 1), 100),
+      includeArchived: Boolean(options.includeArchived),
+    };
+    if (options.pageToken) body.pageToken = options.pageToken;
+    if (options.projectId) body.projectId = options.projectId;
+    if (options.tags && options.tags.length > 0) body.tags = options.tags;
+
+    const [res, projects] = await Promise.all([
+      api.callConversationService<{
+        conversations?: RawConversation[];
+        nextPageToken?: string;
+      }>('ListConversations', body),
+      listProjects(paths),
+    ]);
+
+    const projectMap = new Map(projects.map((p) => [p.id, p.name]));
+    const items = await Promise.all(
+      (res.conversations ?? []).map((c) =>
+        mapRawConversation(c, projectMap, paths),
+      ),
+    );
+
+    return {
+      lsConnected: true,
+      conversations: items,
+      nextPageToken: res.nextPageToken || undefined,
+    };
+  } catch (err) {
+    return {
+      lsConnected: false,
+      error: err instanceof Error ? err.message : String(err),
+      conversations: [],
+    };
+  }
+}
+
+export async function getConversation(
+  api: AntigravityApiClient,
+  paths: AntigravityPaths,
+  conversationId: string,
+): Promise<ConversationItem> {
+  const [raw, projects] = await Promise.all([
+    api.callConversationService<RawConversation>('GetConversation', {
+      conversationId,
+    }),
+    listProjects(paths),
+  ]);
+  const projectMap = new Map(projects.map((p) => [p.id, p.name]));
+  return mapRawConversation(raw, projectMap, paths);
+}
+
+export async function createConversation(
+  api: AntigravityApiClient,
+  paths: AntigravityPaths,
+  input: {
+    title?: string;
+    model?: string;
+    tags?: string[];
+    projectId?: string;
+    prompt?: string;
+  },
+): Promise<ConversationItem> {
+  const body: Record<string, unknown> = {};
+  if (input.title?.trim()) body.title = input.title.trim();
+  if (input.model?.trim()) body.model = input.model.trim();
+  if (input.tags && input.tags.length > 0) body.tags = input.tags;
+  if (input.projectId?.trim()) body.projectId = input.projectId.trim();
+  if (input.prompt?.trim()) body.prompt = [{ text: input.prompt.trim() }];
+
+  const [res, projects] = await Promise.all([
+    api.callConversationService<{ conversation: RawConversation }>(
+      'CreateConversation',
+      body,
+    ),
+    listProjects(paths),
+  ]);
+  const projectMap = new Map(projects.map((p) => [p.id, p.name]));
+  return mapRawConversation(res.conversation, projectMap, paths);
+}
+
+export async function updateConversation(
+  api: AntigravityApiClient,
+  paths: AntigravityPaths,
+  input: {
+    conversationId: string;
+    title?: string;
+    archived?: boolean;
+    pinned?: boolean;
+    starred?: boolean;
+    tags?: string[];
+    conversationGroupId?: string;
+  },
+): Promise<ConversationItem> {
+  const annotations: Record<string, unknown> = {};
+  if (input.title !== undefined) annotations.title = input.title;
+  if (input.archived !== undefined) annotations.archived = input.archived;
+  if (input.pinned !== undefined) annotations.pinned = input.pinned;
+  if (input.starred !== undefined) annotations.starred = input.starred;
+  if (input.tags !== undefined) annotations.tags = input.tags;
+  if (input.conversationGroupId !== undefined) {
+    annotations.conversationGroupId = input.conversationGroupId;
+  }
+
+  const [res, projects] = await Promise.all([
+    api.callConversationService<
+      RawConversation | { conversation: RawConversation }
+    >('UpdateConversation', {
+      conversationId: input.conversationId,
+      annotations,
+    }),
+    listProjects(paths),
+  ]);
+  const raw = 'conversation' in res ? res.conversation : res;
+  const projectMap = new Map(projects.map((p) => [p.id, p.name]));
+  return mapRawConversation(raw, projectMap, paths);
+}
+
+export async function deleteConversation(
+  api: AntigravityApiClient,
+  conversationId: string,
+): Promise<{ deleted: true; conversationId: string }> {
+  await api.callConversationService('DeleteConversation', { conversationId });
+  return { deleted: true, conversationId };
+}
+
+export async function dispatchBatchConversations(
+  api: AntigravityApiClient,
+  paths: AntigravityPaths,
+  tasks: Array<{
+    title?: string;
+    model?: string;
+    tags?: string[];
+    projectId?: string;
+    prompt: string;
+  }>,
+): Promise<{
+  results: Array<{
+    ok: boolean;
+    title?: string;
+    conversation?: ConversationItem;
+    error?: string;
+  }>;
+}> {
+  const results = await Promise.all(
+    tasks.map(async (task) => {
+      try {
+        const conv = await createConversation(api, paths, task);
+        return { ok: true, title: task.title, conversation: conv };
+      } catch (err) {
+        return {
+          ok: false,
+          title: task.title,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }),
+  );
+  return { results };
+}
+
+interface RawTranscriptEntry {
+  step_index?: number;
+  source?: string;
+  type?: string;
+  status?: string;
+  created_at?: string;
+  content?: string;
+  thinking?: string;
+  model?: string;
+  tool_calls?: Array<{ name?: string; args?: unknown }>;
+  truncated_fields?: string[];
+}
+
+function sanitizeConversationId(conversationId: string): string {
+  const clean = path.basename(conversationId.trim());
+  if (!clean || !/^[a-zA-Z0-9._-]+$/.test(clean)) {
+    throw new Error('Invalid conversation ID.');
+  }
+  return clean;
+}
+
+function extractUserRequestText(rawContent: string): string {
+  const match = rawContent.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
+  if (match) {
+    return match[1].trim();
+  }
+  return rawContent
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '')
+    .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/gi, '')
+    .trim();
+}
+
+function extractAgentApiMessage(
+  rawContent: string,
+): { sender?: string; text: string } | null {
+  if (!rawContent.includes('<SYSTEM_MESSAGE>')) return null;
+  const senderMatch = rawContent.match(/sender=([^\s]+)/);
+  const contentMatch = rawContent.match(
+    /priority=[^\s]+\s+content=([\s\S]*?)\s*<\/SYSTEM_MESSAGE>/,
+  );
+  if (!contentMatch) return null;
+  const sender = senderMatch?.[1] ?? '';
+  // Skip internal background-task/subagent status notifications unless user-style message
+  if (sender.includes('/task-')) return null;
+  return { sender, text: contentMatch[1].trim() };
+}
+
+async function loadFullEntriesByStep(
+  fullPath: string,
+  neededSteps: Set<number>,
+): Promise<Map<number, RawTranscriptEntry>> {
+  const map = new Map<number, RawTranscriptEntry>();
+  if (neededSteps.size === 0 || !(await pathExists(fullPath))) {
+    return map;
+  }
+
+  const rl = readline.createInterface({
+    input: createReadStream(fullPath, { encoding: 'utf8' }),
+    crlfDelay: Infinity,
+  });
+
+  for await (const line of rl) {
+    if (!line.trim()) continue;
+    try {
+      const entry = JSON.parse(line) as RawTranscriptEntry;
+      if (
+        typeof entry.step_index === 'number' &&
+        neededSteps.has(entry.step_index)
+      ) {
+        map.set(entry.step_index, entry);
+      }
+    } catch {
+      // Ignore malformed lines
+    }
+  }
+  return map;
+}
+
+export async function getConversationTranscript(
+  api: AntigravityApiClient,
+  paths: AntigravityPaths,
+  conversationId: string,
+  options: { limit?: number } = {},
+): Promise<ConversationTranscriptResult> {
+  const cid = sanitizeConversationId(conversationId);
+  const logsDir = path.join(paths.appDataDir, 'brain', cid, '.system_generated', 'logs');
+  const compactPath = path.join(logsDir, 'transcript.jsonl');
+  const fullPath = path.join(logsDir, 'transcript_full.jsonl');
+
+  let meta: ConversationItem | null = null;
+  if (api.isConfigured()) {
+    meta = await getConversation(api, paths, cid).catch(() => null);
+  }
+
+  const hasTranscriptFile = await pathExists(compactPath);
+  if (!hasTranscriptFile) {
+    return {
+      conversationId: cid,
+      title: meta?.title || '',
+      summary: meta?.summary || '',
+      runState: meta?.runState || 'RUN_STATE_IDLE',
+      projectId: meta?.projectId || '',
+      projectName: meta?.projectName || null,
+      turns: [],
+      totalSteps: 0,
+      hasTranscriptFile: false,
+    };
+  }
+
+  const rawText = await fs.readFile(compactPath, 'utf8');
+  const entries: RawTranscriptEntry[] = [];
+  const neededFullSteps = new Set<number>();
+
+  for (const line of rawText.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line) as RawTranscriptEntry;
+      entries.push(parsed);
+      if (
+        (parsed.type === 'USER_INPUT' || parsed.type === 'PLANNER_RESPONSE') &&
+        Array.isArray(parsed.truncated_fields) &&
+        parsed.truncated_fields.includes('content') &&
+        typeof parsed.step_index === 'number'
+      ) {
+        neededFullSteps.add(parsed.step_index);
+      }
+    } catch {
+      // Skip malformed lines
+    }
+  }
+
+  const fullMap = await loadFullEntriesByStep(fullPath, neededFullSteps);
+
+  const turns: ChatTurn[] = [];
+  for (const rawEntry of entries) {
+    const entry =
+      typeof rawEntry.step_index === 'number' &&
+      fullMap.has(rawEntry.step_index)
+        ? fullMap.get(rawEntry.step_index)!
+        : rawEntry;
+
+    const stepIndex = entry.step_index ?? turns.length;
+    const timestamp = entry.created_at ?? '';
+
+    if (entry.type === 'USER_INPUT') {
+      const text = extractUserRequestText(entry.content ?? '');
+      if (!text) continue;
+      turns.push({
+        stepIndex,
+        role: 'user',
+        timestamp,
+        text,
+      });
+      continue;
+    }
+
+    if (entry.type === 'SYSTEM_MESSAGE') {
+      const ext = extractAgentApiMessage(entry.content ?? '');
+      if (ext && ext.text) {
+        turns.push({
+          stepIndex,
+          role: 'user',
+          timestamp,
+          text: ext.text,
+          externalSender: ext.sender || 'agentapi',
+        });
+      }
+      continue;
+    }
+
+    if (entry.type === 'PLANNER_RESPONSE') {
+      const text = (entry.content ?? '').trim();
+      const toolCalls = Array.isArray(entry.tool_calls)
+        ? entry.tool_calls
+            .filter((tc) => Boolean(tc?.name))
+            .map((tc) => ({ name: tc.name!, args: tc.args }))
+        : undefined;
+
+      if (!text && (!toolCalls || toolCalls.length === 0)) continue;
+
+      turns.push({
+        stepIndex,
+        role: 'assistant',
+        timestamp,
+        text,
+        thinking: entry.thinking?.trim() || undefined,
+        model: entry.model,
+        toolCalls: toolCalls && toolCalls.length > 0 ? toolCalls : undefined,
+      });
+    }
+  }
+
+  const limit = Math.min(Math.max(options.limit ?? 120, 10), 400);
+  const sliced = turns.length > limit ? turns.slice(-limit) : turns;
+
+  return {
+    conversationId: cid,
+    title: meta?.title || '',
+    summary: meta?.summary || '',
+    runState: meta?.runState || 'RUN_STATE_IDLE',
+    projectId: meta?.projectId || '',
+    projectName: meta?.projectName || null,
+    turns: sliced,
+    totalSteps: entries.length,
+    hasTranscriptFile: true,
+  };
+}
+
+async function resolveAgentApiBinary(paths: AntigravityPaths): Promise<string> {
+  const fromEnv = process.env.ANTIGRAVITY_AGENTAPI_EXE?.trim();
+  if (fromEnv && (await pathExists(fromEnv))) {
+    return fromEnv;
+  }
+
+  // Parse binary path inside ~/.gemini/antigravity/bin/agentapi.bat if present
+  const batPath = path.join(paths.appDataDir, 'bin', 'agentapi.bat');
+  if (await pathExists(batPath)) {
+    try {
+      const raw = await fs.readFile(batPath, 'utf8');
+      const m = raw.match(/"([^"]+language_server\.exe)"/i);
+      if (m && (await pathExists(m[1]))) {
+        return m[1];
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+    const winDefault = path.join(
+      process.env.LOCALAPPDATA,
+      'Programs',
+      'Antigravity',
+      'resources',
+      'bin',
+      'language_server.exe',
+    );
+    if (await pathExists(winDefault)) return winDefault;
+  }
+
+  throw new Error(
+    'Antigravity agentapi binary (ANTIGRAVITY_AGENTAPI_EXE) could not be located.',
+  );
+}
+
+async function runAgentApiSend(
+  exePath: string,
+  args: string[],
+): Promise<{ ok: boolean; error?: string }> {
+  let combined = '';
+  let exitFailed = false;
+  try {
+    const { stdout, stderr } = await execFileAsync(exePath, args, {
+      windowsHide: true,
+      timeout: 15_000,
+      maxBuffer: 1024 * 1024,
+    });
+    combined = (stdout || stderr || '').trim();
+  } catch (err) {
+    exitFailed = true;
+    const e = err as { stdout?: string; stderr?: string; message?: string };
+    combined = (e.stdout || e.stderr || e.message || '').trim();
+  }
+
+  if (!combined) {
+    return exitFailed ? { ok: false, error: 'agentapi exited with error' } : { ok: true };
+  }
+  try {
+    const parsed = JSON.parse(combined) as { error?: string };
+    if (parsed.error) {
+      return { ok: false, error: parsed.error };
+    }
+    return exitFailed ? { ok: false, error: combined } : { ok: true };
+  } catch {
+    return exitFailed ? { ok: false, error: combined } : { ok: true };
+  }
+}
+
+export async function sendMessageToConversation(
+  api: AntigravityApiClient,
+  paths: AntigravityPaths,
+  input: {
+    conversationId: string;
+    message: string;
+    model?: string;
+    allowContinueFallback?: boolean;
+  },
+): Promise<SendConversationMessageResult> {
+  const cid = sanitizeConversationId(input.conversationId);
+  const message = input.message.trim();
+  if (!message) {
+    throw new Error('메시지 내용을 입력하세요.');
+  }
+
+  if (!api.isConfigured()) {
+    return {
+      ok: false,
+      conversationId: cid,
+      error:
+        'Language Server 환경 변수(ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN)가 필요합니다.',
+    };
+  }
+
+  const exePath = await resolveAgentApiBinary(paths);
+
+  // 1. Try `--as-user` first (works when Gateway runs as an Antigravity Sidecar across conversations)
+  const asUserArgs = ['agentapi', 'send-message', '--as-user'];
+  if (input.model?.trim()) {
+    asUserArgs.push(`--model=${input.model.trim()}`);
+  }
+  asUserArgs.push(cid, message);
+
+  const asUserRes = await runAgentApiSend(exePath, asUserArgs);
+  if (asUserRes.ok) {
+    return { ok: true, conversationId: cid, mode: 'agentapi_as_user' };
+  }
+
+  // 2. If `--as-user` is unavailable (non-sidecar process), retry standard `agentapi send-message`
+  let sendErr = asUserRes.error || '';
+  if (sendErr.includes('--as-user can only be used by a sidecar')) {
+    const stdRes = await runAgentApiSend(exePath, [
+      'agentapi',
+      'send-message',
+      cid,
+      message,
+    ]);
+    if (stdRes.ok) {
+      return { ok: true, conversationId: cid, mode: 'agentapi' };
+    }
+    sendErr = stdRes.error || 'Failed to send message via agentapi.';
+  }
+
+  const crossProjectBlocked = sendErr.includes('does not match target project_id');
+
+  // 3. Optional continuation fallback: create a new conversation carrying prior transcript context
+  if (crossProjectBlocked && input.allowContinueFallback) {
+    const prev = await getConversationTranscript(api, paths, cid, { limit: 12 });
+    const recentContext = prev.turns
+      .slice(-6)
+      .map((t) => `[${t.role === 'user' ? 'User' : 'Assistant'}]: ${t.text.slice(0, 500)}`)
+      .join('\n\n');
+
+    const prompt = recentContext
+      ? `이전 대화(${prev.title || cid})의 맥락을 이어서 답변해 주세요.\n\n--- 최근 맥락 ---\n${recentContext}\n\n--- 새 요청 ---\n${message}`
+      : message;
+
+    const continued = await createConversation(api, paths, {
+      title: prev.title ? `[이어쓰기] ${prev.title}` : `[이어쓰기] ${message.slice(0, 32)}`,
+      model: input.model || 'flash',
+      projectId: prev.projectId || undefined,
+      tags: ['continued'],
+      prompt,
+    });
+
+    return {
+      ok: true,
+      conversationId: cid,
+      mode: 'continued_conversation',
+      newConversationId: continued.id,
+    };
+  }
+
+  return {
+    ok: false,
+    conversationId: cid,
+    crossProjectBlocked,
+    error: sendErr,
+  };
+}

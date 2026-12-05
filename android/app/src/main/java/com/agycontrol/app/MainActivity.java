@@ -1,0 +1,356 @@
+package com.agycontrol.app;
+
+import android.annotation.SuppressLint;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.Settings;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import androidx.activity.OnBackPressedCallback;
+import androidx.annotation.NonNull;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.FileProvider;
+import androidx.webkit.WebViewAssetLoader;
+
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class MainActivity extends AppCompatActivity {
+
+    private static final String APP_INDEX_URL =
+            "https://appassets.androidplatform.net/assets/www/index.html";
+
+    private WebView webView;
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private volatile File pendingInstallApk = null;
+    private volatile boolean waitingInstallPermission = false;
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        webView = new WebView(this);
+        setContentView(webView);
+
+        final WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
+                .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
+                .build();
+
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setAllowFileAccess(true);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(true);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+
+        webView.addJavascriptInterface(new AgyUpdaterBridge(), "AgyAndroid");
+        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(
+                    WebView view,
+                    WebResourceRequest request
+            ) {
+                return assetLoader.shouldInterceptRequest(request.getUrl());
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(
+                    WebView view,
+                    WebResourceRequest request
+            ) {
+                Uri uri = request.getUrl();
+                String host = uri.getHost();
+                if ("appassets.androidplatform.net".equalsIgnoreCase(host)) {
+                    return false;
+                }
+                openExternalBrowser(uri.toString());
+                return true;
+            }
+        });
+
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                webView.evaluateJavascript(
+                        "(window.__agyHandleBack ? window.__agyHandleBack() : 'exit')",
+                        result -> {
+                            if ("\"exit\"".equals(result) || "null".equals(result)) {
+                                if (webView.canGoBack()) {
+                                    webView.goBack();
+                                } else {
+                                    setEnabled(false);
+                                    getOnBackPressedDispatcher().onBackPressed();
+                                }
+                            }
+                        }
+                );
+            }
+        });
+
+        webView.loadUrl(APP_INDEX_URL);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (waitingInstallPermission && pendingInstallApk != null) {
+            waitingInstallPermission = false;
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                    || getPackageManager().canRequestPackageInstalls()) {
+                launchApkInstaller(pendingInstallApk);
+            } else {
+                emitUpdaterEvent("error", 0, "앱 설치 권한이 거부되어 업데이트를 진행할 수 없습니다.");
+            }
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        executor.shutdownNow();
+    }
+
+    private void openExternalBrowser(@NonNull String url) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void emitUpdaterEvent(String phase, int progress, String message) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("phase", phase);
+            obj.put("progress", progress);
+            obj.put("message", message);
+            final String quoted = JSONObject.quote(obj.toString());
+            runOnUiThread(() -> {
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                            "window.__agyUpdaterEvent && window.__agyUpdaterEvent(" + quoted + ");",
+                            null
+                    );
+                }
+            });
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void launchApkInstaller(@NonNull File apkFile) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    && !getPackageManager().canRequestPackageInstalls()) {
+                pendingInstallApk = apkFile;
+                waitingInstallPermission = true;
+                emitUpdaterEvent(
+                        "permission_required",
+                        100,
+                        "설정에서 '출처를 알 수 없는 앱 설치'를 허용하면 자동으로 이어서 설치합니다."
+                );
+                Intent settingsIntent = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())
+                );
+                settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(settingsIntent);
+                return;
+            }
+
+            pendingInstallApk = null;
+            emitUpdaterEvent("installing", 100, "Android 업데이트 설치 창을 실행합니다...");
+            Uri contentUri = FileProvider.getUriForFile(
+                    this,
+                    getPackageName() + ".fileprovider",
+                    apkFile
+            );
+            Intent installIntent = new Intent(Intent.ACTION_VIEW);
+            installIntent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+            installIntent.addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK
+            );
+            startActivity(installIntent);
+        } catch (Exception err) {
+            emitUpdaterEvent("error", 0, "설치 실행 실패: " + err.getMessage());
+        }
+    }
+
+    public class AgyUpdaterBridge {
+
+        @JavascriptInterface
+        public String getAppInfo() {
+            try {
+                JSONObject info = new JSONObject();
+                info.put("isNativeAndroid", true);
+                info.put("packageName", getPackageName());
+                info.put("versionName", BuildConfig.VERSION_NAME);
+                info.put("versionCode", BuildConfig.VERSION_CODE);
+                info.put("githubRepo", BuildConfig.GITHUB_REPO);
+                info.put("sdkInt", Build.VERSION.SDK_INT);
+                boolean canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                        || getPackageManager().canRequestPackageInstalls();
+                info.put("canRequestPackageInstalls", canInstall);
+                return info.toString();
+            } catch (Exception err) {
+                return "{\"isNativeAndroid\":true}";
+            }
+        }
+
+        @JavascriptInterface
+        public void checkForUpdate(String repo) {
+            // Version checks use fetch() directly in JS, exposed cleanly if native polling is needed
+            emitUpdaterEvent("checking", 0, "GitHub 릴리즈 확인 준비 완료: " + repo);
+        }
+
+        @JavascriptInterface
+        public void openExternalUrl(String url) {
+            if (url != null && (url.startsWith("https://") || url.startsWith("http://"))) {
+                openExternalBrowser(url);
+            }
+        }
+
+        @JavascriptInterface
+        public void openInstallPermissionSettings() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent settingsIntent = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())
+                );
+                settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(settingsIntent);
+            }
+        }
+
+        @JavascriptInterface
+        public void downloadAndInstallUpdate(String apkUrl, String version) {
+            if (apkUrl == null || (!apkUrl.startsWith("https://") && !apkUrl.startsWith("http://"))) {
+                emitUpdaterEvent("error", 0, "잘못된 APK 다운로드 URL입니다.");
+                return;
+            }
+
+            final String safeVersion = (version == null ? "latest" : version)
+                    .replaceAll("[^a-zA-Z0-9._-]", "_");
+
+            executor.execute(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    emitUpdaterEvent("downloading", 0, "GitHub에서 v" + safeVersion + " APK 다운로드 시작...");
+
+                    String currentUrl = apkUrl;
+                    for (int redirects = 0; redirects < 6; redirects++) {
+                        conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setConnectTimeout(15000);
+                        conn.setReadTimeout(30000);
+                        conn.setRequestProperty("User-Agent", "AGY-Control-Android/" + BuildConfig.VERSION_NAME);
+                        int status = conn.getResponseCode();
+                        if (status == HttpURLConnection.HTTP_MOVED_TEMP
+                                || status == HttpURLConnection.HTTP_MOVED_PERM
+                                || status == 303
+                                || status == 307
+                                || status == 308) {
+                            String location = conn.getHeaderField("Location");
+                            conn.disconnect();
+                            if (location == null || location.isEmpty()) {
+                                throw new IllegalStateException("Redirect location missing");
+                            }
+                            currentUrl = new URL(new URL(currentUrl), location).toString();
+                            continue;
+                        }
+                        break;
+                    }
+
+                    if (conn == null || conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) {
+                        int code = conn == null ? -1 : conn.getResponseCode();
+                        throw new IllegalStateException("APK 다운로드 HTTP 오류 (" + code + ")");
+                    }
+
+                    File baseDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                    File updatesDir = baseDir != null
+                            ? new File(baseDir, "updates")
+                            : new File(getCacheDir(), "updates");
+                    if (!updatesDir.exists() && !updatesDir.mkdirs()) {
+                        throw new IllegalStateException("업데이트 저장 디렉터리를 생성할 수 없습니다.");
+                    }
+
+                    File apkFile = new File(updatesDir, "AGY-Control-v" + safeVersion + ".apk");
+                    File tmpFile = new File(updatesDir, "AGY-Control-v" + safeVersion + ".apk.part");
+
+                    long total = conn.getContentLengthLong();
+                    long downloaded = 0;
+                    int lastReported = -1;
+
+                    try (InputStream in = conn.getInputStream();
+                         FileOutputStream out = new FileOutputStream(tmpFile)) {
+                        byte[] buf = new byte[16384];
+                        int read;
+                        while ((read = in.read(buf)) != -1) {
+                            out.write(buf, 0, read);
+                            downloaded += read;
+                            if (total > 0) {
+                                int pct = (int) Math.min(99, (downloaded * 100L) / total);
+                                if (pct != lastReported && (pct % 5 == 0 || pct >= 95)) {
+                                    lastReported = pct;
+                                    emitUpdaterEvent(
+                                            "downloading",
+                                            pct,
+                                            "업데이트 다운로드 중... " + pct + "%"
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    // Validate APK ZIP magic header ('P', 'K')
+                    byte[] magic = new byte[2];
+                    try (FileInputStream fis = new FileInputStream(tmpFile)) {
+                        if (fis.read(magic) < 2 || magic[0] != 0x50 || magic[1] != 0x4B) {
+                            tmpFile.delete();
+                            throw new IllegalStateException("다운로드된 파일이 올바른 APK가 아닙니다.");
+                        }
+                    }
+
+                    if (apkFile.exists()) {
+                        apkFile.delete();
+                    }
+                    if (!tmpFile.renameTo(apkFile)) {
+                        throw new IllegalStateException("임시 APK 파일 이름 변경 실패");
+                    }
+
+                    emitUpdaterEvent("ready", 100, "다운로드 완료");
+                    runOnUiThread(() -> launchApkInstaller(apkFile));
+                } catch (Exception err) {
+                    emitUpdaterEvent(
+                            "error",
+                            0,
+                            "업데이트 실패: " + (err.getMessage() != null ? err.getMessage() : err.toString())
+                    );
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            });
+        }
+    }
+}

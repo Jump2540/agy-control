@@ -1,0 +1,1099 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { EventEmitter } from 'node:events';
+import { AntigravityApiClient } from '../server/antigravity-api.js';
+import { tryProxyGateway } from './gateway-proxy.js';
+import {
+  AntigravityPaths,
+  pathExists,
+  resolvePaths,
+  uriToLocalPath,
+} from '../server/paths.js';
+import {
+  getProjectsAndSettings,
+  listProjects,
+  readGlobalConfigReadOnly,
+} from '../server/services/projects.js';
+import { getSystemOverview } from '../server/services/overview.js';
+import { getUsageMetrics } from '../server/services/usage.js';
+import {
+  getAccountQuota,
+  saveStatusLineQuota,
+} from '../server/services/quota.js';
+import {
+  formatCompactTokens,
+  formatQuotaCompactSummary,
+} from '../shared/quota-utils.js';
+import {
+  createConversation,
+  deleteConversation,
+  dispatchBatchConversations,
+  getConversation,
+  getConversationTranscript,
+  listConversations,
+  listLocalBrainSessions,
+  sendMessageToConversation,
+  updateConversation,
+} from '../server/services/conversations.js';
+import {
+  deleteHook,
+  deleteMcpServer,
+  deleteSkill,
+  getCustomizationsInventory,
+  refreshMcpServer,
+  saveHook,
+  saveMcpServer,
+  saveRule,
+  saveSkill,
+  scaffoldPlugin,
+  toggleHook,
+  toggleMcpServer,
+} from '../server/services/customizations.js';
+import {
+  deleteAutomation,
+  getOrchestrationData,
+  readSidecarLog,
+  saveAutomation,
+  saveCustomAgent,
+} from '../server/services/automations.js';
+import { deleteTemplate, saveTemplate } from '../server/services/templates.js';
+import {
+  ALL_EVENT_TYPES,
+  deleteStoredWebhook,
+  getOrCreateGatewayConfig,
+  listStoredWebhooks,
+  maskToken,
+  rotateGatewayToken,
+  saveStoredWebhook,
+  toggleStoredWebhook,
+  toWebhookSummary,
+  updateGatewayNetworkConfig,
+} from '../integrations/store.js';
+import {
+  deliverWebhook,
+  dispatchEventToWebhooks,
+} from '../integrations/webhook-dispatcher.js';
+import {
+  AVAILABLE_COMMANDS,
+  executeCommand,
+} from '../integrations/command-router.js';
+import type {
+  AccountQuotaData,
+  AgyEvent,
+  AgyEventType,
+  CommandExecutionResult,
+  ConversationItem,
+  ConversationListResult,
+  ConversationTranscriptResult,
+  CustomizationsInventory,
+  IntegrationsData,
+  SendConversationMessageResult,
+  SystemOverview,
+  UsageMetricsData,
+  UsageRange,
+  WebhookPlatform,
+  WebhookSummary,
+} from '../shared/types.js';
+
+export class AgyControlEngine {
+  readonly api: AntigravityApiClient;
+  private readonly baseExtraDirs: string[];
+  private readonly bus = new EventEmitter();
+  private gatewayProxyDisabled = false;
+
+  constructor(options?: {
+    api?: AntigravityApiClient;
+    extraWorkspaceDirs?: string[];
+    disableGatewayProxy?: boolean;
+  }) {
+    this.api = options?.api ?? new AntigravityApiClient();
+    this.baseExtraDirs = options?.extraWorkspaceDirs ?? [];
+    this.gatewayProxyDisabled = Boolean(options?.disableGatewayProxy);
+    this.bus.setMaxListeners(100);
+  }
+
+  setGatewayProxyDisabled(disabled: boolean): void {
+    this.gatewayProxyDisabled = disabled;
+  }
+
+  private canProxyGateway(): boolean {
+    return !this.gatewayProxyDisabled && process.env.AGY_IS_GATEWAY !== '1';
+  }
+
+  onEvent(listener: (event: AgyEvent) => void): () => void {
+    this.bus.on('event', listener);
+    return () => {
+      this.bus.off('event', listener);
+    };
+  }
+
+  async getPaths(extraWorkspaceDirs: string[] = []): Promise<AntigravityPaths> {
+    const combined = [...this.baseExtraDirs, ...extraWorkspaceDirs];
+    const base = resolvePaths(combined);
+    const projects = await listProjects(base);
+    const projectDirs = projects.flatMap((p) =>
+      p.folders.filter((f) => f.exists && f.localPath).map((f) => f.localPath),
+    );
+    return resolvePaths([...combined, ...projectDirs]);
+  }
+
+  async emitEvent(
+    type: AgyEventType,
+    source: string,
+    summary: string,
+    payload: Record<string, unknown> = {},
+    paths?: AntigravityPaths,
+  ): Promise<AgyEvent> {
+    const event: AgyEvent = {
+      id: crypto.randomUUID(),
+      type,
+      timestamp: new Date().toISOString(),
+      source,
+      summary,
+      payload,
+    };
+    this.bus.emit('event', event);
+    const resolvedPaths = paths ?? (await this.getPaths());
+    // Fire webhook notifications asynchronously without blocking caller
+    void dispatchEventToWebhooks(resolvedPaths, event).catch(() => undefined);
+    return event;
+  }
+
+  // --- Read Queries ---
+
+  async getOverview(workspaceDir?: string) {
+    const paths = await this.getPaths(workspaceDir ? [workspaceDir] : []);
+    const local = await getSystemOverview(this.api, paths);
+    if (!local.environment.lsConnected && this.canProxyGateway()) {
+      const q = workspaceDir
+        ? `?workspaceDir=${encodeURIComponent(workspaceDir)}`
+        : '';
+      const proxied = await tryProxyGateway<SystemOverview>(
+        paths,
+        'GET',
+        `/api/v1/overview${q}`,
+      ).catch(() => null);
+      if (proxied && proxied.environment.lsConnected) {
+        return {
+          ...local,
+          environment: {
+            ...local.environment,
+            lsConnected: true,
+            lsAddressConfigured: proxied.environment.lsAddressConfigured,
+            lsCsrfConfigured: proxied.environment.lsCsrfConfigured,
+            lsHealth: proxied.environment.lsHealth,
+            lsVersion: proxied.environment.lsVersion ?? local.environment.lsVersion,
+          },
+          counts: {
+            ...local.counts,
+            conversationsActive: proxied.counts.conversationsActive,
+            conversationsRunning: proxied.counts.conversationsRunning,
+            conversationsArchived: proxied.counts.conversationsArchived,
+          },
+        };
+      }
+    }
+    return local;
+  }
+
+  async listConversations(options: {
+    pageSize?: number;
+    pageToken?: string;
+    projectId?: string;
+    tags?: string[];
+    includeArchived?: boolean;
+  } = {}) {
+    const paths = await this.getPaths();
+    if (this.api.isConfigured()) {
+      return listConversations(this.api, paths, options);
+    }
+
+    const sp = new URLSearchParams();
+    if (options.pageSize) sp.set('pageSize', String(options.pageSize));
+    if (options.includeArchived) sp.set('includeArchived', 'true');
+    if (options.projectId) sp.set('projectId', options.projectId);
+    const qs = sp.toString();
+    const proxied = this.canProxyGateway()
+      ? await tryProxyGateway<ConversationListResult>(
+          paths,
+          'GET',
+          `/api/v1/conversations${qs ? `?${qs}` : ''}`,
+        ).catch(() => null)
+      : null;
+
+    if (proxied && proxied.lsConnected) {
+      return { ...proxied, viaGateway: true };
+    }
+
+    const [fallback, localSessions] = await Promise.all([
+      listConversations(this.api, paths, options),
+      listLocalBrainSessions(paths),
+    ]);
+    return {
+      ...fallback,
+      localSessions,
+    };
+  }
+
+  async getConversation(conversationId: string) {
+    const paths = await this.getPaths();
+    return getConversation(this.api, paths, conversationId);
+  }
+
+  async getConversationTranscript(conversationId: string, limit = 120) {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<ConversationTranscriptResult>(
+        paths,
+        'GET',
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}/transcript?limit=${limit}`,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return getConversationTranscript(this.api, paths, conversationId, { limit });
+  }
+
+  async sendConversationMessage(
+    input: {
+      conversationId: string;
+      message: string;
+      model?: string;
+      allowContinueFallback?: boolean;
+    },
+    source = 'mcp',
+  ): Promise<SendConversationMessageResult> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<SendConversationMessageResult>(
+        paths,
+        'POST',
+        `/api/v1/conversations/${encodeURIComponent(input.conversationId)}/messages`,
+        {
+          message: input.message,
+          model: input.model,
+          allowContinueFallback: input.allowContinueFallback,
+        },
+        20_000,
+      );
+      if (proxied) return proxied;
+    }
+
+    const res = await sendMessageToConversation(this.api, paths, input);
+    if (res.ok) {
+      await this.emitEvent(
+        res.mode === 'continued_conversation'
+          ? 'conversation.created'
+          : 'conversation.updated',
+        source,
+        res.mode === 'continued_conversation'
+          ? `대화 이어쓰기 시작: ${res.newConversationId}`
+          : `대화에 메시지 전송: ${input.conversationId}`,
+        {
+          conversationId: res.newConversationId || input.conversationId,
+          mode: res.mode,
+        },
+        paths,
+      );
+    }
+    return res;
+  }
+
+  async listCustomizations(workspaceDir?: string) {
+    const paths = await this.getPaths(workspaceDir ? [workspaceDir] : []);
+    const local = await getCustomizationsInventory(this.api, paths);
+    if (!local.lsPluginsAvailable && this.canProxyGateway()) {
+      const q = workspaceDir
+        ? `?workspaceDir=${encodeURIComponent(workspaceDir)}`
+        : '';
+      const proxied = await tryProxyGateway<CustomizationsInventory>(
+        paths,
+        'GET',
+        `/api/v1/customizations${q}`,
+      ).catch(() => null);
+      if (proxied && proxied.lsPluginsAvailable) {
+        return proxied;
+      }
+    }
+    return local;
+  }
+
+  async getOrchestrationData(workspaceDir?: string) {
+    const paths = await this.getPaths(workspaceDir ? [workspaceDir] : []);
+    return getOrchestrationData(paths);
+  }
+
+  async getProjectsAndSettings() {
+    const paths = await this.getPaths();
+    return getProjectsAndSettings(paths);
+  }
+
+  async getAccountQuota(forceRefresh = false): Promise<AccountQuotaData> {
+    const paths = await this.getPaths();
+    return getAccountQuota(paths, { forceRefresh });
+  }
+
+  async ingestStatusLineQuota(
+    payload: Record<string, unknown>,
+  ): Promise<AccountQuotaData> {
+    const paths = await this.getPaths();
+    return saveStatusLineQuota(paths, payload);
+  }
+
+  async getUsageMetrics(
+    range: UsageRange = 'all',
+    options: { refreshQuota?: boolean } = {},
+  ): Promise<UsageMetricsData> {
+    const paths = await this.getPaths();
+    const [convs, quota] = await Promise.all([
+      this.listConversations({
+        pageSize: 100,
+        includeArchived: true,
+      }).catch(() => null),
+      getAccountQuota(paths, { forceRefresh: Boolean(options.refreshQuota) }).catch(
+        (err): AccountQuotaData => ({
+          available: false,
+          source: 'none',
+          cliInstalled: false,
+          cliPath: null,
+          fetchedAt: null,
+          groups: [],
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      ),
+    ]);
+    const metrics = await getUsageMetrics(paths, {
+      range,
+      conversationsMeta: convs?.lsConnected ? convs.conversations : [],
+    });
+    return {
+      ...metrics,
+      quota,
+    };
+  }
+
+  async notifyUsageSnapshot(
+    range: UsageRange = 'today',
+    source = 'mcp-app',
+    refreshQuota = true,
+  ): Promise<{ event: AgyEvent; usage: UsageMetricsData }> {
+    const paths = await this.getPaths();
+    const usage = await this.getUsageMetrics(range, { refreshQuota });
+    const quotaText = formatQuotaCompactSummary(usage.quota);
+    const tokStr = formatCompactTokens(usage.totals.totalTokens);
+    const summary = `[사용량 스냅샷 (${range})] ${quotaText} · 누적 ${tokStr} 토큰 (캐시 ${usage.totals.cacheHitRatio}% · ${usage.totals.turns}턴)`;
+    const event = await this.emitEvent(
+      'usage.snapshot',
+      source,
+      summary,
+      {
+        range,
+        remainingQuota: quotaText,
+        turns: usage.totals.turns,
+        totalTokens: tokStr,
+        cacheHitRatio: `${usage.totals.cacheHitRatio}%`,
+        toolCalls: usage.totals.toolCalls,
+        topModel: usage.byModel[0]?.model ?? 'N/A',
+      },
+      paths,
+    );
+    return { event, usage };
+  }
+
+  // --- Conversation Mutations ---
+
+  async createConversation(
+    input: {
+      title?: string;
+      model?: string;
+      tags?: string[];
+      projectId?: string;
+      prompt?: string;
+    },
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<ConversationItem>(
+        paths,
+        'POST',
+        '/api/v1/conversations',
+        input,
+        10000,
+      );
+      if (proxied) return proxied;
+    }
+    const conv = await createConversation(this.api, paths, input);
+    await this.emitEvent(
+      'conversation.created',
+      source,
+      `새 대화 시작: ${conv.title || conv.id}`,
+      { id: conv.id, title: conv.title, projectId: conv.projectId },
+      paths,
+    );
+    return conv;
+  }
+
+  async updateConversation(
+    input: {
+      conversationId: string;
+      title?: string;
+      archived?: boolean;
+      pinned?: boolean;
+      starred?: boolean;
+      tags?: string[];
+      conversationGroupId?: string;
+    },
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const { conversationId, ...patch } = input;
+      const proxied = await tryProxyGateway<ConversationItem>(
+        paths,
+        'PATCH',
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}`,
+        patch,
+        10000,
+      );
+      if (proxied) return proxied;
+    }
+    const conv = await updateConversation(this.api, paths, input);
+    await this.emitEvent(
+      'conversation.updated',
+      source,
+      `대화 업데이트: ${conv.title || conv.id}`,
+      { id: conv.id, archived: conv.archived, pinned: conv.pinned },
+      paths,
+    );
+    return conv;
+  }
+
+  async deleteConversation(conversationId: string, source = 'mcp') {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<{ deleted: true; conversationId: string }>(
+        paths,
+        'DELETE',
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}`,
+        undefined,
+        10000,
+      );
+      if (proxied) return proxied;
+    }
+    const res = await deleteConversation(this.api, conversationId);
+    await this.emitEvent(
+      'conversation.deleted',
+      source,
+      `대화 삭제: ${conversationId}`,
+      { conversationId },
+      paths,
+    );
+    return res;
+  }
+
+  async dispatchBatch(
+    tasks: Array<{
+      title?: string;
+      model?: string;
+      tags?: string[];
+      projectId?: string;
+      prompt: string;
+    }>,
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<{
+        results: Array<{
+          ok: boolean;
+          title?: string;
+          conversation?: ConversationItem;
+          error?: string;
+        }>;
+      }>(
+        paths,
+        'POST',
+        '/api/v1/orchestration/dispatch',
+        { tasks },
+        15000,
+      );
+      if (proxied) return proxied;
+    }
+    const res = await dispatchBatchConversations(this.api, paths, tasks);
+    const okCount = res.results.filter((r) => r.ok).length;
+    await this.emitEvent(
+      'batch.dispatched',
+      source,
+      `병렬 작업 배치 실행: ${okCount}/${res.results.length}건 성공`,
+      { total: res.results.length, succeeded: okCount },
+      paths,
+    );
+    return res;
+  }
+
+  // --- Customization Mutations ---
+
+  async saveSkill(
+    input: Parameters<typeof saveSkill>[1],
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths(
+      input.workspaceDir ? [input.workspaceDir] : [],
+    );
+    const res = await saveSkill(paths, input);
+    await this.emitEvent(
+      'skill.saved',
+      source,
+      `스킬 저장: ${input.id} (${input.scope})`,
+      { id: input.id, scope: input.scope },
+      paths,
+    );
+    return res;
+  }
+
+  async deleteSkill(filePath: string, source = 'mcp') {
+    const paths = await this.getPaths();
+    const res = await deleteSkill(paths, filePath);
+    await this.emitEvent(
+      'skill.deleted',
+      source,
+      `스킬 삭제: ${path.basename(path.dirname(filePath))}`,
+      { filePath },
+      paths,
+    );
+    return res;
+  }
+
+  async saveRule(
+    input: Parameters<typeof saveRule>[1],
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths(
+      input.workspaceDir ? [input.workspaceDir] : [],
+    );
+    const res = await saveRule(paths, input);
+    await this.emitEvent(
+      'rule.saved',
+      source,
+      `규칙 저장: ${path.basename(res.filePath)} (${res.sizeBytes} B)`,
+      { filePath: res.filePath, sizeBytes: res.sizeBytes },
+      paths,
+    );
+    return res;
+  }
+
+  async saveHook(
+    input: Parameters<typeof saveHook>[1],
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths(
+      input.workspaceDir ? [input.workspaceDir] : [],
+    );
+    const res = await saveHook(paths, input);
+    await this.emitEvent(
+      'hook.updated',
+      source,
+      `훅 저장: ${input.hookName} (${input.event})`,
+      { hookName: input.hookName, event: input.event },
+      paths,
+    );
+    return res;
+  }
+
+  async toggleHook(
+    input: Parameters<typeof toggleHook>[1],
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths();
+    const res = await toggleHook(paths, input);
+    await this.emitEvent(
+      'hook.updated',
+      source,
+      `훅 상태 변경: ${input.hookName} -> ${input.enabled ? '활성' : '비활성'}`,
+      { hookName: input.hookName, enabled: input.enabled },
+      paths,
+    );
+    return res;
+  }
+
+  async deleteHook(
+    input: Parameters<typeof deleteHook>[1],
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths();
+    const res = await deleteHook(paths, input);
+    await this.emitEvent(
+      'hook.updated',
+      source,
+      `훅 삭제: ${input.hookName}`,
+      { hookName: input.hookName },
+      paths,
+    );
+    return res;
+  }
+
+  async saveMcpServer(
+    input: Parameters<typeof saveMcpServer>[1],
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths();
+    const res = await saveMcpServer(paths, input);
+    await this.emitEvent(
+      'mcp.updated',
+      source,
+      `MCP 서버 저장: ${input.name} (${input.transport})`,
+      { name: input.name, transport: input.transport },
+      paths,
+    );
+    return res;
+  }
+
+  async toggleMcpServer(
+    input: Parameters<typeof toggleMcpServer>[1],
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths();
+    const res = await toggleMcpServer(paths, input);
+    await this.emitEvent(
+      'mcp.updated',
+      source,
+      `MCP 서버 ${input.name} ${input.disabled ? '비활성화' : '활성화'}`,
+      { name: input.name, disabled: input.disabled },
+      paths,
+    );
+    return res;
+  }
+
+  async deleteMcpServer(name: string, source = 'mcp') {
+    const paths = await this.getPaths();
+    const res = await deleteMcpServer(paths, name);
+    await this.emitEvent(
+      'mcp.updated',
+      source,
+      `MCP 서버 삭제: ${name}`,
+      { name },
+      paths,
+    );
+    return res;
+  }
+
+  async refreshMcpServer(serverName: string, source = 'mcp') {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<{
+        refreshed: true;
+        serverName: string;
+      }>(
+        paths,
+        'POST',
+        `/api/v1/customizations/mcp/${encodeURIComponent(serverName)}/refresh`,
+        {},
+        10000,
+      );
+      if (proxied) return proxied;
+    }
+    const res = await refreshMcpServer(this.api, serverName);
+    await this.emitEvent(
+      'mcp.updated',
+      source,
+      `MCP 서버 재시작: ${serverName}`,
+      { serverName },
+      paths,
+    );
+    return res;
+  }
+
+  async scaffoldPlugin(
+    input: Parameters<typeof scaffoldPlugin>[2],
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths();
+    const res = await scaffoldPlugin(this.api, paths, input);
+    await this.emitEvent(
+      'plugin.scaffolded',
+      source,
+      `새 플러그인 생성: ${res.dir}`,
+      { dir: res.dir, pluginDir: res.pluginDir },
+      paths,
+    );
+    return res;
+  }
+
+  // --- Orchestration Mutations ---
+
+  async saveAutomation(
+    input: Parameters<typeof saveAutomation>[1],
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths();
+    const res = await saveAutomation(paths, input);
+    await this.emitEvent(
+      'automation.saved',
+      source,
+      `자동화 저장: ${res.displayName} (${res.id})`,
+      { id: res.id, displayName: res.displayName },
+      paths,
+    );
+    return res;
+  }
+
+  async deleteAutomation(id: string, source = 'mcp') {
+    const paths = await this.getPaths();
+    const res = await deleteAutomation(paths, id);
+    await this.emitEvent(
+      'automation.deleted',
+      source,
+      `자동화 삭제: ${id}`,
+      { id },
+      paths,
+    );
+    return res;
+  }
+
+  async readSidecarLog(sidecarId: string, fileName: string) {
+    const paths = await this.getPaths();
+    return readSidecarLog(paths, sidecarId, fileName);
+  }
+
+  async saveCustomAgent(
+    input: Parameters<typeof saveCustomAgent>[1],
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths(
+      input.workspaceDir ? [input.workspaceDir] : [],
+    );
+    const res = await saveCustomAgent(paths, input);
+    await this.emitEvent(
+      'template.saved',
+      source,
+      `커스텀 에이전트 저장: ${input.id}`,
+      { id: input.id },
+      paths,
+    );
+    return res;
+  }
+
+  async saveTemplate(
+    input: Parameters<typeof saveTemplate>[1],
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths();
+    const templates = await saveTemplate(paths, input);
+    await this.emitEvent(
+      'template.saved',
+      source,
+      `프롬프트 템플릿 저장: ${input.name}`,
+      { name: input.name },
+      paths,
+    );
+    return { templates };
+  }
+
+  async deleteTemplate(id: string) {
+    const paths = await this.getPaths();
+    const templates = await deleteTemplate(paths, id);
+    return { templates };
+  }
+
+  // --- Multi-Platform Integrations, Gateway & Command Router ---
+
+  async executeCommand(
+    commandInput: string,
+    source = 'external',
+  ): Promise<CommandExecutionResult> {
+    return executeCommand(this, commandInput, source);
+  }
+
+  private resolveGatewayScriptPath(): string {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    return path.resolve(here, 'gateway.mjs');
+  }
+
+  private resolveConnectHost(host: string): string {
+    return host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
+  }
+
+  private getLanIpv4Addresses(): string[] {
+    const nets = os.networkInterfaces();
+    const out: string[] = [];
+    for (const iface of Object.values(nets)) {
+      if (!iface) continue;
+      for (const addr of iface) {
+        if (addr.family === 'IPv4' && !addr.internal) {
+          out.push(addr.address);
+        }
+      }
+    }
+    return out;
+  }
+
+  private formatExternalUrl(
+    externalHost: string | undefined,
+    externalPort: number,
+  ): string | null {
+    const raw = externalHost?.trim();
+    if (!raw) return null;
+    if (/^https?:\/\//i.test(raw)) {
+      try {
+        const u = new URL(raw);
+        if (!u.port && externalPort !== 80 && externalPort !== 443) {
+          u.port = String(externalPort);
+        }
+        return u.toString().replace(/\/+$/, '');
+      } catch {
+        return raw;
+      }
+    }
+    const cleanHost = raw.replace(/\/+$/, '');
+    return cleanHost.includes(':')
+      ? `http://${cleanHost}`
+      : `http://${cleanHost}:${externalPort}`;
+  }
+
+  async getIntegrationsData(): Promise<IntegrationsData> {
+    const paths = await this.getPaths();
+    const [gw, webhooks, globalConfig] = await Promise.all([
+      getOrCreateGatewayConfig(paths),
+      listStoredWebhooks(paths),
+      readGlobalConfigReadOnly(paths),
+    ]);
+
+    const connectHost = this.resolveConnectHost(gw.host);
+    const baseUrl = `http://${connectHost}:${gw.port}`;
+    const externalPort = gw.externalPort ?? 967;
+    const lanAddresses = this.getLanIpv4Addresses();
+    let running = false;
+    try {
+      const res = await fetch(`${baseUrl}/api/v1/health`, {
+        signal: AbortSignal.timeout(1200),
+      });
+      running = res.ok;
+    } catch {
+      running = false;
+    }
+
+    const sidecarPath = path.join(
+      paths.configDir,
+      'sidecars',
+      'agy-control-gateway',
+      'sidecar.json',
+    );
+    const sidecarRegistered = await pathExists(sidecarPath);
+    const sidecarEnabled = Boolean(
+      globalConfig.sidecars?.['agy-control-gateway']?.enabled,
+    );
+
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const candidateGateway = path.resolve(here, 'gateway.mjs');
+    const gatewayScriptPath = (await pathExists(candidateGateway))
+      ? candidateGateway
+      : this.resolveGatewayScriptPath();
+
+    return {
+      gateway: {
+        host: gw.host,
+        port: gw.port,
+        baseUrl,
+        externalPort,
+        externalHost: gw.externalHost ?? null,
+        externalUrl: this.formatExternalUrl(gw.externalHost, externalPort),
+        lanAddresses,
+        mcpUrl: `${baseUrl}/mcp`,
+        sseUrl: `${baseUrl}/api/v1/events`,
+        commandsUrl: `${baseUrl}/api/v1/commands`,
+        tokenPreview: maskToken(gw.token),
+        running,
+        sidecarRegistered,
+        sidecarEnabled,
+        gatewayScriptPath,
+      },
+      webhooks: webhooks.map(toWebhookSummary),
+      supportedEvents: ALL_EVENT_TYPES,
+      availableCommands: AVAILABLE_COMMANDS,
+    };
+  }
+
+  async revealGatewayToken(): Promise<{ token: string; baseUrl: string }> {
+    const paths = await this.getPaths();
+    const gw = await getOrCreateGatewayConfig(paths);
+    return {
+      token: gw.token,
+      baseUrl: `http://${this.resolveConnectHost(gw.host)}:${gw.port}`,
+    };
+  }
+
+  async updateGatewayNetwork(input: {
+    host?: string;
+    port?: number;
+    externalPort?: number;
+    externalHost?: string;
+  }) {
+    const paths = await this.getPaths();
+    const updated = await updateGatewayNetworkConfig(paths, input);
+    return {
+      host: updated.host,
+      port: updated.port,
+      externalPort: updated.externalPort ?? 967,
+      externalHost: updated.externalHost ?? null,
+      externalUrl: this.formatExternalUrl(
+        updated.externalHost,
+        updated.externalPort ?? 967,
+      ),
+    };
+  }
+
+  async rotateGatewayToken(): Promise<{ token: string; tokenPreview: string }> {
+    const paths = await this.getPaths();
+    const gw = await rotateGatewayToken(paths);
+    return {
+      token: gw.token,
+      tokenPreview: maskToken(gw.token),
+    };
+  }
+
+  async registerGatewaySidecar(): Promise<{ filePath: string }> {
+    const paths = await this.getPaths();
+    const pluginGateway = path.join(
+      paths.configDir,
+      'plugins',
+      'agy-control',
+      'dist',
+      'gateway.mjs',
+    );
+    const scriptPath = (await pathExists(pluginGateway))
+      ? pluginGateway
+      : path.resolve(process.cwd(), 'dist', 'gateway.mjs');
+
+    const sidecarPath = path.join(
+      paths.configDir,
+      'sidecars',
+      'agy-control-gateway',
+      'sidecar.json',
+    );
+    const { writeJsonAtomic } = await import('../server/paths.js');
+    await writeJsonAtomic(sidecarPath, {
+      display_name: 'AGY Control Gateway',
+      description:
+        'External REST, SSE, and Streamable HTTP MCP gateway for Discord bots and standalone apps.',
+      command: 'node',
+      args: [scriptPath],
+      restart_policy: 'always',
+    });
+    return { filePath: sidecarPath };
+  }
+
+  async saveWebhook(input: {
+    id?: string;
+    name: string;
+    platform: WebhookPlatform;
+    url?: string;
+    events: AgyEventType[];
+    enabled?: boolean;
+    secret?: string;
+  }): Promise<WebhookSummary[]> {
+    const paths = await this.getPaths();
+    const updated = await saveStoredWebhook(paths, input);
+    return updated.map(toWebhookSummary);
+  }
+
+  async toggleWebhook(id: string, enabled: boolean): Promise<WebhookSummary[]> {
+    const paths = await this.getPaths();
+    const updated = await toggleStoredWebhook(paths, id, enabled);
+    return updated.map(toWebhookSummary);
+  }
+
+  async deleteWebhook(id: string): Promise<WebhookSummary[]> {
+    const paths = await this.getPaths();
+    const updated = await deleteStoredWebhook(paths, id);
+    return updated.map(toWebhookSummary);
+  }
+
+  async testWebhook(id: string): Promise<{
+    ok: boolean;
+    status?: number;
+    error?: string;
+    webhooks: WebhookSummary[];
+  }> {
+    const paths = await this.getPaths();
+    const list = await listStoredWebhooks(paths);
+    const target = list.find((w) => w.id === id);
+    if (!target) {
+      throw new Error(`Webhook '${id}' not found.`);
+    }
+    const pingEvent: AgyEvent = {
+      id: crypto.randomUUID(),
+      type: 'test.ping',
+      timestamp: new Date().toISOString(),
+      source: 'agy-control-ui',
+      summary: `AGY Control 웹훅 연결 테스트 (${target.name})`,
+      payload: {
+        webhookId: target.id,
+        platform: target.platform,
+        status: 'connected',
+      },
+    };
+    const delivery = await deliverWebhook(paths, target, pingEvent);
+    const refreshed = await listStoredWebhooks(paths);
+    return {
+      ...delivery,
+      webhooks: refreshed.map(toWebhookSummary),
+    };
+  }
+
+  async readFilePreview(filePath: string): Promise<{
+    filePath: string;
+    fileName: string;
+    content: string;
+    sizeBytes: number;
+  }> {
+    const paths = await this.getPaths();
+    const resolved = path.resolve(uriToLocalPath(filePath));
+    const norm = (p: string) =>
+      process.platform === 'win32' ? p.toLowerCase() : p;
+    const allowedRoots = [paths.geminiDir, ...paths.workspaceDirs].map((r) =>
+      path.resolve(r),
+    );
+
+    const insideAllowed = allowedRoots.some((root) => {
+      const rel = path.relative(norm(root), norm(resolved));
+      return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+    });
+    if (!insideAllowed) {
+      throw new Error(
+        'Access denied: only ~/.gemini and registered workspace files can be previewed.',
+      );
+    }
+
+    const base = path.basename(resolved).toLowerCase();
+    if (
+      base === 'gateway.json' ||
+      base === 'integrations.json' ||
+      base === 'mcp_config.json' ||
+      base === '.env' ||
+      base.startsWith('.env.')
+    ) {
+      throw new Error(`Access denied: '${base}' contains protected settings/secrets.`);
+    }
+
+    const stat = await fs.stat(resolved);
+    if (!stat.isFile()) {
+      throw new Error('Target path is not a regular file.');
+    }
+    const maxBytes = 200 * 1024;
+    const raw = await fs.readFile(resolved, 'utf8');
+    const content =
+      stat.size > maxBytes
+        ? `${raw.slice(0, maxBytes)}\n\n... [truncated after 200 KB]`
+        : raw;
+
+    return {
+      filePath: resolved,
+      fileName: path.basename(resolved),
+      content,
+      sizeBytes: stat.size,
+    };
+  }
+}

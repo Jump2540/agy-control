@@ -1,0 +1,1440 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  Bot,
+  Download,
+  FolderGit2,
+  KeyRound,
+  LogOut,
+  Menu,
+  MessageSquare,
+  Moon,
+  Plug,
+  Radio,
+  RefreshCw,
+  Search,
+  Sparkles,
+  SquarePen,
+  Sun,
+} from 'lucide-react';
+import {
+  useApp,
+  useHostStyles,
+} from '@modelcontextprotocol/ext-apps/react-with-deps';
+import type {
+  AccountQuotaData,
+  AgyEvent,
+  ConversationItem,
+  ConversationListResult,
+  CustomizationsInventory,
+  IntegrationsData,
+  OrchestrationData,
+  ProjectsAndSettingsData,
+  SystemOverview,
+  TabId,
+  UsageMetricsData,
+  UsageRange,
+} from '../shared/types.js';
+import type { AppUpdateCheckResult } from '../shared/version.js';
+import { formatQuotaWindowLabel } from '../shared/quota-utils.js';
+import {
+  type AgyUiBridge,
+  type AppOrBridge,
+  type FilePreviewPayload,
+  callTool,
+  createStandaloneBridge,
+  formatBytes,
+} from './api.js';
+import {
+  type UpdaterProgressEvent,
+  checkGitHubAppUpdate,
+  getAutoUpdateEnabled,
+  getConfiguredGithubRepo,
+  getInstalledAppVersion,
+  openExternalReleasePage,
+  startNativeApkUpdate,
+} from './updater.js';
+import { Modal, Toast, ToastState } from './components/UiPrimitives.js';
+import { OverviewTab } from './components/OverviewTab.js';
+import { ConversationsTab } from './components/ConversationsTab.js';
+import { UsageTab } from './components/UsageTab.js';
+import { CustomizationsTab } from './components/CustomizationsTab.js';
+import { OrchestrationTab } from './components/OrchestrationTab.js';
+import { ProjectsSettingsTab } from './components/ProjectsSettingsTab.js';
+import { IntegrationsTab } from './components/IntegrationsTab.js';
+
+const STORAGE_URL_KEY = 'agy_control_standalone_url';
+const STORAGE_TOKEN_KEY = 'agy_control_standalone_token';
+const STORAGE_THEME_KEY = 'agy_control_theme';
+
+interface StandaloneCreds {
+  baseUrl: string;
+  token: string;
+}
+
+function defaultGatewayOrigin(): string {
+  if (typeof window === 'undefined') return 'http://127.0.0.1:3000';
+  const origin = window.location.origin;
+  if (
+    origin.startsWith('http://') ||
+    (origin.startsWith('https://') &&
+      !origin.includes('appassets.androidplatform.net'))
+  ) {
+    return origin;
+  }
+  return 'http://192.168.45.113:3000';
+}
+
+function readInitialStandaloneCreds(): StandaloneCreds {
+  let baseUrl = defaultGatewayOrigin();
+  let token = '';
+
+  if (typeof window !== 'undefined') {
+    const savedUrl = window.localStorage.getItem(STORAGE_URL_KEY);
+    const savedToken = window.localStorage.getItem(STORAGE_TOKEN_KEY);
+    if (savedUrl) baseUrl = savedUrl;
+    if (savedToken) token = savedToken;
+
+    const hash = window.location.hash.replace(/^#/, '');
+    if (hash) {
+      const params = new URLSearchParams(hash);
+      const hashToken = params.get('token')?.trim();
+      const hashApi = params.get('api')?.trim();
+      if (hashApi) {
+        baseUrl = hashApi.replace(/\/+$/, '');
+        window.localStorage.setItem(STORAGE_URL_KEY, baseUrl);
+      }
+      if (hashToken) {
+        token = hashToken;
+        window.localStorage.setItem(STORAGE_TOKEN_KEY, token);
+      }
+      if (hashToken || hashApi) {
+        window.history.replaceState(
+          null,
+          '',
+          window.location.pathname + window.location.search,
+        );
+      }
+    }
+  }
+
+  return { baseUrl: baseUrl.replace(/\/+$/, ''), token };
+}
+
+export function App() {
+  const isStandalone =
+    typeof window !== 'undefined' &&
+    window.parent === window &&
+    !window.location.search.includes('mcp=1');
+
+  return isStandalone ? <StandaloneAppShell /> : <McpAppShell />;
+}
+
+function McpAppShell() {
+  const [requestedTab, setRequestedTab] = useState<TabId | undefined>(undefined);
+  const [initialOverview, setInitialOverview] = useState<SystemOverview | null>(
+    null,
+  );
+  const [toast, setToast] = useState<ToastState | null>(null);
+
+  const showToast = useCallback(
+    (kind: 'info' | 'success' | 'error', message: string) => {
+      const id = Date.now();
+      setToast({ id, kind, message });
+      window.setTimeout(() => {
+        setToast((cur) => (cur?.id === id ? null : cur));
+      }, 4200);
+    },
+    [],
+  );
+
+  const { app, isConnected, error } = useApp({
+    appInfo: { name: 'AGY Control', version: '1.0.0' },
+    capabilities: {},
+    onAppCreated: (createdApp) => {
+      createdApp.ontoolinput = (input) => {
+        const tab = input?.arguments?.tab as TabId | undefined;
+        if (tab) setRequestedTab(tab);
+      };
+
+      createdApp.ontoolresult = (result) => {
+        const sc = result?.structuredContent as
+          | { initialTab?: TabId; overview?: SystemOverview }
+          | undefined;
+        if (sc?.initialTab) setRequestedTab(sc.initialTab);
+        if (sc?.overview) setInitialOverview(sc.overview);
+      };
+
+      createdApp.onerror = (err) => {
+        showToast('error', err.message || 'MCP App 브리지 오류가 발생했습니다.');
+      };
+    },
+  });
+
+  useHostStyles(app, app?.getHostContext());
+
+  if (error) {
+    return (
+      <div style={{ padding: 20 }}>
+        <div className="notice danger">
+          <strong>호스트 연결 오류:</strong> {error.message}
+        </div>
+      </div>
+    );
+  }
+
+  if (!isConnected || !app) {
+    return (
+      <div className="empty-state" style={{ margin: 20 }}>
+        AGY Control 연결 중...
+      </div>
+    );
+  }
+
+  const hostCaps = app.getHostCapabilities();
+  return (
+    <DashboardWorkspace
+      bridge={app}
+      canMessage={Boolean(hostCaps?.message)}
+      canUpdateContext={Boolean(hostCaps?.updateModelContext)}
+      standalone={false}
+      requestedTab={requestedTab}
+      initialOverview={initialOverview}
+      toast={toast}
+      onDismissToast={() => setToast(null)}
+      showToast={showToast}
+    />
+  );
+}
+
+function StandaloneAppShell() {
+  const [creds, setCreds] = useState<StandaloneCreds>(() =>
+    readInitialStandaloneCreds(),
+  );
+  const [inputUrl, setInputUrl] = useState(creds.baseUrl);
+  const [inputToken, setInputToken] = useState(creds.token);
+  const [rememberToken, setRememberToken] = useState(true);
+  const [connecting, setConnecting] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    if (typeof window === 'undefined') return 'dark';
+    return window.localStorage.getItem(STORAGE_THEME_KEY) === 'light'
+      ? 'light'
+      : 'dark';
+  });
+
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [sseConnected, setSseConnected] = useState(false);
+  const [lastSseEvent, setLastSseEvent] = useState<AgyEvent | null>(null);
+  const [filePreview, setFilePreview] = useState<FilePreviewPayload | null>(
+    null,
+  );
+
+  const showToast = useCallback(
+    (kind: 'info' | 'success' | 'error', message: string) => {
+      const id = Date.now();
+      setToast({ id, kind, message });
+      window.setTimeout(() => {
+        setToast((cur) => (cur?.id === id ? null : cur));
+      }, 4200);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    window.localStorage.setItem(STORAGE_THEME_KEY, theme);
+  }, [theme]);
+
+  const disconnect = useCallback((reason?: string) => {
+    window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+    setCreds((c) => ({ ...c, token: '' }));
+    setInputToken('');
+    setSseConnected(false);
+    if (reason) setAuthError(reason);
+  }, []);
+
+  const bridge: AgyUiBridge | null = useMemo(() => {
+    if (!creds.token) return null;
+    return createStandaloneBridge({
+      baseUrl: creds.baseUrl,
+      token: creds.token,
+      onUnauthorized: () => {
+        disconnect('Bearer 토큰이 거부되었거나 변경되었습니다. 다시 입력해 주세요.');
+      },
+      onOpenFilePreview: (file) => setFilePreview(file),
+    });
+  }, [creds.baseUrl, creds.token, disconnect]);
+
+  // Real-time Gateway SSE Subscription
+  useEffect(() => {
+    if (!creds.token) return;
+    const ac = new AbortController();
+
+    void (async () => {
+      try {
+        const res = await fetch(`${creds.baseUrl}/api/v1/events`, {
+          headers: {
+            Authorization: `Bearer ${creds.token}`,
+            Accept: 'text/event-stream',
+          },
+          signal: ac.signal,
+        });
+        if (!res.ok || !res.body) {
+          setSseConnected(false);
+          return;
+        }
+        setSseConnected(true);
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() ?? '';
+          for (const frame of frames) {
+            const dataLines = frame
+              .split('\n')
+              .filter((l) => l.startsWith('data:'))
+              .map((l) => l.slice(5).trim());
+            if (dataLines.length === 0) continue;
+            try {
+              const ev = JSON.parse(dataLines.join('\n')) as AgyEvent;
+              if (ev.id && ev.type) {
+                setLastSseEvent(ev);
+                showToast('info', `[실시간] ${ev.summary}`);
+              }
+            } catch {
+              // keepalive or connected frame
+            }
+          }
+        }
+      } catch {
+        if (!ac.signal.aborted) {
+          setSseConnected(false);
+        }
+      }
+    })();
+
+    return () => {
+      ac.abort();
+      setSseConnected(false);
+    };
+  }, [creds.baseUrl, creds.token, showToast]);
+
+  async function handleConnect(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanUrl = inputUrl.trim().replace(/\/+$/, '');
+    const cleanToken = inputToken.trim();
+    if (!cleanUrl || !cleanToken) {
+      setAuthError('게이트웨이 URL과 Bearer 토큰을 입력하세요.');
+      return;
+    }
+
+    try {
+      setConnecting(true);
+      setAuthError(null);
+      const res = await fetch(`${cleanUrl}/api/v1/overview`, {
+        headers: { Authorization: `Bearer ${cleanToken}` },
+      });
+      if (!res.ok) {
+        throw new Error(
+          res.status === 401
+            ? 'Bearer 토큰이 올바르지 않습니다.'
+            : `서버 응답 오류 (HTTP ${res.status})`,
+        );
+      }
+      if (rememberToken) {
+        window.localStorage.setItem(STORAGE_URL_KEY, cleanUrl);
+        window.localStorage.setItem(STORAGE_TOKEN_KEY, cleanToken);
+      } else {
+        window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+      }
+      setCreds({ baseUrl: cleanUrl, token: cleanToken });
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  if (!bridge) {
+    return (
+      <div className="standalone-auth-wrap">
+        <form className="standalone-auth-card" onSubmit={handleConnect}>
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <div className="brand-title" style={{ fontSize: 16 }}>
+              <span className="brand-badge">AG</span>
+              <span>AGY Control 모바일·데스크톱</span>
+            </div>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+              title="테마 전환"
+            >
+              {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+            </button>
+          </div>
+
+          <p className="page-subtitle">
+            Antigravity 게이트웨이에 연결하면 대화 이어쓰기, 남은 할당량, 자동화, 스킬·MCP를 어디서나 제어할 수 있습니다.
+          </p>
+
+          {authError && (
+            <div className="notice danger">
+              <strong>연결 실패:</strong> {authError}
+            </div>
+          )}
+
+          <div>
+            <label className="field-label">서버 주소 (Gateway URL)</label>
+            <input
+              className="input mono"
+              value={inputUrl}
+              onChange={(e) => setInputUrl(e.target.value)}
+              placeholder="http://<공인IP>:967 또는 http://192.168.45.113:3000"
+              required
+            />
+            <div className="row" style={{ marginTop: 6, gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setInputUrl('http://192.168.45.113:3000')}
+              >
+                내부 Wi-Fi (:3000)
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  const host = inputUrl
+                    .replace(/^https?:\/\//i, '')
+                    .split(':')[0]
+                    .split('/')[0];
+                  setInputUrl(`http://${host || '공인IP'}:967`);
+                }}
+              >
+                외부 포트포워딩 (:967)
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="field-label">Bearer 인증 토큰</label>
+            <input
+              className="input mono"
+              type="password"
+              value={inputToken}
+              onChange={(e) => setInputToken(e.target.value)}
+              placeholder="agy_..."
+              required
+            />
+            <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
+              PC의 AGY Control → <strong>연동·API → 토큰 보기</strong>에서 복사해 붙여넣으세요.
+            </div>
+          </div>
+
+          <label className="row" style={{ cursor: 'pointer', fontSize: 12.5 }}>
+            <input
+              type="checkbox"
+              checked={rememberToken}
+              onChange={(e) => setRememberToken(e.target.checked)}
+            />
+            이 기기에 접속 정보 저장
+          </label>
+
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={connecting}
+            style={{ justifyContent: 'center', width: '100%', padding: '10px 14px' }}
+          >
+            <KeyRound size={15} />
+            {connecting ? '연결 확인 중...' : '연결하기'}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <DashboardWorkspace
+        bridge={bridge}
+        canMessage={false}
+        canUpdateContext={false}
+        standalone
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        sseConnected={sseConnected}
+        lastSseEvent={lastSseEvent}
+        gatewayUrl={creds.baseUrl}
+        onDisconnect={() => disconnect()}
+        toast={toast}
+        onDismissToast={() => setToast(null)}
+        showToast={showToast}
+      />
+
+      {filePreview && (
+        <Modal
+          open={Boolean(filePreview)}
+          title={`${filePreview.fileName} (${formatBytes(filePreview.sizeBytes)})`}
+          onClose={() => setFilePreview(null)}
+        >
+          <div className="list-stack" style={{ gap: 8 }}>
+            <div className="mono muted" style={{ fontSize: 11 }}>
+              {filePreview.filePath}
+            </div>
+            <pre className="code-block" style={{ maxHeight: '64vh' }}>
+              {filePreview.content}
+            </pre>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+function DashboardWorkspace({
+  bridge,
+  canMessage,
+  canUpdateContext,
+  standalone,
+  requestedTab,
+  initialOverview,
+  theme,
+  onToggleTheme,
+  sseConnected,
+  lastSseEvent,
+  gatewayUrl,
+  onDisconnect,
+  toast,
+  onDismissToast,
+  showToast,
+}: {
+  bridge: AppOrBridge;
+  canMessage: boolean;
+  canUpdateContext: boolean;
+  standalone: boolean;
+  requestedTab?: TabId;
+  initialOverview?: SystemOverview | null;
+  theme?: 'dark' | 'light';
+  onToggleTheme?: () => void;
+  sseConnected?: boolean;
+  lastSseEvent?: AgyEvent | null;
+  gatewayUrl?: string;
+  onDisconnect?: () => void;
+  toast: ToastState | null;
+  onDismissToast: () => void;
+  showToast: (kind: 'info' | 'success' | 'error', msg: string) => void;
+}) {
+  const [activeTab, setActiveTab] = useState<TabId>(requestedTab ?? 'overview');
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [desktopCollapsed, setDesktopCollapsed] = useState(false);
+  const [drawerSearch, setDrawerSearch] = useState('');
+
+  const [overview, setOverview] = useState<SystemOverview | null>(
+    initialOverview ?? null,
+  );
+  const [conversationsData, setConversationsData] =
+    useState<ConversationListResult | null>(null);
+  const [selectedChat, setSelectedChat] = useState<{
+    id: string;
+    title?: string;
+  } | null>(null);
+  const [customizationsData, setCustomizationsData] =
+    useState<CustomizationsInventory | null>(null);
+  const [orchestrationData, setOrchestrationData] =
+    useState<OrchestrationData | null>(null);
+  const [projectsData, setProjectsData] =
+    useState<ProjectsAndSettingsData | null>(null);
+  const [integrationsData, setIntegrationsData] =
+    useState<IntegrationsData | null>(null);
+  const [usageData, setUsageData] = useState<UsageMetricsData | null>(null);
+  const [quotaBadge, setQuotaBadge] = useState<AccountQuotaData | null>(null);
+  const [usageRange, setUsageRange] = useState<UsageRange>('all');
+  const [loadingTab, setLoadingTab] = useState<Record<string, boolean>>({});
+
+  // GitHub Auto-Update State
+  const appMeta = useMemo(() => getInstalledAppVersion(), []);
+  const [updateResult, setUpdateResult] =
+    useState<AppUpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateProgress, setUpdateProgress] =
+    useState<UpdaterProgressEvent | null>(null);
+
+  useEffect(() => {
+    if (requestedTab) setActiveTab(requestedTab);
+  }, [requestedTab]);
+
+  useEffect(() => {
+    if (initialOverview) setOverview(initialOverview);
+  }, [initialOverview]);
+
+  // Listen for native Android APK download/install events
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.__agyUpdaterEvent = (rawJson: string) => {
+      try {
+        const ev = JSON.parse(rawJson) as UpdaterProgressEvent;
+        setUpdateProgress(ev);
+        if (ev.phase === 'error' && ev.message) {
+          showToast('error', ev.message);
+        } else if (ev.phase === 'permission_required') {
+          showToast(
+            'info',
+            '업데이트 설치를 위해 "출처를 알 수 없는 앱 설치" 권한을 허용해 주세요.',
+          );
+        } else if (ev.phase === 'installing') {
+          showToast('success', '업데이트 APK 다운로드 완료! 설치 화면을 엽니다.');
+        }
+      } catch {
+        // ignore malformed bridge event
+      }
+    };
+    return () => {
+      delete window.__agyUpdaterEvent;
+    };
+  }, [showToast]);
+
+  // Android Hardware Back Button integration
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.__agyHandleBack = () => {
+      if (mobileDrawerOpen) {
+        setMobileDrawerOpen(false);
+        return 'handled';
+      }
+      if (updateModalOpen) {
+        setUpdateModalOpen(false);
+        return 'handled';
+      }
+      if (activeTab === 'conversations' && selectedChat) {
+        setSelectedChat(null);
+        return 'handled';
+      }
+      if (activeTab !== 'overview') {
+        setActiveTab('overview');
+        return 'handled';
+      }
+      return 'exit';
+    };
+    return () => {
+      delete window.__agyHandleBack;
+    };
+  }, [mobileDrawerOpen, updateModalOpen, activeTab, selectedChat]);
+
+  const handleCheckUpdate = useCallback(
+    async (customRepo?: string, silent = false) => {
+      setCheckingUpdate(true);
+      try {
+        const res = await checkGitHubAppUpdate(customRepo);
+        setUpdateResult(res);
+        if (res.updateAvailable) {
+          if (!silent) setUpdateModalOpen(true);
+          showToast('info', `새 버전 출시: v${res.latestVersion}`);
+        } else if (!silent) {
+          if (res.error) showToast('error', res.error);
+          else showToast('success', `최신 버전입니다 (v${res.currentVersion})`);
+        }
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [showToast],
+  );
+
+  const handleInstallUpdate = useCallback(() => {
+    if (!updateResult?.apkAsset) {
+      if (updateResult?.htmlUrl) {
+        openExternalReleasePage(updateResult.htmlUrl);
+      }
+      return;
+    }
+    const triggeredNative = startNativeApkUpdate(
+      updateResult.apkAsset.downloadUrl,
+      updateResult.latestVersion,
+    );
+    if (!triggeredNative) {
+      openExternalReleasePage(updateResult.apkAsset.downloadUrl);
+    }
+  }, [updateResult]);
+
+  // Auto-check GitHub Releases silently on launch
+  useEffect(() => {
+    if (!standalone || !getAutoUpdateEnabled()) return;
+    void handleCheckUpdate(getConfiguredGithubRepo(), true);
+  }, [standalone, handleCheckUpdate]);
+
+  const loadOverview = useCallback(async () => {
+    setLoadingTab((p) => ({ ...p, overview: true }));
+    try {
+      const res = await callTool<SystemOverview>(bridge, 'get_system_overview');
+      setOverview(res);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingTab((p) => ({ ...p, overview: false }));
+    }
+  }, [bridge, showToast]);
+
+  const loadQuotaHeader = useCallback(
+    async (forceRefresh = false) => {
+      try {
+        const q = await callTool<AccountQuotaData>(bridge, 'get_account_quota', {
+          forceRefresh,
+        });
+        setQuotaBadge(q);
+        setUsageData((prev) => (prev ? { ...prev, quota: q } : prev));
+      } catch {
+        // Fallback rendered cleanly
+      }
+    },
+    [bridge],
+  );
+
+  const loadConversations = useCallback(
+    async (includeArchived = false) => {
+      setLoadingTab((p) => ({ ...p, conversations: true }));
+      try {
+        const res = await callTool<ConversationListResult>(
+          bridge,
+          'list_conversations',
+          { pageSize: 100, includeArchived },
+        );
+        setConversationsData(res);
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoadingTab((p) => ({ ...p, conversations: false }));
+      }
+    },
+    [bridge, showToast],
+  );
+
+  const loadCustomizations = useCallback(async () => {
+    setLoadingTab((p) => ({ ...p, customizations: true }));
+    try {
+      const res = await callTool<CustomizationsInventory>(
+        bridge,
+        'list_customizations',
+      );
+      setCustomizationsData(res);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingTab((p) => ({ ...p, customizations: false }));
+    }
+  }, [bridge, showToast]);
+
+  const loadOrchestration = useCallback(async () => {
+    setLoadingTab((p) => ({ ...p, orchestration: true }));
+    try {
+      const res = await callTool<OrchestrationData>(
+        bridge,
+        'get_orchestration_data',
+      );
+      setOrchestrationData(res);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingTab((p) => ({ ...p, orchestration: false }));
+    }
+  }, [bridge, showToast]);
+
+  const loadProjects = useCallback(async () => {
+    setLoadingTab((p) => ({ ...p, projects: true }));
+    try {
+      const res = await callTool<ProjectsAndSettingsData>(
+        bridge,
+        'get_projects_and_settings',
+      );
+      setProjectsData(res);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingTab((p) => ({ ...p, projects: false }));
+    }
+  }, [bridge, showToast]);
+
+  const loadIntegrations = useCallback(async () => {
+    setLoadingTab((p) => ({ ...p, integrations: true }));
+    try {
+      const res = await callTool<IntegrationsData>(
+        bridge,
+        'app_get_integrations',
+      );
+      setIntegrationsData(res);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingTab((p) => ({ ...p, integrations: false }));
+    }
+  }, [bridge, showToast]);
+
+  const loadUsage = useCallback(
+    async (range: UsageRange, refreshQuota = false) => {
+      setLoadingTab((p) => ({ ...p, usage: true }));
+      try {
+        const res = await callTool<UsageMetricsData>(
+          bridge,
+          'get_usage_metrics',
+          { range, refreshQuota },
+        );
+        setUsageData(res);
+        if (res.quota) setQuotaBadge(res.quota);
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoadingTab((p) => ({ ...p, usage: false }));
+      }
+    },
+    [bridge, showToast],
+  );
+
+  const refreshQuotaOnly = useCallback(async () => {
+    setLoadingTab((p) => ({ ...p, quota: true }));
+    try {
+      const q = await callTool<AccountQuotaData>(bridge, 'get_account_quota', {
+        forceRefresh: true,
+      });
+      setQuotaBadge(q);
+      setUsageData((prev) => (prev ? { ...prev, quota: q } : prev));
+      if (q.available) {
+        showToast('success', '실시간 남은 할당량을 갱신했습니다.');
+      } else {
+        showToast('error', q.error || '할당량 조회에 실패했습니다.');
+      }
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingTab((p) => ({ ...p, quota: false }));
+    }
+  }, [bridge, showToast]);
+
+  // Preload overview, projects, quota, AND recent conversations for the ChatGPT sidebar drawer
+  useEffect(() => {
+    if (!overview) void loadOverview();
+    if (!projectsData) void loadProjects();
+    if (!quotaBadge) void loadQuotaHeader(false);
+    if (!conversationsData) void loadConversations(false);
+  }, [
+    overview,
+    projectsData,
+    quotaBadge,
+    conversationsData,
+    loadOverview,
+    loadProjects,
+    loadQuotaHeader,
+    loadConversations,
+  ]);
+
+  useEffect(() => {
+    if (!lastSseEvent) return;
+    if (lastSseEvent.type.startsWith('conversation.')) {
+      void loadOverview();
+      void loadConversations(false);
+    } else if (lastSseEvent.type === 'usage.snapshot' && usageData) {
+      void loadUsage(usageRange, false);
+    }
+  }, [
+    lastSseEvent,
+    usageData,
+    usageRange,
+    loadOverview,
+    loadConversations,
+    loadUsage,
+  ]);
+
+  useEffect(() => {
+    if (activeTab === 'conversations' && !conversationsData) {
+      void loadConversations(false);
+    } else if (activeTab === 'customizations' && !customizationsData) {
+      void loadCustomizations();
+    } else if (activeTab === 'orchestration' && !orchestrationData) {
+      void loadOrchestration();
+    } else if (activeTab === 'projects' && !projectsData) {
+      void loadProjects();
+    } else if (activeTab === 'integrations' && !integrationsData) {
+      void loadIntegrations();
+    } else if (activeTab === 'usage' && !usageData) {
+      void loadUsage(usageRange, false);
+    }
+  }, [
+    activeTab,
+    conversationsData,
+    customizationsData,
+    orchestrationData,
+    projectsData,
+    integrationsData,
+    usageData,
+    usageRange,
+    loadConversations,
+    loadCustomizations,
+    loadOrchestration,
+    loadProjects,
+    loadIntegrations,
+    loadUsage,
+  ]);
+
+  async function handleQuickPrompt(prompt: string, model: string) {
+    try {
+      const created = await callTool<ConversationItem>(
+        bridge,
+        'app_create_conversation',
+        { model, prompt },
+      );
+      showToast('success', '새 대화를 시작했습니다.');
+      await loadConversations(false);
+      if (created?.id) {
+        setSelectedChat({
+          id: created.id,
+          title: created.title || created.summary || prompt.slice(0, 30),
+        });
+        setActiveTab('conversations');
+      }
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function navigateToTab(tab: TabId) {
+    setActiveTab(tab);
+    if (tab !== 'conversations') {
+      setSelectedChat(null);
+    }
+    setMobileDrawerOpen(false);
+  }
+
+  function openRecentChat(conv: ConversationItem) {
+    setSelectedChat({
+      id: conv.id,
+      title: conv.title || conv.summary || conv.id.slice(0, 10),
+    });
+    setActiveTab('conversations');
+    setMobileDrawerOpen(false);
+  }
+
+  const counts = overview?.counts;
+  const projects = projectsData?.projects ?? [];
+  const lsConnected = Boolean(overview?.environment.lsConnected);
+
+  const navItems: Array<{
+    id: TabId;
+    label: string;
+    icon: React.ComponentType<{ size?: number }>;
+    badge?: string | number | null;
+  }> = [
+    { id: 'overview', label: '새 채팅 · 홈', icon: Sparkles },
+    {
+      id: 'conversations',
+      label: '대화 목록',
+      icon: MessageSquare,
+      badge: counts?.conversationsActive ?? null,
+    },
+    {
+      id: 'usage',
+      label: '남은 할당량',
+      icon: Activity,
+      badge:
+        quotaBadge?.available && quotaBadge.groups[0]?.buckets[0]
+          ? `${quotaBadge.groups[0].buckets[0].remainingPercent}%`
+          : null,
+    },
+    {
+      id: 'customizations',
+      label: '스킬 · 규칙 · MCP',
+      icon: FolderGit2,
+      badge: counts ? counts.skills + counts.plugins + counts.mcpServers : null,
+    },
+    {
+      id: 'orchestration',
+      label: '자동화 · 에이전트',
+      icon: Bot,
+      badge: counts?.automations ?? null,
+    },
+    {
+      id: 'projects',
+      label: '프로젝트 · 설정',
+      icon: FolderGit2,
+      badge: counts?.projects ?? null,
+    },
+    {
+      id: 'integrations',
+      label: '연동 · 앱 업데이트',
+      icon: Plug,
+      badge: updateResult?.updateAvailable ? 'NEW' : null,
+    },
+  ];
+
+  const qLower = drawerSearch.trim().toLowerCase();
+  const filteredNavItems = navItems.filter(
+    (item) => !qLower || item.label.toLowerCase().includes(qLower),
+  );
+  const recentChats = (conversationsData?.conversations ?? [])
+    .filter((c) => {
+      if (!qLower) return true;
+      return (
+        c.title.toLowerCase().includes(qLower) ||
+        c.summary.toLowerCase().includes(qLower)
+      );
+    })
+    .slice(0, 14);
+
+  const primaryBuckets = quotaBadge?.available
+    ? quotaBadge.groups.flatMap((g) => g.buckets).slice(0, 2)
+    : [];
+
+  const isFullHeightChat =
+    activeTab === 'overview' ||
+    (activeTab === 'conversations' && Boolean(selectedChat));
+
+  return (
+    <div className="chatgpt-app">
+      {/* Mobile Slide-Over Backdrop */}
+      <div
+        className={`drawer-backdrop ${mobileDrawerOpen ? 'open' : ''}`}
+        onClick={() => setMobileDrawerOpen(false)}
+      />
+
+      {/* ChatGPT Mobile Left Drawer / Desktop Sidebar */}
+      <aside
+        className={`nav-drawer ${mobileDrawerOpen ? 'mobile-open' : ''} ${
+          desktopCollapsed ? 'desktop-collapsed' : ''
+        }`}
+      >
+        <div className="drawer-top">
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <div className="brand-title">
+              <span className="brand-badge">AG</span>
+              <span>AGY Control</span>
+            </div>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => {
+                setSelectedChat(null);
+                navigateToTab('overview');
+              }}
+              title="새 채팅"
+              aria-label="새 채팅"
+            >
+              <SquarePen size={17} />
+            </button>
+          </div>
+
+          <div className="drawer-search-box">
+            <Search size={14} className="muted" />
+            <input
+              className="drawer-search-input"
+              value={drawerSearch}
+              onChange={(e) => setDrawerSearch(e.target.value)}
+              placeholder="검색"
+            />
+          </div>
+        </div>
+
+        <div className="drawer-scroll">
+          <div className="drawer-section-label">워크스페이스</div>
+          {filteredNavItems.map((item) => {
+            const Icon = item.icon;
+            const isSelected =
+              activeTab === item.id &&
+              !(item.id === 'conversations' && selectedChat);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`nav-tab ${isSelected ? 'active' : ''}`}
+                onClick={() => navigateToTab(item.id)}
+              >
+                <Icon size={16} />
+                <span>{item.label}</span>
+                {item.badge !== undefined && item.badge !== null && (
+                  <span className="nav-count">{item.badge}</span>
+                )}
+              </button>
+            );
+          })}
+
+          <div className="drawer-section-label" style={{ marginTop: 6 }}>
+            최근 대화
+          </div>
+          {recentChats.length === 0 ? (
+            <div
+              className="muted"
+              style={{ padding: '6px 11px', fontSize: 12 }}
+            >
+              {conversationsData?.lsConnected
+                ? '표시할 대화가 없습니다.'
+                : 'LS 연결 시 표시됩니다.'}
+            </div>
+          ) : (
+            recentChats.map((c) => {
+              const title = c.title || c.summary || `${c.id.slice(0, 8)}…`;
+              const isActive =
+                activeTab === 'conversations' && selectedChat?.id === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  className={`nav-tab nav-tab-sub ${isActive ? 'active' : ''}`}
+                  onClick={() => openRecentChat(c)}
+                >
+                  {c.runState === 'RUN_STATE_RUNNING' && (
+                    <span className="dot green" style={{ flexShrink: 0 }} />
+                  )}
+                  <span className="nav-title-ellipsis">{title}</span>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        {/* Drawer Bottom Footer: Quota Summary + Version + Account/Theme */}
+        <div className="drawer-footer">
+          {primaryBuckets.length > 0 && (
+            <div
+              onClick={() => navigateToTab('usage')}
+              style={{ cursor: 'pointer', display: 'grid', gap: 4 }}
+            >
+              {primaryBuckets.map((b) => (
+                <div
+                  key={b.id}
+                  className="row"
+                  style={{
+                    justifyContent: 'space-between',
+                    fontSize: 11.5,
+                  }}
+                >
+                  <span className="muted">{formatQuotaWindowLabel(b)}</span>
+                  <span className="mono" style={{ fontWeight: 600 }}>
+                    {b.remainingPercent}%
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div
+            className="row"
+            style={{ justifyContent: 'space-between', fontSize: 11.5 }}
+          >
+            <span className="row" style={{ gap: 6 }}>
+              <span className={`dot ${lsConnected ? 'green' : 'amber'}`} />
+              <span className="mono muted">v{appMeta.versionName}</span>
+            </span>
+            <div className="row" style={{ gap: 4 }}>
+              {standalone && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => void handleCheckUpdate(undefined, false)}
+                  disabled={checkingUpdate}
+                  title="GitHub 업데이트 확인"
+                >
+                  <Download size={12} />
+                </button>
+              )}
+              {onToggleTheme && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={onToggleTheme}
+                  title="테마 전환"
+                >
+                  {theme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
+                </button>
+              )}
+              {onDisconnect && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={onDisconnect}
+                  title="연결 해제"
+                >
+                  <LogOut size={13} />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Stage */}
+      <div className="chatgpt-main-stage">
+        {/* Minimal ChatGPT Top Bar */}
+        <header className="chatgpt-topbar">
+          <div className="row" style={{ gap: 4, minWidth: 0 }}>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="사이드바 열기"
+              onClick={() => {
+                if (window.innerWidth <= 860) {
+                  setMobileDrawerOpen((o) => !o);
+                } else {
+                  setDesktopCollapsed((c) => !c);
+                }
+              }}
+            >
+              <Menu size={20} />
+            </button>
+
+            <button
+              type="button"
+              className="topbar-title-pill"
+              onClick={() => navigateToTab('usage')}
+              title="남은 할당량 보기"
+            >
+              <span>AGY Control</span>
+              {primaryBuckets[0] && (
+                <span className="pill pill-info mono" style={{ fontSize: 11 }}>
+                  {formatQuotaWindowLabel(primaryBuckets[0])}{' '}
+                  {primaryBuckets[0].remainingPercent}%
+                </span>
+              )}
+            </button>
+          </div>
+
+          <div className="row" style={{ gap: 2 }}>
+            {standalone && (
+              <span
+                className="icon-btn"
+                title={
+                  sseConnected
+                    ? `SSE 실시간 연결 (${gatewayUrl})`
+                    : 'SSE 재연결 중'
+                }
+              >
+                <Radio
+                  size={16}
+                  style={{
+                    color: sseConnected
+                      ? 'var(--fg-success)'
+                      : 'var(--fg-warning)',
+                  }}
+                />
+              </span>
+            )}
+
+            {updateResult?.updateAvailable && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setUpdateModalOpen(true)}
+                title={`새 버전 v${updateResult.latestVersion} 업데이트`}
+              >
+                <Download size={18} style={{ color: 'var(--fg-success)' }} />
+                <span className="update-badge-dot" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => {
+                setSelectedChat(null);
+                setActiveTab('overview');
+              }}
+              title="새 채팅"
+              aria-label="새 채팅"
+            >
+              <SquarePen size={18} />
+            </button>
+          </div>
+        </header>
+
+        {/* Active View Surface */}
+        <div className="main-scroll">
+          {activeTab === 'overview' && (
+            <OverviewTab
+              overview={overview}
+              quota={quotaBadge}
+              loading={Boolean(loadingTab.overview)}
+              canMessage={canMessage}
+              standalone={standalone}
+              onRefresh={() => {
+                void loadOverview();
+                void loadProjects();
+                void loadQuotaHeader(false);
+              }}
+              onNavigate={navigateToTab}
+              onQuickPrompt={handleQuickPrompt}
+            />
+          )}
+
+          {activeTab === 'conversations' && selectedChat && (
+            <ConversationsTab
+              app={bridge}
+              data={conversationsData}
+              projects={projects}
+              loading={Boolean(loadingTab.conversations)}
+              canMessage={canMessage}
+              canUpdateContext={canUpdateContext}
+              selectedChat={selectedChat}
+              onSelectChat={setSelectedChat}
+              onReload={(inc) => void loadConversations(inc)}
+              onToast={showToast}
+            />
+          )}
+
+          {!isFullHeightChat && (
+            <div className="page-container">
+              {activeTab === 'conversations' && !selectedChat && (
+                <ConversationsTab
+                  app={bridge}
+                  data={conversationsData}
+                  projects={projects}
+                  loading={Boolean(loadingTab.conversations)}
+                  canMessage={canMessage}
+                  canUpdateContext={canUpdateContext}
+                  selectedChat={selectedChat}
+                  onSelectChat={setSelectedChat}
+                  onReload={(inc) => void loadConversations(inc)}
+                  onToast={showToast}
+                />
+              )}
+
+              {activeTab === 'usage' && (
+                <UsageTab
+                  app={bridge}
+                  data={usageData}
+                  range={usageRange}
+                  loading={Boolean(loadingTab.usage)}
+                  refreshingQuota={Boolean(loadingTab.quota)}
+                  onChangeRange={(r) => {
+                    setUsageRange(r);
+                    void loadUsage(r, false);
+                  }}
+                  onReload={() => void loadUsage(usageRange, false)}
+                  onRefreshQuota={() => void refreshQuotaOnly()}
+                  onToast={showToast}
+                />
+              )}
+
+              {activeTab === 'customizations' && (
+                <CustomizationsTab
+                  app={bridge}
+                  data={customizationsData}
+                  projects={projects}
+                  loading={Boolean(loadingTab.customizations)}
+                  canMessage={canMessage}
+                  lsConnected={lsConnected}
+                  onReload={() => void loadCustomizations()}
+                  onToast={showToast}
+                />
+              )}
+
+              {activeTab === 'orchestration' && (
+                <OrchestrationTab
+                  app={bridge}
+                  data={orchestrationData}
+                  projects={projects}
+                  loading={Boolean(loadingTab.orchestration)}
+                  canMessage={canMessage}
+                  lsConnected={lsConnected}
+                  onReload={() => void loadOrchestration()}
+                  onToast={showToast}
+                />
+              )}
+
+              {activeTab === 'projects' && (
+                <ProjectsSettingsTab
+                  data={projectsData}
+                  loading={Boolean(loadingTab.projects)}
+                  onReload={() => void loadProjects()}
+                />
+              )}
+
+              {activeTab === 'integrations' && (
+                <IntegrationsTab
+                  app={bridge}
+                  data={integrationsData}
+                  loading={Boolean(loadingTab.integrations)}
+                  canMessage={canMessage}
+                  updateResult={updateResult}
+                  checkingUpdate={checkingUpdate}
+                  updateProgress={updateProgress}
+                  onCheckUpdate={(repo) => void handleCheckUpdate(repo, false)}
+                  onInstallUpdate={handleInstallUpdate}
+                  onReload={() => void loadIntegrations()}
+                  onToast={showToast}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* GitHub Auto-Update Modal */}
+      {updateModalOpen && updateResult && (
+        <Modal
+          open={updateModalOpen}
+          title={`AGY Control 업데이트 (v${updateResult.latestVersion})`}
+          onClose={() => setUpdateModalOpen(false)}
+        >
+          <div className="list-stack" style={{ gap: 10 }}>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <span className="pill mono">현재 v{updateResult.currentVersion}</span>
+              <span className="pill pill-success mono">
+                최신 v{updateResult.latestVersion}
+              </span>
+            </div>
+
+            {updateResult.releaseNotes && (
+              <pre className="code-block" style={{ maxHeight: 200 }}>
+                {updateResult.releaseNotes}
+              </pre>
+            )}
+
+            {updateProgress && (
+              <div className="notice info">
+                <div className="row" style={{ justifyContent: 'space-between' }}>
+                  <span>{updateProgress.message || updateProgress.phase}</span>
+                  {typeof updateProgress.progress === 'number' && (
+                    <span className="mono">{updateProgress.progress}%</span>
+                  )}
+                </div>
+                {typeof updateProgress.progress === 'number' && (
+                  <div className="progress-track" style={{ marginTop: 6 }}>
+                    <div
+                      className="progress-fill success"
+                      style={{ width: `${updateProgress.progress}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="row" style={{ justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => openExternalReleasePage(updateResult.htmlUrl)}
+              >
+                릴리즈 노트
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleInstallUpdate}
+              >
+                <Download size={13} />
+                {appMeta.isNativeAndroid ? '지금 업데이트 설치' : 'APK 다운로드'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      <Toast toast={toast} onClose={onDismissToast} />
+    </div>
+  );
+}

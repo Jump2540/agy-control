@@ -1,0 +1,674 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { AgyControlEngine } from '../core/engine.js';
+import {
+  createAgyControlServer,
+  resolveUiHtmlPath,
+} from '../server/server.js';
+import { getOrCreateGatewayConfig } from '../integrations/store.js';
+import {
+  AGY_CONTROL_LOGO_SVG,
+  AGY_CONTROL_WEB_MANIFEST,
+} from '../shared/brand.js';
+
+export interface GatewayOptions {
+  engine?: AgyControlEngine;
+  host?: string;
+  port?: number;
+  token?: string;
+  corsOrigin?: string;
+}
+
+function timingSafeCompare(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function paramStr(val: string | string[] | undefined): string {
+  return Array.isArray(val) ? (val[0] ?? '') : (val ?? '');
+}
+
+export async function startGatewayServer(options: GatewayOptions = {}) {
+  const engine =
+    options.engine ?? new AgyControlEngine({ disableGatewayProxy: true });
+  engine.setGatewayProxyDisabled(true);
+  const paths = await engine.getPaths();
+  const config = await getOrCreateGatewayConfig(paths);
+
+  const host = options.host ?? config.host;
+  const port = options.port ?? config.port;
+  const expectedToken = options.token ?? config.token;
+  const corsOrigin = options.corsOrigin ?? config.corsOrigin;
+
+  const app = express();
+  app.set('trust proxy', false);
+  app.use(express.json({ limit: '2mb' }));
+
+  // Security & CORS middleware for standalone local and port-forwarded access
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Access-Control-Allow-Origin', corsOrigin);
+    res.setHeader(
+      'Access-Control-Allow-Methods',
+      'GET, POST, PATCH, DELETE, OPTIONS',
+    );
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, mcp-session-id, Last-Event-ID',
+    );
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  // Public minimal health endpoint (no sensitive internals)
+  app.get('/api/v1/health', (_req, res) => {
+    res.json({ ok: true, service: 'agy-control-gateway', version: '1.0.0' });
+  });
+
+  // Public Standalone Desktop/Web App Shell & Manifest (no secrets embedded)
+  app.get('/icon.svg', (_req, res) => {
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(AGY_CONTROL_LOGO_SVG);
+  });
+
+  app.get('/manifest.webmanifest', (_req, res) => {
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.send(AGY_CONTROL_WEB_MANIFEST);
+  });
+
+  app.get('/download/latest.apk', async (_req, res) => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const candidateDirs = [
+      path.resolve(process.cwd(), 'releases'),
+      path.resolve(here, '../releases'),
+      path.resolve(here, '../../releases'),
+      path.resolve(process.cwd(), 'android/app/build/outputs/apk/release'),
+    ];
+    for (const dir of candidateDirs) {
+      try {
+        const entries = await fs.readdir(dir, { withFileTypes: true });
+        const apks = entries
+          .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.apk'))
+          .map((e) => path.join(dir, e.name))
+          .sort()
+          .reverse();
+        if (apks.length > 0) {
+          res.download(apks[0], path.basename(apks[0]));
+          return;
+        }
+      } catch {
+        // check next candidate
+      }
+    }
+    res
+      .status(404)
+      .type('text/plain')
+      .send('No built APK found yet. Run npm run build:apk first.');
+  });
+
+  app.get('/', async (_req, res) => {
+    try {
+      const uiPath = await resolveUiHtmlPath();
+      let html = await fs.readFile(uiPath, 'utf8');
+      const headInject =
+        '<link rel="icon" type="image/svg+xml" href="/icon.svg" />\n' +
+        '    <link rel="manifest" href="/manifest.webmanifest" />';
+      if (html.includes('</head>')) {
+        html = html.replace('</head>', `    ${headInject}\n  </head>`);
+      }
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(html);
+    } catch (err) {
+      res
+        .status(503)
+        .type('text/plain')
+        .send(
+          `AGY Control UI bundle unavailable: ${err instanceof Error ? err.message : String(err)}`,
+        );
+    }
+  });
+
+  // Brute-force guard & Bearer token authentication for all /api/v1/* and /mcp endpoints
+  const authFailures = new Map<string, { count: number; resetAt: number }>();
+  const AUTH_WINDOW_MS = 60_000;
+  const AUTH_MAX_FAILS = 20;
+
+  const requireAuth: express.RequestHandler = (req, res, next) => {
+    const clientIp = req.socket.remoteAddress || req.ip || 'unknown';
+    const now = Date.now();
+    const record = authFailures.get(clientIp);
+    if (record && now < record.resetAt && record.count >= AUTH_MAX_FAILS) {
+      res.setHeader('Retry-After', String(Math.ceil((record.resetAt - now) / 1000)));
+      res.status(429).json({
+        error: 'Too many failed authentication attempts. Try again shortly.',
+      });
+      return;
+    }
+
+    const authHeader = req.headers.authorization ?? '';
+    const bearer = authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const queryToken =
+      typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    const supplied = bearer || queryToken;
+
+    if (!supplied || !timingSafeCompare(supplied, expectedToken)) {
+      if (authFailures.size > 1000) authFailures.clear();
+      const current =
+        record && now < record.resetAt
+          ? record
+          : { count: 0, resetAt: now + AUTH_WINDOW_MS };
+      current.count += 1;
+      authFailures.set(clientIp, current);
+      res.status(401).json({ error: 'Unauthorized: invalid or missing Bearer token' });
+      return;
+    }
+
+    if (record) {
+      authFailures.delete(clientIp);
+    }
+    next();
+  };
+
+  app.use('/api/v1', requireAuth);
+  app.use('/mcp', requireAuth);
+
+  // Helper to wrap async handlers cleanly
+  const wrap =
+    (
+      fn: (
+        req: express.Request,
+        res: express.Response,
+      ) => Promise<void>,
+    ): express.RequestHandler =>
+    (req, res) => {
+      void fn(req, res).catch((err) => {
+        const status =
+          err instanceof Error && err.message.includes('not found') ? 404 : 400;
+        res.status(status).json({
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    };
+
+  // Internal in-memory MCP client so the Standalone App can invoke any registered UI tool cleanly
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const internalMcpServer = createAgyControlServer({ engine });
+  const internalMcpClient = new Client(
+    { name: 'agy-control-standalone-bridge', version: '1.0.0' },
+    { capabilities: {} },
+  );
+  await Promise.all([
+    internalMcpServer.connect(serverTransport),
+    internalMcpClient.connect(clientTransport),
+  ]);
+
+  app.post(
+    '/api/v1/tools/:name',
+    wrap(async (req, res) => {
+      const toolName = paramStr(req.params.name);
+      const args =
+        req.body && typeof req.body === 'object'
+          ? (req.body as Record<string, unknown>)
+          : {};
+      const result = await internalMcpClient.callTool({
+        name: toolName,
+        arguments: args,
+      });
+      if (result.isError) {
+        const msg = Array.isArray(result.content)
+          ? result.content
+              .map((c) => ('text' in c ? String(c.text) : ''))
+              .filter(Boolean)
+              .join('\n')
+          : '';
+        res.status(400).json({ error: msg || `Tool '${toolName}' failed` });
+        return;
+      }
+      res.json(result);
+    }),
+  );
+
+  // --- Overview & Projects ---
+  app.get(
+    '/api/v1/overview',
+    wrap(async (req, res) => {
+      const ws =
+        typeof req.query.workspaceDir === 'string'
+          ? req.query.workspaceDir
+          : undefined;
+      res.json(await engine.getOverview(ws));
+    }),
+  );
+
+  app.get(
+    '/api/v1/projects',
+    wrap(async (_req, res) => {
+      res.json(await engine.getProjectsAndSettings());
+    }),
+  );
+
+  app.get(
+    '/api/v1/usage',
+    wrap(async (req, res) => {
+      const r = typeof req.query.range === 'string' ? req.query.range : 'all';
+      const range =
+        r === 'today' || r === '7d' || r === '30d' || r === 'all' ? r : 'all';
+      const refreshQuota = req.query.refreshQuota === 'true';
+      res.json(await engine.getUsageMetrics(range, { refreshQuota }));
+    }),
+  );
+
+  app.get(
+    '/api/v1/quota',
+    wrap(async (req, res) => {
+      const refresh = req.query.refresh === 'true';
+      res.json(await engine.getAccountQuota(refresh));
+    }),
+  );
+
+  app.post(
+    '/api/v1/quota/statusline',
+    wrap(async (req, res) => {
+      const payload =
+        req.body && typeof req.body === 'object'
+          ? (req.body as Record<string, unknown>)
+          : {};
+      res.json(await engine.ingestStatusLineQuota(payload));
+    }),
+  );
+
+  app.post(
+    '/api/v1/usage/snapshot',
+    wrap(async (req, res) => {
+      const r = typeof req.body?.range === 'string' ? req.body.range : 'today';
+      const range =
+        r === 'today' || r === '7d' || r === '30d' || r === 'all' ? r : 'today';
+      const refreshQuota = req.body?.refreshQuota === true;
+      res.json(await engine.notifyUsageSnapshot(range, 'rest-api', refreshQuota));
+    }),
+  );
+
+  // --- Conversations ---
+  app.get(
+    '/api/v1/conversations',
+    wrap(async (req, res) => {
+      const pageSize = req.query.pageSize
+        ? Number(req.query.pageSize)
+        : undefined;
+      const includeArchived = req.query.includeArchived === 'true';
+      const projectId =
+        typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
+      res.json(
+        await engine.listConversations({ pageSize, includeArchived, projectId }),
+      );
+    }),
+  );
+
+  app.post(
+    '/api/v1/conversations',
+    wrap(async (req, res) => {
+      res.status(201).json(await engine.createConversation(req.body ?? {}, 'rest-api'));
+    }),
+  );
+
+  app.patch(
+    '/api/v1/conversations/:id',
+    wrap(async (req, res) => {
+      res.json(
+        await engine.updateConversation(
+          { ...(req.body ?? {}), conversationId: paramStr(req.params.id) },
+          'rest-api',
+        ),
+      );
+    }),
+  );
+
+  app.delete(
+    '/api/v1/conversations/:id',
+    wrap(async (req, res) => {
+      res.json(await engine.deleteConversation(paramStr(req.params.id), 'rest-api'));
+    }),
+  );
+
+  app.get(
+    '/api/v1/conversations/:id/transcript',
+    wrap(async (req, res) => {
+      const limit = req.query.limit ? Number(req.query.limit) : 120;
+      res.json(
+        await engine.getConversationTranscript(paramStr(req.params.id), limit),
+      );
+    }),
+  );
+
+  app.post(
+    '/api/v1/conversations/:id/messages',
+    wrap(async (req, res) => {
+      const result = await engine.sendConversationMessage(
+        {
+          conversationId: paramStr(req.params.id),
+          message: String(req.body?.message ?? ''),
+          model:
+            typeof req.body?.model === 'string' ? req.body.model : undefined,
+          allowContinueFallback: Boolean(req.body?.allowContinueFallback),
+        },
+        'rest-api',
+      );
+      res.json(result);
+    }),
+  );
+
+  // --- Customizations ---
+  app.get(
+    '/api/v1/customizations',
+    wrap(async (req, res) => {
+      const ws =
+        typeof req.query.workspaceDir === 'string'
+          ? req.query.workspaceDir
+          : undefined;
+      res.json(await engine.listCustomizations(ws));
+    }),
+  );
+
+  app.post(
+    '/api/v1/customizations/skills',
+    wrap(async (req, res) => {
+      res.status(201).json(await engine.saveSkill(req.body, 'rest-api'));
+    }),
+  );
+
+  app.delete(
+    '/api/v1/customizations/skills',
+    wrap(async (req, res) => {
+      res.json(await engine.deleteSkill(String(req.body?.filePath ?? ''), 'rest-api'));
+    }),
+  );
+
+  app.post(
+    '/api/v1/customizations/rules',
+    wrap(async (req, res) => {
+      res.status(201).json(await engine.saveRule(req.body, 'rest-api'));
+    }),
+  );
+
+  app.post(
+    '/api/v1/customizations/hooks',
+    wrap(async (req, res) => {
+      res.status(201).json(await engine.saveHook(req.body, 'rest-api'));
+    }),
+  );
+
+  app.patch(
+    '/api/v1/customizations/hooks/toggle',
+    wrap(async (req, res) => {
+      res.json(await engine.toggleHook(req.body, 'rest-api'));
+    }),
+  );
+
+  app.delete(
+    '/api/v1/customizations/hooks',
+    wrap(async (req, res) => {
+      res.json(await engine.deleteHook(req.body, 'rest-api'));
+    }),
+  );
+
+  app.post(
+    '/api/v1/customizations/mcp',
+    wrap(async (req, res) => {
+      res.status(201).json(await engine.saveMcpServer(req.body, 'rest-api'));
+    }),
+  );
+
+  app.patch(
+    '/api/v1/customizations/mcp/toggle',
+    wrap(async (req, res) => {
+      res.json(await engine.toggleMcpServer(req.body, 'rest-api'));
+    }),
+  );
+
+  app.delete(
+    '/api/v1/customizations/mcp/:name',
+    wrap(async (req, res) => {
+      res.json(await engine.deleteMcpServer(paramStr(req.params.name), 'rest-api'));
+    }),
+  );
+
+  app.post(
+    '/api/v1/customizations/mcp/:name/refresh',
+    wrap(async (req, res) => {
+      res.json(await engine.refreshMcpServer(paramStr(req.params.name), 'rest-api'));
+    }),
+  );
+
+  app.post(
+    '/api/v1/customizations/plugins',
+    wrap(async (req, res) => {
+      res.status(201).json(await engine.scaffoldPlugin(req.body, 'rest-api'));
+    }),
+  );
+
+  // --- Orchestration & Automations ---
+  app.get(
+    '/api/v1/orchestration',
+    wrap(async (req, res) => {
+      const ws =
+        typeof req.query.workspaceDir === 'string'
+          ? req.query.workspaceDir
+          : undefined;
+      res.json(await engine.getOrchestrationData(ws));
+    }),
+  );
+
+  app.post(
+    '/api/v1/orchestration/dispatch',
+    wrap(async (req, res) => {
+      res.json(await engine.dispatchBatch(req.body?.tasks ?? [], 'rest-api'));
+    }),
+  );
+
+  app.post(
+    '/api/v1/orchestration/automations',
+    wrap(async (req, res) => {
+      res.status(201).json(await engine.saveAutomation(req.body, 'rest-api'));
+    }),
+  );
+
+  app.delete(
+    '/api/v1/orchestration/automations/:id',
+    wrap(async (req, res) => {
+      res.json(await engine.deleteAutomation(paramStr(req.params.id), 'rest-api'));
+    }),
+  );
+
+  app.get(
+    '/api/v1/orchestration/automations/:id/logs/:file',
+    wrap(async (req, res) => {
+      res.json(
+        await engine.readSidecarLog(
+          paramStr(req.params.id),
+          paramStr(req.params.file),
+        ),
+      );
+    }),
+  );
+
+  app.post(
+    '/api/v1/orchestration/templates',
+    wrap(async (req, res) => {
+      res.status(201).json(await engine.saveTemplate(req.body, 'rest-api'));
+    }),
+  );
+
+  app.delete(
+    '/api/v1/orchestration/templates/:id',
+    wrap(async (req, res) => {
+      res.json(await engine.deleteTemplate(paramStr(req.params.id)));
+    }),
+  );
+
+  app.post(
+    '/api/v1/orchestration/agents',
+    wrap(async (req, res) => {
+      res.status(201).json(await engine.saveCustomAgent(req.body, 'rest-api'));
+    }),
+  );
+
+  // --- Unified Command Router (for Discord / Slack / Custom Chatbots) ---
+  app.post(
+    '/api/v1/commands',
+    wrap(async (req, res) => {
+      const cmd = String(req.body?.command ?? '');
+      const source = String(req.body?.source ?? 'rest-api');
+      res.json(await engine.executeCommand(cmd, source));
+    }),
+  );
+
+  // --- Integrations / Webhooks ---
+  app.get(
+    '/api/v1/integrations',
+    wrap(async (_req, res) => {
+      res.json(await engine.getIntegrationsData());
+    }),
+  );
+
+  app.patch(
+    '/api/v1/integrations/gateway',
+    wrap(async (req, res) => {
+      const updated = await engine.updateGatewayNetwork(req.body ?? {});
+      res.json(updated);
+    }),
+  );
+
+  app.post(
+    '/api/v1/integrations/webhooks',
+    wrap(async (req, res) => {
+      const webhooks = await engine.saveWebhook(req.body);
+      res.status(201).json({ webhooks });
+    }),
+  );
+
+  app.patch(
+    '/api/v1/integrations/webhooks/:id/toggle',
+    wrap(async (req, res) => {
+      const webhooks = await engine.toggleWebhook(
+        paramStr(req.params.id),
+        Boolean(req.body?.enabled),
+      );
+      res.json({ webhooks });
+    }),
+  );
+
+  app.delete(
+    '/api/v1/integrations/webhooks/:id',
+    wrap(async (req, res) => {
+      const webhooks = await engine.deleteWebhook(paramStr(req.params.id));
+      res.json({ webhooks });
+    }),
+  );
+
+  app.post(
+    '/api/v1/integrations/webhooks/:id/test',
+    wrap(async (req, res) => {
+      res.json(await engine.testWebhook(paramStr(req.params.id)));
+    }),
+  );
+
+  // --- Real-time Event Stream (SSE) ---
+  app.get('/api/v1/events', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    res.write(
+      `event: connected\ndata: ${JSON.stringify({ timestamp: new Date().toISOString() })}\n\n`,
+    );
+
+    const unsubscribe = engine.onEvent((event) => {
+      res.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    });
+
+    const keepAlive = setInterval(() => {
+      res.write(': keepalive\n\n');
+    }, 20_000);
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      unsubscribe();
+      res.end();
+    });
+  });
+
+  // --- Streamable HTTP MCP Transport (/mcp) ---
+  app.all('/mcp', async (req, res) => {
+    const mcpServer = createAgyControlServer({ engine });
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+    });
+    res.on('close', () => {
+      void transport.close();
+      void mcpServer.close();
+    });
+    try {
+      await mcpServer.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(500).json({
+          jsonrpc: '2.0',
+          error: {
+            code: -32603,
+            message: err instanceof Error ? err.message : 'Internal server error',
+          },
+          id: null,
+        });
+      }
+    }
+  });
+
+  const server = await new Promise<http.Server>((resolve, reject) => {
+    const s = app.listen(port, host, () => resolve(s));
+    s.on('error', reject);
+  });
+
+  const addr = server.address();
+  const actualPort = typeof addr === 'object' && addr ? addr.port : port;
+  const connectHost =
+    host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
+  const baseUrl = `http://${connectHost}:${actualPort}`;
+
+  return {
+    server,
+    engine,
+    host,
+    port: actualPort,
+    baseUrl,
+    token: expectedToken,
+    close: async () => {
+      await Promise.allSettled([
+        internalMcpClient.close(),
+        internalMcpServer.close(),
+      ]);
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+    },
+  };
+}

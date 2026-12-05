@@ -1,0 +1,15 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agy-control",
+  "displayName": "AGY Control",
+  "version": "1.0.0",
+  "description": "Unified Antigravity control center for conversations, skills, rules, plugins, hooks, MCP servers, automations, and projects.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "AGY Control 대시보드를 열어줘",
+    "현재 설치된 스킬, 플러그인, MCP 서버와 자동화 상태를 요약해줘",
+    "새 스케줄 자동화나 커스텀 스킬을 만들고 싶어"
+  ],
+  "license": "MIT",
+  "keywords": ["control-center", "conversations", "customizations", "automations", "orchestration"]
+}

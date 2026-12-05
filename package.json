@@ -1,0 +1,42 @@
+{
+  "name": "agy-control",
+  "version": "1.0.0",
+  "description": "Antigravity Management System — MCP App plugin for conversations, customizations, automations, orchestration, and project governance",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:ui": "vite",
+    "build:ui": "vite build",
+    "build:server": "esbuild src/server/index.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/server.mjs --external:fsevents --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
+    "build:gateway": "esbuild src/gateway/index.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/gateway.mjs --external:fsevents --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
+    "build:sdk": "esbuild src/sdk/client.ts --bundle --platform=neutral --format=esm --outfile=dist/sdk.mjs && esbuild src/integrations/discord-bot.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/discord-adapter.mjs",
+    "build": "npm run build:ui && npm run build:server && npm run build:gateway && npm run build:sdk",
+    "start:gateway": "node dist/gateway.mjs",
+    "app": "node scripts/launch-app.mjs",
+    "build:apk": "node scripts/build-apk.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/server.test.ts",
+    "deploy": "node scripts/deploy-plugin.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "express": "^5.3.0",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.5.0",
+    "esbuild": "^0.25.4",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vite-plugin-singlefile": "^2.1.0"
+  }
+}
