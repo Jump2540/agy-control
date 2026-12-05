@@ -29,6 +29,11 @@ export const ALL_EVENT_TYPES: AgyEventType[] = [
   'template.saved',
   'command.executed',
   'usage.snapshot',
+  'account.updated',
+  'account.switched',
+  'account.auth_state',
+  'account.logout',
+  'account.quota_updated',
   'test.ping',
 ];
 

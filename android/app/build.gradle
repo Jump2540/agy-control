@@ -2,8 +2,8 @@ plugins {
     id 'com.android.application'
 }
 
-def appVersionName = System.getenv("AGY_VERSION_NAME") ?: "1.0.1"
-def appVersionCodeStr = System.getenv("AGY_VERSION_CODE") ?: "10001"
+def appVersionName = System.getenv("AGY_VERSION_NAME") ?: "1.0.2"
+def appVersionCodeStr = System.getenv("AGY_VERSION_CODE") ?: "10002"
 def appVersionCode = appVersionCodeStr.toInteger()
 def githubRepo = System.getenv("AGY_GITHUB_REPO") ?: "Jump2540/agy-control"
 

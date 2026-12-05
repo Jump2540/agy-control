@@ -66,7 +66,7 @@ export function createAgyControlServer(options?: {
   const server = new McpServer(
     {
       name: 'agy-control',
-      version: '1.0.1',
+      version: '1.0.2',
     },
     {
       capabilities: {
@@ -120,6 +120,7 @@ export function createAgyControlServer(options?: {
         tab: z
           .enum([
             'overview',
+            'accounts',
             'conversations',
             'usage',
             'customizations',
@@ -319,6 +320,29 @@ export function createAgyControlServer(options?: {
         const quotaText = formatQuotaCompactSummary(data.quota);
         const text = `Quota: ${quotaText} | Usage (${data.range}): ${data.totals.turns} turns, ${data.totals.totalTokens} total tokens (cache hit ${data.totals.cacheHitRatio}%), ${data.totals.toolCalls} tool calls across ${data.sessionsScanned} sessions.`;
         return jsonResult(text, data);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'get_accounts_status',
+    {
+      title: 'Get Accounts & Auth Status',
+      description:
+        'Inspect currently verified active Google Antigravity account, auth/keyring status, official CLI/ACP/LanguageServer auth capabilities, saved profiles, FSM switch state, and isolated runtimes.',
+      inputSchema: z.object({
+        verifyLive: z.boolean().optional(),
+      }),
+      _meta: { ui: { visibility: ['model', 'app'] } },
+    },
+    async (args) => {
+      try {
+        const snap = await engine.getAccountsSnapshot(args?.verifyLive !== false);
+        const s = snap.activeSession;
+        const text = `Active account: ${s.email ?? 'unauthenticated/unverified'} | Tier: ${s.userTierName ?? 'N/A'} | Auth: ${s.hasValidAuth ? 'valid' : s.expiredDetected ? 'expired' : 'none'} | FSM: ${snap.fsm.state} (step ${snap.fsm.currentStep}/15) | Profiles: ${snap.accounts.length} | Isolated runtimes: ${snap.isolatedRuntimes.length}`;
+        return jsonResult(text, snap);
       } catch (err) {
         return errorResult(err);
       }
@@ -1119,6 +1143,200 @@ export function createAgyControlServer(options?: {
       try {
         const res = await engine.readFilePreview(args.filePath);
         return jsonResult(`Loaded ${res.fileName} (${res.sizeBytes} bytes)`, res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  const authMethodSchema = z.enum([
+    'oauth-personal',
+    'oauth-business',
+    'gemini-api-key',
+    'agent-platform',
+    'terminal-login',
+  ]);
+
+  server.registerTool(
+    'app_add_account',
+    {
+      description: 'Register an Antigravity account profile (OAuth shared-keyring or env-isolated API/ADC profile)',
+      inputSchema: z.object({
+        alias: z.string(),
+        authMethod: authMethodSchema,
+        expectedEmail: z.string().optional(),
+        envVarRef: z.string().optional(),
+        gcpProject: z.string().optional(),
+        gcpLocation: z.string().optional(),
+        workspaceDir: z.string().optional(),
+        isolateStorage: z.boolean().optional(),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const created = await engine.addAccountProfile(args);
+        return jsonResult(`Added account profile '${created.alias}' (${created.independenceLevel})`, created);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_update_account',
+    {
+      description: 'Update account profile alias or non-secret env metadata',
+      inputSchema: z.object({
+        accountId: z.string(),
+        alias: z.string().optional(),
+        envVarRef: z.string().optional(),
+        gcpProject: z.string().optional(),
+        gcpLocation: z.string().optional(),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const { accountId, ...patch } = args;
+        const updated = await engine.updateAccountAlias(accountId, patch);
+        return jsonResult(`Updated account '${updated.alias}'`, updated);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_delete_account',
+    {
+      description: 'Delete a saved account profile and its isolated local cache/storage directory',
+      inputSchema: z.object({ accountId: z.string() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const res = await engine.deleteAccountProfile(args.accountId);
+        return jsonResult(`Deleted account profile ${res.deletedId}`, res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_verify_account_session',
+    {
+      description: 'Re-verify active Language Server session and refresh active account quota & model usage',
+      inputSchema: z.object({ refreshUsage: z.boolean().optional() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const snap = await engine.verifyAccountSessionAndUsage(args?.refreshUsage !== false);
+        return jsonResult(`Verified active session: ${snap.activeSession.email ?? 'none'}`, snap);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_switch_account',
+    {
+      description: 'Start the 15-step / 16-state official Antigravity account switch, reauth, or logout workflow',
+      inputSchema: z.object({
+        operation: z.enum(['switch', 'reauth', 'logout', 'add_oauth']).optional(),
+        targetAccountId: z.string().optional(),
+        authMethod: authMethodSchema.optional(),
+        expectedEmail: z.string().optional(),
+        confirmed: z.boolean().optional(),
+        ignoreConflicts: z.boolean().optional(),
+        forceManualLoginWait: z.boolean().optional(),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const session = await engine.startAccountSwitch(args);
+        return jsonResult(`Switch FSM -> ${session.state} (step ${session.currentStep}/15)`, session);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_confirm_account_switch',
+    {
+      description: 'Confirm a pending AWAITING_CONFIRMATION account switch or logout operation',
+      inputSchema: z.object({
+        sessionId: z.string().optional(),
+        ignoreConflicts: z.boolean().optional(),
+        forceManualLoginWait: z.boolean().optional(),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const session = await engine.confirmAccountSwitch(args);
+        return jsonResult(`Confirmed switch FSM -> ${session.state}`, session);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_cancel_account_switch',
+    {
+      description: 'Cancel an active or waiting account switch operation',
+      inputSchema: z.object({ sessionId: z.string().optional() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const session = await engine.cancelAccountSwitch(args?.sessionId);
+        return jsonResult(`Cancelled switch FSM -> ${session.state}`, session);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_recover_account_switch',
+    {
+      description: 'Execute recovery action (recheck, accept_actual, retry_auth, reset) on an interrupted/failed switch FSM',
+      inputSchema: z.object({
+        action: z.enum(['recheck', 'accept_actual', 'retry_auth', 'reset']),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const session = await engine.recoverAccountSwitch(args.action);
+        return jsonResult(`Recovery '${args.action}' -> ${session.state}`, session);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_manage_isolated_runtime',
+    {
+      description: 'Start, stop, or inspect status of an isolated env-based ACP runtime (gemini-api-key or vertex-adc)',
+      inputSchema: z.object({
+        accountId: z.string(),
+        action: z.enum(['start', 'stop', 'status']),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const res = await engine.manageIsolatedRuntime(args.accountId, args.action);
+        return jsonResult(`Isolated runtime ${args.action}: ${res.runtime?.status ?? (res.stopped ? 'stopped' : 'not running')}`, res);
       } catch (err) {
         return errorResult(err);
       }

@@ -11,10 +11,12 @@ import {
   MessageSquare,
   RefreshCw,
   Sparkles,
+  UserCheck,
   Wrench,
 } from 'lucide-react';
 import type {
   AccountQuotaData,
+  AccountsSystemSnapshot,
   SystemOverview,
   TabId,
 } from '../../shared/types.js';
@@ -27,6 +29,7 @@ import { formatBytes } from '../api.js';
 export function OverviewTab({
   overview,
   quota,
+  accounts,
   loading,
   canMessage,
   standalone,
@@ -36,6 +39,7 @@ export function OverviewTab({
 }: {
   overview: SystemOverview | null;
   quota?: AccountQuotaData | null;
+  accounts?: AccountsSystemSnapshot | null;
   loading: boolean;
   canMessage: boolean;
   standalone?: boolean;
@@ -109,6 +113,14 @@ export function OverviewTab({
           <button
             type="button"
             className="chatgpt-chip"
+            onClick={() => onNavigate('accounts')}
+          >
+            <UserCheck size={14} style={{ color: 'var(--fg-info)' }} />
+            계정 · 인증 전환
+          </button>
+          <button
+            type="button"
+            className="chatgpt-chip"
             onClick={() => onNavigate('integrations')}
           >
             <Wrench size={14} />
@@ -118,6 +130,19 @@ export function OverviewTab({
 
         {/* Live Quota & System Status Pills */}
         <div className="chatgpt-status-strip">
+          {accounts?.activeSession && (
+            <button
+              type="button"
+              className={`pill mono ${accounts.activeSession.hasValidAuth ? 'pill-success' : 'pill-warning'}`}
+              style={{ cursor: 'pointer', maxWidth: '100%' }}
+              onClick={() => onNavigate('accounts')}
+            >
+              <UserCheck size={11} />
+              <span className="nav-title-ellipsis">
+                {accounts.activeSession.email ?? '계정 미인증'}
+              </span>
+            </button>
+          )}
           {quota?.available &&
             quota.groups.flatMap((g) =>
               g.buckets.map((b) => (

@@ -243,13 +243,25 @@ export async function saveStatusLineQuota(
   };
 }
 
-async function runDefaultCliUsage(binPath: string): Promise<string> {
-  const { stdout } = await execFileAsync(binPath, ['usage', '--json'], {
-    timeout: 15_000,
+async function execAgyCli(
+  binPath: string,
+  cliArgs: string[],
+  timeoutMs: number,
+  maxBuffer: number,
+): Promise<string> {
+  const isNodeScript = binPath.endsWith('.mjs') || binPath.endsWith('.js');
+  const command = isNodeScript ? process.execPath : binPath;
+  const args = isNodeScript ? [binPath, ...cliArgs] : cliArgs;
+  const { stdout } = await execFileAsync(command, args, {
+    timeout: timeoutMs,
     windowsHide: true,
-    maxBuffer: 1024 * 1024,
+    maxBuffer,
   });
   return stdout;
+}
+
+async function runDefaultCliUsage(binPath: string): Promise<string> {
+  return execAgyCli(binPath, ['usage', '--json'], 15_000, 1024 * 1024);
 }
 
 /**
@@ -401,4 +413,35 @@ export async function getAccountQuota(
     inflightByPath.set(key, task);
   }
   return task;
+}
+
+/**
+ * Parses model identifiers from `agy models` stdout.
+ */
+export function parseAgyModelsOutput(rawOutput: string): string[] {
+  const models: string[] = [];
+  for (const rawLine of rawOutput.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^fetching\b/i.test(line) || /^error\b/i.test(line)) continue;
+    const [firstCol] = line.split(/\t|\s{2,}/);
+    const id = firstCol?.trim();
+    if (id && /^[a-z0-9._-]+$/i.test(id) && !models.includes(id)) {
+      models.push(id);
+    }
+  }
+  return models;
+}
+
+/**
+ * Lists available Antigravity model IDs via the official `agy models` CLI command.
+ */
+export async function listAgyModels(paths: AntigravityPaths): Promise<string[]> {
+  const cliPath = await resolveAgyCliBinary(paths);
+  if (!cliPath) return [];
+  try {
+    const stdout = await execAgyCli(cliPath, ['models'], 10_000, 512 * 1024);
+    return parseAgyModelsOutput(stdout);
+  } catch {
+    return [];
+  }
 }

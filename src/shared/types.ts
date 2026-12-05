@@ -1,5 +1,6 @@
 export type TabId =
   | 'overview'
+  | 'accounts'
   | 'conversations'
   | 'usage'
   | 'customizations'
@@ -428,6 +429,11 @@ export type AgyEventType =
   | 'template.saved'
   | 'command.executed'
   | 'usage.snapshot'
+  | 'account.updated'
+  | 'account.switched'
+  | 'account.auth_state'
+  | 'account.logout'
+  | 'account.quota_updated'
   | 'test.ping';
 
 export interface AgyEvent {
@@ -503,4 +509,230 @@ export interface IntegrationsData {
   webhooks: WebhookSummary[];
   supportedEvents: AgyEventType[];
   availableCommands: Array<{ command: string; description: string }>;
+}
+
+// --- Multi-Account, Auth State Machine & Isolated Runtime Types ---
+
+export type AuthMethodId =
+  | 'oauth-personal'
+  | 'oauth-business'
+  | 'gemini-api-key'
+  | 'agent-platform'
+  | 'terminal-login';
+
+export type AuthFsmState =
+  | 'IDLE'
+  | 'CHECKING_SESSION'
+  | 'AWAITING_CONFIRMATION'
+  | 'SAVING_STATE'
+  | 'STOPPING_AGENTS'
+  | 'LOGGING_OUT'
+  | 'STARTING_AUTH'
+  | 'AWAITING_USER_LOGIN'
+  | 'VERIFYING_ACCOUNT'
+  | 'RECONNECTING'
+  | 'REFRESHING_USAGE'
+  | 'COMPLETED'
+  | 'CANCELLED'
+  | 'TIMEOUT'
+  | 'FAILED'
+  | 'RECOVERY_REQUIRED';
+
+export type AccountIndependenceLevel =
+  | 'storage-only-shared-auth'
+  | 'isolated-runtime-profile'
+  | 'unverified';
+
+export type AccountAuthStatus =
+  | 'active_verified'
+  | 'inactive_cached'
+  | 'expired'
+  | 'unauthenticated'
+  | 'mismatch'
+  | 'unverified';
+
+export type AuthSwitchErrorCode =
+  | 'NONE'
+  | 'AUTH_EXPIRED'
+  | 'AUTH_CANCELLED'
+  | 'AUTH_TIMEOUT'
+  | 'ACCOUNT_MISMATCH'
+  | 'BUSY_AGENT_CONFLICT'
+  | 'DUPLICATE_SWITCH'
+  | 'NETWORK_ERROR'
+  | 'PROCESS_CRASH'
+  | 'LS_DISCONNECTED'
+  | 'UNSUPPORTED_OPERATION';
+
+export interface ModelQuotaSnapshot {
+  modelId: string;
+  label: string;
+  remainingFraction: number | null;
+  remainingPercent: number | null;
+  resetTime: string | null;
+}
+
+export interface AccountUsageHistoryEntry {
+  recordedAt: string;
+  source: 'agy-cli' | 'ls-user-status' | 'cache' | 'none';
+  planTier: string | null;
+  buckets: QuotaBucket[];
+  modelQuotas: ModelQuotaSnapshot[];
+  error?: string;
+}
+
+export interface IsolatedProfilePaths {
+  geminiDir: string;
+  appDataDir: string;
+  workspaceDir?: string;
+  cloudsdkConfigDir?: string;
+}
+
+export interface AccountProfile {
+  id: string;
+  alias: string;
+  authMethod: AuthMethodId;
+  email: string | null;
+  displayName: string | null;
+  avatarUrl: string | null;
+  planName: string | null;
+  teamsTier: string | null;
+  userTierId: string | null;
+  userTierName: string | null;
+  grantedScopes: string[];
+  availablePromptCredits: number | null;
+  availableFlowCredits: number | null;
+  independenceLevel: AccountIndependenceLevel;
+  requiresReauthOnSwitch: boolean;
+  isolatedPaths: IsolatedProfilePaths | null;
+  envVarRef: string | null;
+  gcpProject: string | null;
+  gcpLocation: string | null;
+  authStatus: AccountAuthStatus;
+  availableModels: string[];
+  lastLoginAt: string | null;
+  lastUsedAt: string | null;
+  lastVerifiedAt: string | null;
+  quotaSnapshot: AccountQuotaData | null;
+  modelQuotas: ModelQuotaSnapshot[];
+  usageHistory: AccountUsageHistoryEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AcpAuthMethodDescriptor {
+  id: string;
+  name: string;
+  description: string;
+  type?: string;
+  args?: string[];
+}
+
+export interface InterfaceCapabilitiesSnapshot {
+  checkedAt: string;
+  agyCliInstalled: boolean;
+  agyCliPath: string | null;
+  agyVersion: string | null;
+  acpSupported: boolean;
+  acpAuthLogout: boolean;
+  acpAuthMethods: AcpAuthMethodDescriptor[];
+  lsConnected: boolean;
+  lsAuthStatusAvailable: boolean;
+  lsUserStatusAvailable: boolean;
+  keyringSharedAcrossProfiles: boolean;
+  storageIsolationSupported: boolean;
+  isolatedApiKeyProfileSupported: boolean;
+  isolatedAdcProfileSupported: boolean;
+  unsupportedCapabilities: string[];
+  manualUserSteps: string[];
+}
+
+export interface SwitchConflictReport {
+  runningConversations: Array<{ id: string; title: string; runState: string }>;
+  activeTrajectoriesCount: number;
+  runningIsolatedRuntimes: string[];
+  hasConflicts: boolean;
+  requiresConfirmation: boolean;
+  confirmationReason: string | null;
+}
+
+export interface AuthSwitchTransition {
+  timestamp: string;
+  fromState: AuthFsmState;
+  toState: AuthFsmState;
+  stepNumber: number;
+  message: string;
+}
+
+export interface AuthSwitchSession {
+  id: string | null;
+  operation: 'switch' | 'reauth' | 'logout' | 'add_oauth' | 'none';
+  mode: 'automatic' | 'semi-automatic' | 'manual';
+  state: AuthFsmState;
+  currentStep: number;
+  totalSteps: number;
+  stepLabel: string;
+  targetAccountId: string | null;
+  expectedEmail: string | null;
+  previousAccountId: string | null;
+  previousEmail: string | null;
+  authMethod: AuthMethodId | null;
+  conflicts: SwitchConflictReport | null;
+  savedStateSnapshotId: string | null;
+  authActionRequired: boolean;
+  authInstructions: string | null;
+  terminalLoginCommand: string | null;
+  actualVerifiedEmail: string | null;
+  errorCode: AuthSwitchErrorCode;
+  errorMessage: string | null;
+  recoveryHint: string | null;
+  startedAt: string | null;
+  updatedAt: string | null;
+  stateEnteredAt: string | null;
+  timeoutMs: number;
+  retryCount: number;
+  history: AuthSwitchTransition[];
+}
+
+export interface IsolatedRuntimeStatus {
+  accountId: string;
+  alias: string;
+  authMethod: AuthMethodId;
+  pid: number | null;
+  status: 'running' | 'stopped' | 'error';
+  geminiDir: string;
+  appDataDir: string;
+  acpVersion: string | null;
+  activeModels: string[];
+  userTierName: string | null;
+  error: string | null;
+  startedAt: string | null;
+  lastCheckedAt: string;
+}
+
+export interface ActiveSessionState {
+  hasValidAuth: boolean | null;
+  email: string | null;
+  displayName: string | null;
+  planName: string | null;
+  teamsTier: string | null;
+  userTierId: string | null;
+  userTierName: string | null;
+  grantedScopes: string[];
+  availablePromptCredits: number | null;
+  availableFlowCredits: number | null;
+  lsConnected: boolean;
+  source: 'ls' | 'acp' | 'none';
+  checkedAt: string;
+  expiredDetected: boolean;
+  error?: string;
+}
+
+export interface AccountsSystemSnapshot {
+  activeAccountId: string | null;
+  activeSession: ActiveSessionState;
+  accounts: AccountProfile[];
+  fsm: AuthSwitchSession;
+  capabilities: InterfaceCapabilitiesSnapshot;
+  isolatedRuntimes: IsolatedRuntimeStatus[];
 }

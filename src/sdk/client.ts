@@ -1,12 +1,17 @@
 import type {
+  AccountProfile,
   AccountQuotaData,
+  AccountsSystemSnapshot,
   AgyEvent,
+  AuthMethodId,
+  AuthSwitchSession,
   CommandExecutionResult,
   ConversationItem,
   ConversationListResult,
   ConversationTranscriptResult,
   CustomizationsInventory,
   IntegrationsData,
+  IsolatedRuntimeStatus,
   OrchestrationData,
   ProjectsAndSettingsData,
   SendConversationMessageResult,
@@ -170,6 +175,83 @@ export class AgyControlClient {
   getAccountQuota(forceRefresh = false): Promise<AccountQuotaData> {
     const q = forceRefresh ? '?refresh=true' : '';
     return this.request('GET', `/api/v1/quota${q}`);
+  }
+
+  getAccountsSnapshot(verifyLive = true): Promise<AccountsSystemSnapshot> {
+    return this.request('GET', `/api/v1/accounts?verifyLive=${verifyLive ? 'true' : 'false'}`);
+  }
+
+  verifyAccountSession(refreshUsage = true): Promise<AccountsSystemSnapshot> {
+    return this.request('POST', '/api/v1/accounts/verify', { refreshUsage });
+  }
+
+  addAccountProfile(input: {
+    alias: string;
+    authMethod: AuthMethodId;
+    expectedEmail?: string;
+    envVarRef?: string;
+    gcpProject?: string;
+    gcpLocation?: string;
+    workspaceDir?: string;
+    isolateStorage?: boolean;
+  }): Promise<AccountProfile> {
+    return this.request('POST', '/api/v1/accounts', input);
+  }
+
+  updateAccountAlias(
+    accountId: string,
+    patch: { alias?: string; envVarRef?: string; gcpProject?: string; gcpLocation?: string },
+  ): Promise<AccountProfile> {
+    return this.request('PATCH', `/api/v1/accounts/${encodeURIComponent(accountId)}`, patch);
+  }
+
+  deleteAccountProfile(accountId: string): Promise<{ deletedId: string }> {
+    return this.request('DELETE', `/api/v1/accounts/${encodeURIComponent(accountId)}`);
+  }
+
+  startAccountSwitch(input: {
+    operation?: 'switch' | 'reauth' | 'logout' | 'add_oauth';
+    targetAccountId?: string;
+    authMethod?: AuthMethodId;
+    expectedEmail?: string;
+    confirmed?: boolean;
+    ignoreConflicts?: boolean;
+    forceManualLoginWait?: boolean;
+  }): Promise<AuthSwitchSession> {
+    return this.request('POST', '/api/v1/accounts/switch', input);
+  }
+
+  confirmAccountSwitch(options?: {
+    sessionId?: string;
+    ignoreConflicts?: boolean;
+    forceManualLoginWait?: boolean;
+  }): Promise<AuthSwitchSession> {
+    return this.request('POST', '/api/v1/accounts/switch/confirm', options ?? {});
+  }
+
+  cancelAccountSwitch(sessionId?: string): Promise<AuthSwitchSession> {
+    return this.request('POST', '/api/v1/accounts/switch/cancel', { sessionId });
+  }
+
+  recoverAccountSwitch(
+    action: 'recheck' | 'accept_actual' | 'retry_auth' | 'reset',
+  ): Promise<AuthSwitchSession> {
+    return this.request('POST', '/api/v1/accounts/switch/recover', { action });
+  }
+
+  logoutAccount(confirmed = false, ignoreConflicts = false): Promise<AuthSwitchSession> {
+    return this.request('POST', '/api/v1/accounts/logout', { confirmed, ignoreConflicts });
+  }
+
+  manageIsolatedRuntime(
+    accountId: string,
+    action: 'start' | 'stop' | 'status',
+  ): Promise<{ runtime: IsolatedRuntimeStatus | null; stopped?: boolean }> {
+    return this.request(
+      'POST',
+      `/api/v1/accounts/${encodeURIComponent(accountId)}/runtime`,
+      { action },
+    );
   }
 
   getIntegrations(): Promise<IntegrationsData> {

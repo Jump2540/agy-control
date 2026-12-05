@@ -16,6 +16,8 @@ import {
   Sparkles,
   SquarePen,
   Sun,
+  UserCheck,
+  Users,
 } from 'lucide-react';
 import {
   useApp,
@@ -23,6 +25,7 @@ import {
 } from '@modelcontextprotocol/ext-apps/react-with-deps';
 import type {
   AccountQuotaData,
+  AccountsSystemSnapshot,
   AgyEvent,
   ConversationItem,
   ConversationListResult,
@@ -57,6 +60,7 @@ import {
 } from './updater.js';
 import { Modal, Toast, ToastState } from './components/UiPrimitives.js';
 import { OverviewTab } from './components/OverviewTab.js';
+import { AccountsTab } from './components/AccountsTab.js';
 import { ConversationsTab } from './components/ConversationsTab.js';
 import { UsageTab } from './components/UsageTab.js';
 import { CustomizationsTab } from './components/CustomizationsTab.js';
@@ -150,7 +154,7 @@ function McpAppShell() {
   );
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'AGY Control', version: '1.0.1' },
+    appInfo: { name: 'AGY Control', version: '1.0.2' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -559,6 +563,8 @@ function DashboardWorkspace({
     useState<ProjectsAndSettingsData | null>(null);
   const [integrationsData, setIntegrationsData] =
     useState<IntegrationsData | null>(null);
+  const [accountsData, setAccountsData] =
+    useState<AccountsSystemSnapshot | null>(null);
   const [usageData, setUsageData] = useState<UsageMetricsData | null>(null);
   const [quotaBadge, setQuotaBadge] = useState<AccountQuotaData | null>(null);
   const [usageRange, setUsageRange] = useState<UsageRange>('all');
@@ -703,6 +709,25 @@ function DashboardWorkspace({
     [bridge],
   );
 
+  const loadAccounts = useCallback(
+    async (verifyLive = true) => {
+      setLoadingTab((p) => ({ ...p, accounts: true }));
+      try {
+        const snap = await callTool<AccountsSystemSnapshot>(
+          bridge,
+          'get_accounts_status',
+          { verifyLive },
+        );
+        setAccountsData(snap);
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoadingTab((p) => ({ ...p, accounts: false }));
+      }
+    },
+    [bridge, showToast],
+  );
+
   const loadConversations = useCallback(
     async (includeArchived = false) => {
       setLoadingTab((p) => ({ ...p, conversations: true }));
@@ -828,15 +853,18 @@ function DashboardWorkspace({
     if (!projectsData) void loadProjects();
     if (!quotaBadge) void loadQuotaHeader(false);
     if (!conversationsData) void loadConversations(false);
+    if (!accountsData) void loadAccounts(true);
   }, [
     overview,
     projectsData,
     quotaBadge,
     conversationsData,
+    accountsData,
     loadOverview,
     loadProjects,
     loadQuotaHeader,
     loadConversations,
+    loadAccounts,
   ]);
 
   useEffect(() => {
@@ -846,6 +874,18 @@ function DashboardWorkspace({
       void loadConversations(false);
     } else if (lastSseEvent.type === 'usage.snapshot' && usageData) {
       void loadUsage(usageRange, false);
+    } else if (lastSseEvent.type.startsWith('account.')) {
+      void loadAccounts(false);
+      if (
+        lastSseEvent.type === 'account.switched' ||
+        lastSseEvent.type === 'account.logout' ||
+        lastSseEvent.type === 'account.quota_updated'
+      ) {
+        void loadOverview();
+        void loadConversations(false);
+        void loadQuotaHeader(false);
+        if (usageData) void loadUsage(usageRange, false);
+      }
     }
   }, [
     lastSseEvent,
@@ -853,12 +893,16 @@ function DashboardWorkspace({
     usageRange,
     loadOverview,
     loadConversations,
+    loadQuotaHeader,
     loadUsage,
+    loadAccounts,
   ]);
 
   useEffect(() => {
     if (activeTab === 'conversations' && !conversationsData) {
       void loadConversations(false);
+    } else if (activeTab === 'accounts') {
+      void loadAccounts(true);
     } else if (activeTab === 'customizations' && !customizationsData) {
       void loadCustomizations();
     } else if (activeTab === 'orchestration' && !orchestrationData) {
@@ -955,6 +999,17 @@ function DashboardWorkspace({
         quotaBadge?.available && quotaBadge.groups[0]?.buckets[0]
           ? `${quotaBadge.groups[0].buckets[0].remainingPercent}%`
           : null,
+    },
+    {
+      id: 'accounts',
+      label: '계정 · 전환',
+      icon: Users,
+      badge:
+        accountsData?.fsm.state &&
+        accountsData.fsm.state !== 'IDLE' &&
+        accountsData.fsm.state !== 'COMPLETED'
+          ? 'FSM'
+          : accountsData?.accounts.length || null,
     },
     {
       id: 'customizations',
@@ -1106,8 +1161,34 @@ function DashboardWorkspace({
           )}
         </div>
 
-        {/* Drawer Bottom Footer: Quota Summary + Version + Account/Theme */}
+        {/* Drawer Bottom Footer: Active Account + Quota Summary + Version + Account/Theme */}
         <div className="drawer-footer">
+          {accountsData && (
+            <button
+              type="button"
+              className="drawer-account-pill"
+              onClick={() => navigateToTab('accounts')}
+              title="계정 관리 및 전환으로 이동"
+            >
+              <UserCheck
+                size={13}
+                style={{
+                  color: accountsData.activeSession.hasValidAuth
+                    ? 'var(--fg-success)'
+                    : 'var(--fg-warning)',
+                  flexShrink: 0,
+                }}
+              />
+              <span className="nav-title-ellipsis mono" style={{ flex: 1, textAlign: 'left' }}>
+                {accountsData.activeSession.email ?? '계정 미인증/미확인'}
+              </span>
+              {accountsData.activeSession.expiredDetected && (
+                <span className="pill pill-danger" style={{ fontSize: 10, padding: '1px 5px' }}>
+                  만료
+                </span>
+              )}
+            </button>
+          )}
           {primaryBuckets.length > 0 && (
             <div
               onClick={() => navigateToTab('usage')}
@@ -1268,6 +1349,7 @@ function DashboardWorkspace({
             <OverviewTab
               overview={overview}
               quota={quotaBadge}
+              accounts={accountsData}
               loading={Boolean(loadingTab.overview)}
               canMessage={canMessage}
               standalone={standalone}
@@ -1275,6 +1357,7 @@ function DashboardWorkspace({
                 void loadOverview();
                 void loadProjects();
                 void loadQuotaHeader(false);
+                void loadAccounts(true);
               }}
               onNavigate={navigateToTab}
               onQuickPrompt={handleQuickPrompt}
@@ -1313,10 +1396,29 @@ function DashboardWorkspace({
                 />
               )}
 
+              {activeTab === 'accounts' && (
+                <AccountsTab
+                  app={bridge}
+                  snapshot={accountsData}
+                  loading={Boolean(loadingTab.accounts)}
+                  onRefreshSnapshot={(verify = true) => loadAccounts(verify)}
+                  onAfterAccountMutation={async () => {
+                    await Promise.allSettled([
+                      loadAccounts(true),
+                      loadOverview(),
+                      loadQuotaHeader(false),
+                      loadConversations(false),
+                    ]);
+                  }}
+                  onToast={showToast}
+                />
+              )}
+
               {activeTab === 'usage' && (
                 <UsageTab
                   app={bridge}
                   data={usageData}
+                  accounts={accountsData}
                   range={usageRange}
                   loading={Boolean(loadingTab.usage)}
                   refreshingQuota={Boolean(loadingTab.quota)}

@@ -24,6 +24,18 @@ export const AVAILABLE_COMMANDS = [
     command: 'usage [all|today|7d|30d]',
     description: '남은 할당량 + 토큰 사용량, 캐시 적중률, 디스크/메모리 통계 조회',
   },
+  {
+    command: 'accounts',
+    description: '현재 활성 계정 및 저장된 프로필·전환 상태(FSM) 요약 조회',
+  },
+  {
+    command: 'verify-auth',
+    description: '현재 Antigravity 인증 세션 및 활성 계정 할당량 즉시 재검증',
+  },
+  {
+    command: 'switch-status',
+    description: '계정 전환/인증 상태 머신(16개 상태, 15단계) 현재 상태 조회',
+  },
   { command: 'convs', description: '최근 대화 및 실행 상태(RUNNING/IDLE) 조회' },
   { command: 'skills', description: '설치된 스킬 목록 조회' },
   { command: 'plugins', description: '플러그인 활성 상태 조회' },
@@ -538,6 +550,103 @@ export async function executeCommand(
         { name: 'Conversation ID', value: sendRes.newConversationId || targetId, inline: true },
       ]),
       data: sendRes,
+    };
+  }
+
+  if (cmd === 'accounts' || cmd === 'whoami' || cmd === 'account') {
+    const snap = await engine.getAccountsSnapshot(true);
+    const s = snap.activeSession;
+    const fields: CommandField[] = [
+      {
+        name: '현재 활성 계정',
+        value: s.email ? `${s.email} (${s.userTierName ?? s.planName ?? '플랜 미확인'})` : s.lsConnected ? '인증 없음 / 미확인' : 'LS 미연결 (미확인)',
+        inline: false,
+      },
+      {
+        name: '인증 상태',
+        value: s.hasValidAuth ? '유효함' : s.expiredDetected ? '만료됨 (재인증 필요)' : '미인증/미확인',
+        inline: true,
+      },
+      {
+        name: '전환 FSM 상태',
+        value: `${snap.fsm.state} (단계 ${snap.fsm.currentStep}/15)`,
+        inline: true,
+      },
+      {
+        name: '등록 프로필 / 격리 런타임',
+        value: `${snap.accounts.length}개 등록 · 격리 실행 ${snap.isolatedRuntimes.length}개`,
+        inline: true,
+      },
+    ];
+    for (const acc of snap.accounts.slice(0, 4)) {
+      fields.push({
+        name: `${acc.id === snap.activeAccountId ? '● ' : ''}${acc.alias}`,
+        value: `${acc.email ?? '이메일 미확인'} · ${acc.independenceLevel === 'isolated-runtime-profile' ? '환경 격리' : '공유 키링'}`,
+        inline: true,
+      });
+    }
+    const summary = `활성 계정: ${s.email ?? '미확인'} | 상태: ${s.hasValidAuth ? '유효' : s.expiredDetected ? '만료' : '미인증'} | 등록 프로필: ${snap.accounts.length}개`;
+    return {
+      ok: true,
+      command: 'accounts',
+      title: 'Antigravity 계정 및 인증 현황',
+      summary,
+      fields,
+      discordEmbed: makeEmbed(
+        'Antigravity 계정 및 인증 현황',
+        summary,
+        s.hasValidAuth ? 0x10b981 : 0xf59e0b,
+        fields,
+      ),
+      data: snap,
+    };
+  }
+
+  if (cmd === 'verify-auth' || cmd === 'verify') {
+    const snap = await engine.verifyAccountSessionAndUsage(true);
+    const s = snap.activeSession;
+    const summary = `세션 재검증 완료: ${s.email ?? '미확인'} (유효=${s.hasValidAuth ?? '미확인'}, LS=${s.lsConnected ? '연결' : '미연결'})`;
+    const fields: CommandField[] = [
+      { name: '활성 계정', value: s.email ?? '미확인', inline: true },
+      { name: '티어/플랜', value: s.userTierName ?? s.planName ?? '미확인', inline: true },
+      { name: '검증 시각', value: s.checkedAt, inline: true },
+    ];
+    return {
+      ok: Boolean(s.hasValidAuth),
+      command: 'verify-auth',
+      title: '계정 세션 실시간 검증',
+      summary,
+      fields,
+      discordEmbed: makeEmbed(
+        '계정 세션 실시간 검증',
+        summary,
+        s.hasValidAuth ? 0x22c55e : 0xf59e0b,
+        fields,
+      ),
+      data: snap,
+    };
+  }
+
+  if (cmd === 'switch-status' || cmd === 'fsm') {
+    const snap = await engine.getAccountsSnapshot(false);
+    const fsm = snap.fsm;
+    const fields: CommandField[] = [
+      { name: 'FSM 상태', value: fsm.state, inline: true },
+      { name: '진행 단계', value: `${fsm.currentStep} / ${fsm.totalSteps} (${fsm.stepLabel})`, inline: true },
+      { name: '목표 프로필', value: fsm.expectedEmail || fsm.targetAccountId || '없음', inline: true },
+    ];
+    if (fsm.errorMessage) {
+      fields.push({ name: '오류/사유', value: fsm.errorMessage, inline: false });
+    }
+    const summary = `FSM: ${fsm.state} · 단계 ${fsm.currentStep}/15 (${fsm.stepLabel})`;
+    return {
+      ok: fsm.state !== 'FAILED' && fsm.state !== 'RECOVERY_REQUIRED',
+      command: 'switch-status',
+      title: '계정 전환 상태 머신(FSM)',
+      summary,
+      fields,
+      discordEmbed: makeEmbed('계정 전환 상태 머신(FSM)', summary, 0x6366f1, fields),
+      data: fsm,
     };
   }
 

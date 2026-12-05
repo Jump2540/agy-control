@@ -80,16 +80,25 @@ import {
   AVAILABLE_COMMANDS,
   executeCommand,
 } from '../integrations/command-router.js';
+import {
+  AccountManager,
+  type SwitchTimingOptions,
+} from '../server/services/account-manager.js';
 import type {
+  AccountProfile,
   AccountQuotaData,
+  AccountsSystemSnapshot,
   AgyEvent,
   AgyEventType,
+  AuthMethodId,
+  AuthSwitchSession,
   CommandExecutionResult,
   ConversationItem,
   ConversationListResult,
   ConversationTranscriptResult,
   CustomizationsInventory,
   IntegrationsData,
+  IsolatedRuntimeStatus,
   SendConversationMessageResult,
   SystemOverview,
   UsageMetricsData,
@@ -100,6 +109,7 @@ import type {
 
 export class AgyControlEngine {
   readonly api: AntigravityApiClient;
+  readonly accountManager: AccountManager;
   private readonly baseExtraDirs: string[];
   private readonly bus = new EventEmitter();
   private gatewayProxyDisabled = false;
@@ -108,11 +118,20 @@ export class AgyControlEngine {
     api?: AntigravityApiClient;
     extraWorkspaceDirs?: string[];
     disableGatewayProxy?: boolean;
+    accountTimings?: SwitchTimingOptions;
   }) {
     this.api = options?.api ?? new AntigravityApiClient();
     this.baseExtraDirs = options?.extraWorkspaceDirs ?? [];
     this.gatewayProxyDisabled = Boolean(options?.disableGatewayProxy);
     this.bus.setMaxListeners(100);
+    this.accountManager = new AccountManager({
+      api: this.api,
+      getPaths: () => this.getPaths(),
+      emitEvent: async (type, summary, payload) => {
+        await this.emitEvent(type, 'account-manager', summary, payload);
+      },
+      timings: options?.accountTimings,
+    });
   }
 
   setGatewayProxyDisabled(disabled: boolean): void {
@@ -332,7 +351,13 @@ export class AgyControlEngine {
 
   async getAccountQuota(forceRefresh = false): Promise<AccountQuotaData> {
     const paths = await this.getPaths();
-    return getAccountQuota(paths, { forceRefresh });
+    const quota = await getAccountQuota(paths, { forceRefresh });
+    if (quota.available) {
+      void this.accountManager
+        .recordUsageForActiveVerifiedAccount(quota)
+        .catch(() => undefined);
+    }
+    return quota;
   }
 
   async ingestStatusLineQuota(
@@ -368,6 +393,11 @@ export class AgyControlEngine {
       range,
       conversationsMeta: convs?.lsConnected ? convs.conversations : [],
     });
+    if (quota.available) {
+      void this.accountManager
+        .recordUsageForActiveVerifiedAccount(quota)
+        .catch(() => undefined);
+    }
     return {
       ...metrics,
       quota,
@@ -1095,5 +1125,201 @@ export class AgyControlEngine {
       content,
       sizeBytes: stat.size,
     };
+  }
+
+  // --- Accounts & Multi-Mode Authentication ---
+
+  async getAccountsSnapshot(
+    verifyLive = true,
+  ): Promise<AccountsSystemSnapshot> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<AccountsSystemSnapshot>(
+        paths,
+        'GET',
+        `/api/v1/accounts?verifyLive=${verifyLive ? 'true' : 'false'}`,
+      ).catch(() => null);
+      if (proxied && proxied.activeSession.lsConnected) {
+        return proxied;
+      }
+    }
+    return this.accountManager.getSnapshot(verifyLive);
+  }
+
+  async verifyAccountSessionAndUsage(
+    refreshUsage = true,
+  ): Promise<AccountsSystemSnapshot> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<AccountsSystemSnapshot>(
+        paths,
+        'POST',
+        '/api/v1/accounts/verify',
+        { refreshUsage },
+        15_000,
+      ).catch(() => null);
+      if (proxied && proxied.activeSession.lsConnected) {
+        return proxied;
+      }
+    }
+    return this.accountManager.verifyActiveSessionAndUsage(refreshUsage);
+  }
+
+  async addAccountProfile(input: {
+    alias: string;
+    authMethod: AuthMethodId;
+    expectedEmail?: string;
+    envVarRef?: string;
+    gcpProject?: string;
+    gcpLocation?: string;
+    workspaceDir?: string;
+    isolateStorage?: boolean;
+  }): Promise<AccountProfile> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<AccountProfile>(
+        paths,
+        'POST',
+        '/api/v1/accounts',
+        input,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.accountManager.addAccountProfile(input);
+  }
+
+  async updateAccountAlias(
+    accountId: string,
+    patch: {
+      alias?: string;
+      envVarRef?: string;
+      gcpProject?: string;
+      gcpLocation?: string;
+    },
+  ): Promise<AccountProfile> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<AccountProfile>(
+        paths,
+        'PATCH',
+        `/api/v1/accounts/${encodeURIComponent(accountId)}`,
+        patch,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.accountManager.updateAccountAlias(accountId, patch);
+  }
+
+  async deleteAccountProfile(
+    accountId: string,
+  ): Promise<{ deletedId: string }> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<{ deletedId: string }>(
+        paths,
+        'DELETE',
+        `/api/v1/accounts/${encodeURIComponent(accountId)}`,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.accountManager.deleteAccountProfile(accountId);
+  }
+
+  async startAccountSwitch(input: {
+    operation?: 'switch' | 'reauth' | 'logout' | 'add_oauth';
+    targetAccountId?: string;
+    authMethod?: AuthMethodId;
+    expectedEmail?: string;
+    confirmed?: boolean;
+    ignoreConflicts?: boolean;
+    forceManualLoginWait?: boolean;
+  }): Promise<AuthSwitchSession> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<AuthSwitchSession>(
+        paths,
+        'POST',
+        '/api/v1/accounts/switch',
+        input,
+        25_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.accountManager.startSwitch(input);
+  }
+
+  async confirmAccountSwitch(options?: {
+    sessionId?: string;
+    ignoreConflicts?: boolean;
+    forceManualLoginWait?: boolean;
+  }): Promise<AuthSwitchSession> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<AuthSwitchSession>(
+        paths,
+        'POST',
+        '/api/v1/accounts/switch/confirm',
+        options ?? {},
+        25_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.accountManager.confirmSwitch(options);
+  }
+
+  async cancelAccountSwitch(sessionId?: string): Promise<AuthSwitchSession> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<AuthSwitchSession>(
+        paths,
+        'POST',
+        '/api/v1/accounts/switch/cancel',
+        { sessionId },
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.accountManager.cancelSwitch(sessionId);
+  }
+
+  async recoverAccountSwitch(
+    action: 'recheck' | 'accept_actual' | 'retry_auth' | 'reset',
+  ): Promise<AuthSwitchSession> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<AuthSwitchSession>(
+        paths,
+        'POST',
+        '/api/v1/accounts/switch/recover',
+        { action },
+        25_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.accountManager.recoverSwitch(action);
+  }
+
+  async manageIsolatedRuntime(
+    accountId: string,
+    action: 'start' | 'stop' | 'status',
+  ): Promise<{ runtime: IsolatedRuntimeStatus | null; stopped?: boolean }> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<{
+        runtime: IsolatedRuntimeStatus | null;
+        stopped?: boolean;
+      }>(
+        paths,
+        'POST',
+        `/api/v1/accounts/${encodeURIComponent(accountId)}/runtime`,
+        { action },
+        15_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.accountManager.manageIsolatedRuntime(accountId, action);
+  }
+
+  async shutdownAccounts(): Promise<void> {
+    await this.accountManager.shutdown();
   }
 }

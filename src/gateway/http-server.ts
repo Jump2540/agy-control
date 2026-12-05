@@ -76,7 +76,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
 
   // Public minimal health endpoint (no sensitive internals)
   app.get('/api/v1/health', (_req, res) => {
-    res.json({ ok: true, service: 'agy-control-gateway', version: '1.0.1' });
+    res.json({ ok: true, service: 'agy-control-gateway', version: '1.0.2' });
   });
 
   // Public Standalone Desktop/Web App Shell & Manifest (no secrets embedded)
@@ -199,10 +199,17 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     ): express.RequestHandler =>
     (req, res) => {
       void fn(req, res).catch((err) => {
-        const status =
-          err instanceof Error && err.message.includes('not found') ? 404 : 400;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isConflict =
+          (err instanceof Error && err.name === 'DuplicateSwitchError') ||
+          msg.startsWith('DUPLICATE_SWITCH:');
+        const status = isConflict
+          ? 409
+          : err instanceof Error && err.message.includes('not found')
+            ? 404
+            : 400;
         res.status(status).json({
-          error: err instanceof Error ? err.message : String(err),
+          error: msg,
         });
       });
     };
@@ -211,7 +218,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const internalMcpServer = createAgyControlServer({ engine });
   const internalMcpClient = new Client(
-    { name: 'agy-control-standalone-bridge', version: '1.0.1' },
+    { name: 'agy-control-standalone-bridge', version: '1.0.2' },
     { capabilities: {} },
   );
   await Promise.all([
@@ -302,6 +309,142 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
         r === 'today' || r === '7d' || r === '30d' || r === 'all' ? r : 'today';
       const refreshQuota = req.body?.refreshQuota === true;
       res.json(await engine.notifyUsageSnapshot(range, 'rest-api', refreshQuota));
+    }),
+  );
+
+  // --- Accounts & Multi-Mode Authentication ---
+  app.get(
+    '/api/v1/accounts',
+    wrap(async (req, res) => {
+      const verifyLive = req.query.verifyLive !== 'false';
+      res.json(await engine.getAccountsSnapshot(verifyLive));
+    }),
+  );
+
+  app.post(
+    '/api/v1/accounts/verify',
+    wrap(async (req, res) => {
+      const refreshUsage = req.body?.refreshUsage !== false;
+      res.json(await engine.verifyAccountSessionAndUsage(refreshUsage));
+    }),
+  );
+
+  app.post(
+    '/api/v1/accounts',
+    wrap(async (req, res) => {
+      const created = await engine.addAccountProfile({
+        alias: String(req.body?.alias ?? ''),
+        authMethod: req.body?.authMethod,
+        expectedEmail: req.body?.expectedEmail,
+        envVarRef: req.body?.envVarRef,
+        gcpProject: req.body?.gcpProject,
+        gcpLocation: req.body?.gcpLocation,
+        workspaceDir: req.body?.workspaceDir,
+        isolateStorage: Boolean(req.body?.isolateStorage),
+      });
+      res.status(201).json(created);
+    }),
+  );
+
+  app.patch(
+    '/api/v1/accounts/:id',
+    wrap(async (req, res) => {
+      res.json(
+        await engine.updateAccountAlias(String(req.params.id), {
+          alias: req.body?.alias,
+          envVarRef: req.body?.envVarRef,
+          gcpProject: req.body?.gcpProject,
+          gcpLocation: req.body?.gcpLocation,
+        }),
+      );
+    }),
+  );
+
+  app.delete(
+    '/api/v1/accounts/:id',
+    wrap(async (req, res) => {
+      res.json(await engine.deleteAccountProfile(String(req.params.id)));
+    }),
+  );
+
+  app.post(
+    '/api/v1/accounts/switch',
+    wrap(async (req, res) => {
+      res.json(
+        await engine.startAccountSwitch({
+          operation: req.body?.operation,
+          targetAccountId: req.body?.targetAccountId,
+          authMethod: req.body?.authMethod,
+          expectedEmail: req.body?.expectedEmail,
+          confirmed: req.body?.confirmed,
+          ignoreConflicts: req.body?.ignoreConflicts,
+          forceManualLoginWait: req.body?.forceManualLoginWait,
+        }),
+      );
+    }),
+  );
+
+  app.post(
+    '/api/v1/accounts/switch/confirm',
+    wrap(async (req, res) => {
+      res.json(
+        await engine.confirmAccountSwitch({
+          sessionId: req.body?.sessionId,
+          ignoreConflicts: req.body?.ignoreConflicts,
+          forceManualLoginWait: req.body?.forceManualLoginWait,
+        }),
+      );
+    }),
+  );
+
+  app.post(
+    '/api/v1/accounts/switch/cancel',
+    wrap(async (req, res) => {
+      res.json(await engine.cancelAccountSwitch(req.body?.sessionId));
+    }),
+  );
+
+  app.post(
+    '/api/v1/accounts/switch/recover',
+    wrap(async (req, res) => {
+      const action = req.body?.action;
+      if (
+        action !== 'recheck' &&
+        action !== 'accept_actual' &&
+        action !== 'retry_auth' &&
+        action !== 'reset'
+      ) {
+        throw new Error(
+          'recover action must be recheck, accept_actual, retry_auth, or reset',
+        );
+      }
+      res.json(await engine.recoverAccountSwitch(action));
+    }),
+  );
+
+  app.post(
+    '/api/v1/accounts/logout',
+    wrap(async (req, res) => {
+      res.json(
+        await engine.startAccountSwitch({
+          operation: 'logout',
+          confirmed: req.body?.confirmed === true,
+          ignoreConflicts: req.body?.ignoreConflicts === true,
+        }),
+      );
+    }),
+  );
+
+  app.post(
+    '/api/v1/accounts/:id/runtime',
+    wrap(async (req, res) => {
+      const action = req.body?.action;
+      if (action !== 'start' && action !== 'stop' && action !== 'status') {
+        throw new Error('runtime action must be start, stop, or status');
+      }
+      res.json(
+        await engine.manageIsolatedRuntime(String(req.params.id), action),
+      );
     }),
   );
 
@@ -607,6 +750,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     const keepAlive = setInterval(() => {
       res.write(': keepalive\n\n');
     }, 20_000);
+    keepAlive.unref();
 
     req.on('close', () => {
       clearInterval(keepAlive);
@@ -662,10 +806,12 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     token: expectedToken,
     close: async () => {
       await Promise.allSettled([
+        engine.shutdownAccounts(),
         internalMcpClient.close(),
         internalMcpServer.close(),
       ]);
       await new Promise<void>((resolve, reject) => {
+        server.closeAllConnections?.();
         server.close((err) => (err ? reject(err) : resolve()));
       });
     },

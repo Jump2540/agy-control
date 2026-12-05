@@ -17,7 +17,11 @@ import {
   formatQuotaResetLocal,
   formatQuotaWindowLabel,
 } from '../../shared/quota-utils.js';
-import type { UsageMetricsData, UsageRange } from '../../shared/types.js';
+import type {
+  AccountsSystemSnapshot,
+  UsageMetricsData,
+  UsageRange,
+} from '../../shared/types.js';
 import {
   type AppOrBridge,
   callTool,
@@ -41,6 +45,7 @@ function quotaSeverity(pct: number): 'ok' | 'warn' | 'danger' {
 export function UsageTab({
   app,
   data,
+  accounts,
   range,
   loading,
   refreshingQuota,
@@ -51,6 +56,7 @@ export function UsageTab({
 }: {
   app: AppOrBridge;
   data: UsageMetricsData | null;
+  accounts?: AccountsSystemSnapshot | null;
   range: UsageRange;
   loading: boolean;
   refreshingQuota: boolean;
@@ -151,6 +157,11 @@ export function UsageTab({
             )}
             {quota?.planTier && (
               <span className="pill pill-info">{quota.planTier}</span>
+            )}
+            {accounts?.activeSession && (
+              <span className="pill mono" title="계정 간 데이터 혼용 방지를 위해 현재 검증된 활성 계정 기준으로만 기록됩니다.">
+                계정: {accounts.activeSession.email ?? '미확인'}
+              </span>
             )}
           </div>
           <div className="row">

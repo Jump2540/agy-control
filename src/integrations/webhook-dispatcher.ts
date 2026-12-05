@@ -23,6 +23,11 @@ const EVENT_COLORS: Record<AgyEventType, number> = {
   'template.saved': 0x6366f1,
   'command.executed': 0x3b82f6,
   'usage.snapshot': 0x0ea5e9,
+  'account.updated': 0x3b82f6,
+  'account.switched': 0x22c55e,
+  'account.auth_state': 0x8b5cf6,
+  'account.logout': 0xf59e0b,
+  'account.quota_updated': 0x0ea5e9,
   'test.ping': 0x22c55e,
 };
 

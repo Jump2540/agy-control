@@ -151,8 +151,14 @@ export class AntigravityApiClient {
   }
 
   async callLanguageServerService<T>(
-    method: 'GetAllPlugins' | 'RefreshMcpServers',
+    method:
+      | 'GetAllPlugins'
+      | 'RefreshMcpServers'
+      | 'GetUserStatus'
+      | 'GetAuthStatus'
+      | 'GetAllCascadeTrajectories',
     body: Record<string, unknown>,
+    timeoutMs = 10000,
   ): Promise<T> {
     const { address, csrfToken } = this.getConnectionInfo();
     if (!address || !csrfToken) {
@@ -167,10 +173,12 @@ export class AntigravityApiClient {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
           'x-codeium-csrf-token': csrfToken,
+          'x-antigravity-csrf-token': csrfToken,
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(timeoutMs),
       },
     );
 
@@ -190,4 +198,86 @@ export class AntigravityApiClient {
 
     return parsed as T;
   }
+
+  async getUserStatus(timeoutMs = 5000): Promise<LsUserStatusResponse> {
+    return this.callLanguageServerService<LsUserStatusResponse>(
+      'GetUserStatus',
+      {},
+      timeoutMs,
+    );
+  }
+
+  async getAuthStatus(timeoutMs = 5000): Promise<LsAuthStatusResponse> {
+    return this.callLanguageServerService<LsAuthStatusResponse>(
+      'GetAuthStatus',
+      {},
+      timeoutMs,
+    );
+  }
+
+  async getAllCascadeTrajectories(
+    timeoutMs = 5000,
+  ): Promise<LsTrajectoriesResponse> {
+    return this.callLanguageServerService<LsTrajectoriesResponse>(
+      'GetAllCascadeTrajectories',
+      {},
+      timeoutMs,
+    );
+  }
+}
+
+export interface LsAuthStatusResponse {
+  authResult?: {
+    hasValidAuth?: boolean;
+    grantedScopes?: string[];
+  };
+}
+
+export interface LsModelConfigEntry {
+  label?: string;
+  modelId?: string;
+  modelOrAlias?: {
+    model?: string;
+  };
+  quotaInfo?: {
+    remainingFraction?: number;
+    resetTime?: string;
+  };
+}
+
+export interface LsUserStatusResponse {
+  userStatus?: {
+    name?: string;
+    email?: string;
+    profilePictureUrl?: string;
+    acceptedLatestTermsOfService?: boolean;
+    userTier?: {
+      id?: string;
+      name?: string;
+      description?: string;
+    };
+    planStatus?: {
+      planInfo?: {
+        teamsTier?: string;
+        planName?: string;
+      };
+      availablePromptCredits?: number;
+      availableFlowCredits?: number;
+    };
+    cascadeModelConfigData?: {
+      clientModelConfigs?: LsModelConfigEntry[];
+    };
+  };
+}
+
+export interface LsTrajectoriesResponse {
+  trajectorySummaries?: Record<
+    string,
+    {
+      summary?: string;
+      stepCount?: number;
+      lastModifiedTime?: string;
+      status?: string;
+    }
+  >;
 }

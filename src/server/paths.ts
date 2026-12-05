@@ -13,7 +13,9 @@ export interface AntigravityPaths {
 }
 
 export function resolvePaths(extraWorkspaceDirs: string[] = []): AntigravityPaths {
-  const homeDir = os.homedir();
+  const homeDir = process.env.ANTIGRAVITY_HOME?.trim()
+    ? path.resolve(process.env.ANTIGRAVITY_HOME)
+    : os.homedir();
   const geminiDir = path.join(homeDir, '.gemini');
   const configDir = path.join(geminiDir, 'config');
   const envAppData = process.env.ANTIGRAVITY_APP_DATA_DIR?.trim();
@@ -67,15 +69,53 @@ export async function readJsonFile<T = unknown>(
   }
 }
 
+const atomicWriteLocks = new Map<string, Promise<void>>();
+let atomicWriteNonce = 0;
+
 export async function writeJsonAtomic(
   filePath: string,
   data: unknown,
 ): Promise<void> {
-  const dir = path.dirname(filePath);
-  await fs.mkdir(dir, { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(tmpPath, JSON.stringify(data, null, 2) + '\n', 'utf8');
-  await fs.rename(tmpPath, filePath);
+  const lockKey = path.resolve(filePath).toLowerCase();
+  const prev = atomicWriteLocks.get(lockKey) ?? Promise.resolve();
+  const next = prev
+    .catch(() => undefined)
+    .then(async () => {
+      const dir = path.dirname(filePath);
+      await fs.mkdir(dir, { recursive: true });
+      atomicWriteNonce += 1;
+      const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${atomicWriteNonce}.tmp`;
+      const jsonText = JSON.stringify(data, null, 2) + '\n';
+      await fs.writeFile(tmpPath, jsonText, 'utf8');
+
+      // On Windows, transient antivirus/reader contention during rapid sequential writes can throw EPERM/EBUSY/EACCES.
+      for (let attempt = 0; attempt < 6; attempt++) {
+        try {
+          await fs.rename(tmpPath, filePath);
+          return;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (
+            (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') &&
+            attempt < 5
+          ) {
+            await new Promise((r) => setTimeout(r, 15 * (attempt + 1)));
+            continue;
+          }
+          await fs.rm(tmpPath, { force: true }).catch(() => undefined);
+          throw err;
+        }
+      }
+    });
+
+  atomicWriteLocks.set(lockKey, next);
+  try {
+    await next;
+  } finally {
+    if (atomicWriteLocks.get(lockKey) === next) {
+      atomicWriteLocks.delete(lockKey);
+    }
+  }
 }
 
 export async function getDirectorySizeBytes(
