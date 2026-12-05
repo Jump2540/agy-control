@@ -154,7 +154,7 @@ function McpAppShell() {
   );
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'AGY Control', version: '1.0.3' },
+    appInfo: { name: 'AGY Control', version: '1.0.4' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -1073,9 +1073,9 @@ function DashboardWorkspace({
     ? quotaBadge.groups.flatMap((g) => g.buckets).slice(0, 2)
     : [];
 
-  const isFullHeightChat =
-    activeTab === 'overview' ||
-    (activeTab === 'conversations' && Boolean(selectedChat));
+  const isChatRoomOpen =
+    activeTab === 'conversations' && Boolean(selectedChat);
+  const isFullHeightChat = activeTab === 'overview' || isChatRoomOpen;
 
   return (
     <div className="chatgpt-app">
@@ -1277,87 +1277,89 @@ function DashboardWorkspace({
 
       {/* Main Content Stage */}
       <div className="chatgpt-main-stage">
-        {/* Minimal ChatGPT Top Bar */}
-        <header className="chatgpt-topbar">
-          <div className="topbar-left">
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="사이드바 열기"
-              onClick={() => {
-                if (window.innerWidth <= 860) {
-                  setMobileDrawerOpen((o) => !o);
-                } else {
-                  setDesktopCollapsed((c) => !c);
-                }
-              }}
-            >
-              <Menu size={20} />
-            </button>
-
-            <button
-              type="button"
-              className="topbar-title-pill"
-              onClick={() => navigateToTab('usage')}
-              title="남은 할당량 보기"
-            >
-              <span className="topbar-brand-name">AGY Control</span>
-              {primaryBuckets[0] && (
-                <span className="pill pill-info mono topbar-quota-pill">
-                  {formatQuotaWindowLabel(primaryBuckets[0])}{' '}
-                  {primaryBuckets[0].remainingPercent}%
-                </span>
-              )}
-            </button>
-          </div>
-
-          <div className="topbar-right">
-            {standalone && (
-              <span
-                className="icon-btn"
-                title={
-                  sseConnected
-                    ? `SSE 실시간 연결 (${gatewayUrl})`
-                    : 'SSE 재연결 중'
-                }
-              >
-                <Radio
-                  size={16}
-                  style={{
-                    color: sseConnected
-                      ? 'var(--fg-success)'
-                      : 'var(--fg-warning)',
-                  }}
-                />
-              </span>
-            )}
-
-            {updateResult?.updateAvailable && (
+        {/* Minimal ChatGPT Top Bar (hidden when inside a chat room, which renders the unified single bar) */}
+        {!isChatRoomOpen && (
+          <header className="chatgpt-topbar">
+            <div className="topbar-left">
               <button
                 type="button"
                 className="icon-btn"
-                onClick={() => setUpdateModalOpen(true)}
-                title={`새 버전 v${updateResult.latestVersion} 업데이트`}
+                aria-label="사이드바 열기"
+                onClick={() => {
+                  if (window.innerWidth <= 860) {
+                    setMobileDrawerOpen((o) => !o);
+                  } else {
+                    setDesktopCollapsed((c) => !c);
+                  }
+                }}
               >
-                <Download size={18} style={{ color: 'var(--fg-success)' }} />
-                <span className="update-badge-dot" />
+                <Menu size={20} />
               </button>
-            )}
 
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => {
-                setSelectedChat(null);
-                setActiveTab('overview');
-              }}
-              title="새 채팅"
-              aria-label="새 채팅"
-            >
-              <SquarePen size={18} />
-            </button>
-          </div>
-        </header>
+              <button
+                type="button"
+                className="topbar-title-pill"
+                onClick={() => navigateToTab('usage')}
+                title="남은 할당량 보기"
+              >
+                <span className="topbar-brand-name">AGY Control</span>
+                {primaryBuckets[0] && (
+                  <span className="pill pill-info mono topbar-quota-pill">
+                    {formatQuotaWindowLabel(primaryBuckets[0])}{' '}
+                    {primaryBuckets[0].remainingPercent}%
+                  </span>
+                )}
+              </button>
+            </div>
+
+            <div className="topbar-right">
+              {standalone && (
+                <span
+                  className="icon-btn"
+                  title={
+                    sseConnected
+                      ? `SSE 실시간 연결 (${gatewayUrl})`
+                      : 'SSE 재연결 중'
+                  }
+                >
+                  <Radio
+                    size={16}
+                    style={{
+                      color: sseConnected
+                        ? 'var(--fg-success)'
+                        : 'var(--fg-warning)',
+                    }}
+                  />
+                </span>
+              )}
+
+              {updateResult?.updateAvailable && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setUpdateModalOpen(true)}
+                  title={`새 버전 v${updateResult.latestVersion} 업데이트`}
+                >
+                  <Download size={18} style={{ color: 'var(--fg-success)' }} />
+                  <span className="update-badge-dot" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => {
+                  setSelectedChat(null);
+                  setActiveTab('overview');
+                }}
+                title="새 채팅"
+                aria-label="새 채팅"
+              >
+                <SquarePen size={18} />
+              </button>
+            </div>
+          </header>
+        )}
 
         {/* Active View Surface */}
         <div
@@ -1394,6 +1396,17 @@ function DashboardWorkspace({
               canUpdateContext={canUpdateContext}
               selectedChat={selectedChat}
               onSelectChat={setSelectedChat}
+              onToggleSidebar={() => {
+                if (window.innerWidth <= 860) {
+                  setMobileDrawerOpen((o) => !o);
+                } else {
+                  setDesktopCollapsed((c) => !c);
+                }
+              }}
+              onNewChat={() => {
+                setSelectedChat(null);
+                setActiveTab('overview');
+              }}
               onReload={(inc) => void loadConversations(inc)}
               onToast={showToast}
             />

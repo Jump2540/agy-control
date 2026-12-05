@@ -4,8 +4,10 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronRight,
+  Menu,
   RefreshCw,
   Sparkles,
+  SquarePen,
   Wrench,
 } from 'lucide-react';
 import type {
@@ -22,6 +24,8 @@ export function ConversationChatView({
   initialTitle,
   lsConnected,
   onBack,
+  onToggleSidebar,
+  onNewChat,
   onOpenConversation,
   onToast,
 }: {
@@ -30,6 +34,8 @@ export function ConversationChatView({
   initialTitle?: string;
   lsConnected: boolean;
   onBack: () => void;
+  onToggleSidebar?: () => void;
+  onNewChat?: () => void;
   onOpenConversation: (id: string, title?: string) => void;
   onToast: (kind: 'info' | 'success' | 'error', msg: string) => void;
 }) {
@@ -166,9 +172,21 @@ export function ConversationChatView({
 
   return (
     <div className="chat-shell">
-      <div className="chat-header">
-        <div className="row" style={{ minWidth: 0, flex: 1 }}>
+      <header className="chatgpt-topbar">
+        <div className="topbar-left">
+          {onToggleSidebar && (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onToggleSidebar}
+              aria-label="사이드바 열기"
+              title="메뉴"
+            >
+              <Menu size={20} />
+            </button>
+          )}
           <button
+            type="button"
             className="icon-btn"
             onClick={onBack}
             title="대화 목록으로"
@@ -188,41 +206,55 @@ export function ConversationChatView({
             >
               {title}
             </div>
-            <div className="row muted" style={{ fontSize: 11, marginTop: 1 }}>
+            <div className="row muted" style={{ fontSize: 11, marginTop: 1, flexWrap: 'nowrap', overflow: 'hidden' }}>
               {isRunning ? (
-                <span style={{ color: 'var(--fg-success)', fontWeight: 600 }}>
+                <span style={{ color: 'var(--fg-success)', fontWeight: 600, whiteSpace: 'nowrap' }}>
                   ● 응답 생성 중
                 </span>
               ) : (
-                <span className="mono">{conversationId.slice(0, 10)}</span>
+                <span className="mono" style={{ whiteSpace: 'nowrap' }}>{conversationId.slice(0, 8)}</span>
               )}
               {transcript?.projectName && (
-                <span>· {transcript.projectName}</span>
+                <span className="nav-title-ellipsis">· {transcript.projectName}</span>
               )}
             </div>
           </div>
         </div>
 
-        <div className="row" style={{ gap: 4, flexShrink: 0, flexWrap: 'nowrap' }}>
+        <div className="topbar-right">
           <button
             type="button"
             className={`btn btn-sm ${showTools ? 'btn-primary' : 'btn-ghost'}`}
             onClick={() => setShowTools((v) => !v)}
             title="도구 호출 배지 표시/숨김"
+            aria-label="도구 호출 배지 표시/숨김"
           >
-            <Wrench size={12} />
-            도구
+            <Wrench size={13} />
+            <span className="chat-tool-label">도구</span>
           </button>
           <button
+            type="button"
             className="icon-btn"
             onClick={() => void loadTranscript(false)}
             disabled={loading}
             title="새로고침"
+            aria-label="새로고침"
           >
-            <RefreshCw size={15} />
+            <RefreshCw size={16} />
           </button>
+          {onNewChat && (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onNewChat}
+              title="새 채팅"
+              aria-label="새 채팅"
+            >
+              <SquarePen size={18} />
+            </button>
+          )}
         </div>
-      </div>
+      </header>
 
       <div className="chat-messages">
         {loading && !transcript ? (

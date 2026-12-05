@@ -36,6 +36,8 @@ export function ConversationsTab({
   canUpdateContext,
   selectedChat,
   onSelectChat,
+  onToggleSidebar,
+  onNewChat,
   onReload,
   onToast,
 }: {
@@ -47,6 +49,8 @@ export function ConversationsTab({
   canUpdateContext: boolean;
   selectedChat?: { id: string; title?: string } | null;
   onSelectChat?: (chat: { id: string; title?: string } | null) => void;
+  onToggleSidebar?: () => void;
+  onNewChat?: () => void;
   onReload: (includeArchived: boolean) => void;
   onToast: (kind: 'info' | 'success' | 'error', msg: string) => void;
 }) {
@@ -204,6 +208,8 @@ export function ConversationsTab({
           setActiveChat(null);
           onReload(includeArchived);
         }}
+        onToggleSidebar={onToggleSidebar}
+        onNewChat={onNewChat}
         onOpenConversation={(id, title) => setActiveChat({ id, title })}
         onToast={onToast}
       />

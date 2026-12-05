@@ -403,6 +403,9 @@ textarea {
     width: 34px;
     height: 34px;
   }
+  .chat-tool-label {
+    display: none;
+  }
 }
 
 .topbar-title-pill:hover {

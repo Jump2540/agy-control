@@ -76,7 +76,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
 
   // Public minimal health endpoint (no sensitive internals)
   app.get('/api/v1/health', (_req, res) => {
-    res.json({ ok: true, service: 'agy-control-gateway', version: '1.0.3' });
+    res.json({ ok: true, service: 'agy-control-gateway', version: '1.0.4' });
   });
 
   // Public Standalone Desktop/Web App Shell & Manifest (no secrets embedded)
@@ -218,7 +218,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const internalMcpServer = createAgyControlServer({ engine });
   const internalMcpClient = new Client(
-    { name: 'agy-control-standalone-bridge', version: '1.0.3' },
+    { name: 'agy-control-standalone-bridge', version: '1.0.4' },
     { capabilities: {} },
   );
   await Promise.all([
