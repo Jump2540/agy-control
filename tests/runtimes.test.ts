@@ -319,6 +319,7 @@ function startPeerWorkerServer(token: string, state: MockPeerState): Promise<{
 async function createIsolatedCoordinatorEnv(): Promise<{
   root: string;
   paths: AntigravityPaths;
+  acpScriptPath: string;
   cliScriptPath: string;
 }> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-runtimes-e2e-'));
@@ -413,6 +414,7 @@ if (args[0] === 'acp') {
 
   return {
     root,
+    acpScriptPath: acpJs,
     cliScriptPath,
     paths: {
       homeDir: root,
@@ -437,7 +439,7 @@ if (args[0] === 'acp') {
 
 function bindIsolatedTestEnv(
   t: test.TestContext,
-  env: { root: string; paths: AntigravityPaths; cliScriptPath: string },
+  env: { root: string; paths: AntigravityPaths; acpScriptPath: string; cliScriptPath: string },
   extraEnv: Record<string, string> = {},
 ) {
   const keys = [
@@ -448,7 +450,8 @@ function bindIsolatedTestEnv(
     'USERPROFILE',
     'ANTIGRAVITY_LS_ADDRESS',
     'ANTIGRAVITY_CSRF_TOKEN',
-    'AGY_CLI_PATH',
+    'AGY_CLI_BIN',
+    'AGY_ACP_BIN',
     'AGY_DISABLE_RUNTIME_MONITOR',
     ...Object.keys(extraEnv),
   ];
@@ -462,7 +465,8 @@ function bindIsolatedTestEnv(
   process.env.PLUGIN_DATA = env.paths.pluginDataDir;
   process.env.HOME = env.root;
   process.env.USERPROFILE = env.root;
-  process.env.AGY_CLI_PATH = env.cliScriptPath;
+  process.env.AGY_CLI_BIN = env.acpScriptPath;
+  process.env.AGY_ACP_BIN = env.acpScriptPath;
   process.env.AGY_DISABLE_RUNTIME_MONITOR = '1';
   delete process.env.ANTIGRAVITY_LS_ADDRESS;
   delete process.env.ANTIGRAVITY_CSRF_TOKEN;
@@ -862,7 +866,11 @@ test('Real installed Antigravity CLI architecture audit matches verified binary 
   const env = await createIsolatedCoordinatorEnv();
   bindIsolatedTestEnv(t, env);
   if (realCli) {
-    process.env.AGY_CLI_PATH = realCli;
+    process.env.AGY_CLI_BIN = realCli;
+    process.env.AGY_ACP_BIN = realCli;
+  } else {
+    process.env.AGY_CLI_BIN = 'none';
+    process.env.AGY_ACP_BIN = 'none';
   }
   const engine = new AgyControlEngine({ disableGatewayProxy: true });
   const audit = await engine.runtimeBroker.getArchitectureAudit(true);
