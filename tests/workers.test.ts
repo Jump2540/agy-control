@@ -556,13 +556,41 @@ test('Automatic Provisioner generates non-plaintext setup scripts, enforces 3-ga
   assert.equal(winPlan.lifecycleState, 'awaiting_admin_approval');
   assert.ok(winPlan.plan?.scriptPath);
   const setupScript = await fs.readFile(winPlan.plan!.scriptPath!, 'utf8');
+  assert.ok(setupScript.startsWith('\uFEFF'), 'setup-worker.ps1 must include UTF-8 BOM for PowerShell 5.1');
   assert.match(setupScript, /Read-Host .* -AsSecureString/);
+  assert.match(setupScript, /New-RandomWorkerPassword/);
+  assert.match(setupScript, /0x8007052e/);
   assert.match(setupScript, /icacls/);
   assert.match(setupScript, /Register-ScheduledTask/);
+  assert.match(setupScript, /launch-worker\.cmd/);
+  assert.match(setupScript, /worker\.log/);
   assert.match(setupScript, /AGY_WORKER_ROLE=worker/);
   assert.match(setupScript, /AGY_CONTROL_APP_HTML/);
   assert.match(setupScript, /shared-dist/);
   assert.match(setupScript, /gateway\.json/);
+  assert.ok(
+    !/New-Item[^\r\n]*AppData\\Local\\agy\\bin/i.test(setupScript),
+    'Must not pre-create C:\\Users\\<worker>\\AppData\\Local\\agy\\bin before first profile logon',
+  );
+  if (process.platform === 'win32') {
+    const parseErrors = await new Promise<string>((resolve, reject) => {
+      const ps = spawn(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `$errors = $null; $null = [System.Management.Automation.Language.Parser]::ParseFile('${winPlan.plan!.scriptPath!.replace(/'/g, "''")}', [ref]$null, [ref]$errors); if ($errors.Count -gt 0) { ($errors | ForEach-Object { $_.Message }) -join '; ' } else { 'OK' }`,
+        ],
+        { windowsHide: true },
+      );
+      let out = '';
+      ps.stdout.on('data', (d: Buffer) => (out += d.toString('utf8')));
+      ps.on('error', reject);
+      ps.on('close', () => resolve(out.trim()));
+    });
+    assert.equal(parseErrors, 'OK', `setup-worker.ps1 PowerShell parse errors: ${parseErrors}`);
+  }
   await fs.rm(winPlan.plan!.scriptPath!, { force: true }).catch(() => undefined);
   await coord.engine.removeManagedWorker(winPlan.workerId);
 

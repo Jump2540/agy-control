@@ -447,6 +447,54 @@ export function windowsProgramDataWorkerDir(workerId: string): string {
  * worker Bearer token, UAC elevation script (when OS/WSL feature changes are needed),
  * and clean uninstall script without ever touching OAuth tokens or storing OS passwords.
  */
+async function resolveWorkerNodeBinary(): Promise<string> {
+  const envNode = process.env.AGY_NODE_BIN?.trim();
+  if (envNode && (await pathExists(envNode))) {
+    return envNode;
+  }
+
+  const execBase = path.basename(process.execPath).toLowerCase();
+  const isRealNodeExec = execBase === 'node' || execBase === 'node.exe';
+  if (process.platform !== 'win32') {
+    return isRealNodeExec ? process.execPath : 'node';
+  }
+
+  // Never prefer Electron/Antigravity.exe or a per-user C:\Users\<host>\... binary when a system Node exists
+  if (isRealNodeExec && !/^c:\\users\\/i.test(process.execPath)) {
+    return process.execPath;
+  }
+
+  const systemCandidates = [
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'nodejs', 'node.exe'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'nodejs', 'node.exe'),
+  ];
+  for (const candidate of systemCandidates) {
+    if (await pathExists(candidate)) {
+      return candidate;
+    }
+  }
+
+  if (process.env.AGY_FAST_DIAGNOSTICS !== '1') {
+    try {
+      const { stdout } = await execFileAsync('where.exe', ['node'], {
+        timeout: 3000,
+        windowsHide: true,
+      });
+      const first = stdout
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .find((s) => s.toLowerCase().endsWith('node.exe'));
+      if (first && (await pathExists(first))) {
+        return first;
+      }
+    } catch {
+      // fall through cleanly
+    }
+  }
+
+  return process.execPath;
+}
+
 export async function createWorkerProvisioningArtifacts(
   paths: AntigravityPaths,
   input: {
@@ -517,7 +565,7 @@ export async function createWorkerProvisioningArtifacts(
       ? `기존 Windows 사용자 '${osUser}' 전용 작업 스케줄러 등록 및 NTFS 폴더 격리 권한 부여에 1회 관리자(UAC) 승인이 필요합니다.`
       : `새 독립 Windows 사용자 '${osUser}' 생성, ProgramData 전용 프로필 ACL 격리 및 백그라운드 실행 작업 등록에 1회 관리자(UAC) 승인이 필요합니다 (재부팅 불필요).`;
 
-    const nodeBin = process.execPath;
+    const nodeBin = await resolveWorkerNodeBinary();
     const localCliSrc = input.agyCliPath || '';
     const progDataRoot = windowsProgramDataWorkerDir(input.workerId);
     const progDataBase = path.dirname(path.dirname(progDataRoot));
@@ -541,14 +589,82 @@ $SharedDistDir     = '${sharedDistDir.replace(/'/g, "''")}'
 $SharedUiDir       = Join-Path $SharedDistDir 'ui'
 $SharedCliDir      = '${sharedCliDir.replace(/'/g, "''")}'
 $TaskName          = '${taskName}'
+$NodeSource        = '${nodeBin.replace(/'/g, "''")}'
+
+function New-RandomWorkerPassword {
+  $upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
+  $lower = 'abcdefghijkmnopqrstuvwxyz'
+  $digits = '23456789'
+  $sym = '!@#$%^&*_-+'
+  $all = $upper + $lower + $digits + $sym
+  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  try {
+    $bytes = New-Object byte[] 24
+    $rng.GetBytes($bytes)
+    $chars = @(
+      $upper[$bytes[0] % $upper.Length],
+      $lower[$bytes[1] % $lower.Length],
+      $digits[$bytes[2] % $digits.Length],
+      $sym[$bytes[3] % $sym.Length]
+    )
+    for ($i = 4; $i -lt 24; $i++) {
+      $chars += $all[$bytes[$i] % $all.Length]
+    }
+    $shuf = New-Object byte[] 24
+    $rng.GetBytes($shuf)
+    for ($i = $chars.Count - 1; $i -gt 0; $i--) {
+      $j = $shuf[$i] % ($i + 1)
+      $tmp = $chars[$i]; $chars[$i] = $chars[$j]; $chars[$j] = $tmp
+    }
+    $sec = New-Object System.Security.SecureString
+    foreach ($c in $chars) { $sec.AppendChar($c) }
+    $sec.MakeReadOnly()
+    return $sec
+  } finally {
+    $rng.Dispose()
+  }
+}
+
+function Test-SecureStringMatch([System.Security.SecureString]$a, [System.Security.SecureString]$b) {
+  $bstrA = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($a)
+  $bstrB = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($b)
+  try {
+    return ([Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstrA) -ceq [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstrB))
+  } finally {
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstrA)
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstrB)
+  }
+}
 
 $existingUser = Get-LocalUser -Name $WorkerUser -ErrorAction SilentlyContinue
 if (-not $existingUser) {
-  Write-Host "[1/6] 새 Windows 독립 사용자 '$WorkerUser'의 비밀번호를 입력하세요 (LSA 보안 저장):"
-  $pw = Read-Host -Prompt "Password for $WorkerUser" -AsSecureString
+  Write-Host "[1/6] 새 Windows 독립 사용자 '$WorkerUser'의 비밀번호를 입력하거나 Enter를 눌러 자동 보안 암호를 생성하세요 (LSA 보안 저장):"
+  $pw = $null
+  for ($try = 0; $try -lt 3; $try++) {
+    $p1 = Read-Host -Prompt "Password for $WorkerUser (Enter = 24자리 보안 암호 자동 생성)" -AsSecureString
+    if ($p1.Length -eq 0) {
+      $pw = New-RandomWorkerPassword
+      Write-Host "  -> 24자리 임의 보안 암호를 메모리에서 생성해 Windows LSA에만 저장합니다."
+      break
+    }
+    $p2 = Read-Host -Prompt "Confirm password for $WorkerUser" -AsSecureString
+    if (Test-SecureStringMatch $p1 $p2) {
+      $pw = $p1
+      break
+    }
+    Write-Warning "비밀번호가 일치하지 않습니다. 다시 입력하세요."
+  }
+  if (-not $pw) { throw "비밀번호 입력 확인에 실패했습니다." }
   New-LocalUser -Name $WorkerUser -Password $pw -FullName "AGY Control Worker ($WorkerUser)" -Description "Isolated Google Antigravity Worker Account" -PasswordNeverExpires | Out-Null
 } else {
-  $pw = Read-Host -Prompt "Confirm password for $WorkerUser (Scheduled Task 실행 자격)" -AsSecureString
+  Write-Host "[1/6] 기존 Windows 사용자 '$WorkerUser' 감지 — Scheduled Task 실행 자격을 확인합니다."
+  $pw = Read-Host -Prompt "Confirm password for $WorkerUser (Enter = 새 24자리 보안 암호로 자동 재설정)" -AsSecureString
+  if ($pw.Length -eq 0) {
+    $pw = New-RandomWorkerPassword
+    Set-LocalUser -Name $WorkerUser -Password $pw -PasswordNeverExpires $true
+    Enable-LocalUser -Name $WorkerUser -ErrorAction SilentlyContinue
+    Write-Host "  -> '$WorkerUser' 암호를 새 24자리 보안 암호로 재설정했습니다 (LSA 전용 저장)."
+  }
 }
 $cred = New-Object System.Management.Automation.PSCredential("$($env:COMPUTERNAME)\\$WorkerUser", $pw)
 
@@ -559,26 +675,54 @@ Copy-Item -Path '${input.gatewayScriptPath.replace(/'/g, "''")}' -Destination (J
 if (Test-Path '${input.uiHtmlPath.replace(/'/g, "''")}') {
   Copy-Item -Path '${input.uiHtmlPath.replace(/'/g, "''")}' -Destination (Join-Path $SharedUiDir 'index.html') -Force
 }
+$RuntimeExe = $NodeSource
+if (-not (Test-Path $RuntimeExe) -or ([IO.Path]::GetFileName($RuntimeExe) -notmatch '^node(\\.exe)?$')) {
+  $sysNode = Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+  if (-not $sysNode -and (Test-Path "$env:ProgramFiles\\nodejs\\node.exe")) {
+    $sysNode = "$env:ProgramFiles\\nodejs\\node.exe"
+  }
+  if ($sysNode -and (Test-Path $sysNode)) {
+    $RuntimeExe = $sysNode
+  }
+}
+if (([IO.Path]::GetFileName($RuntimeExe) -match '^node\\.exe$') -and ($RuntimeExe -like 'C:\\Users\\*')) {
+  Copy-Item -Path $RuntimeExe -Destination (Join-Path $SharedDistDir 'node.exe') -Force
+  $RuntimeExe = Join-Path $SharedDistDir 'node.exe'
+}
+$ElectronEnvLine = if ([IO.Path]::GetFileName($RuntimeExe) -match '^node(\\.exe)?$') { '' } else { 'set ELECTRON_RUN_AS_NODE=1' }
 icacls $SharedDistDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "Users:(OI)(CI)RX" | Out-Null
 
-Write-Host "[3/6] 공식 agy.exe CLI 구성..."
+Write-Host "[3/6] 공식 agy.exe CLI 구성 (사용자 홈 사전 생성 없이 공용 경로 배치)..."
 if ('${localCliSrc.replace(/'/g, "''")}' -and (Test-Path '${localCliSrc.replace(/'/g, "''")}')) {
   Copy-Item -Path '${localCliSrc.replace(/'/g, "''")}' -Destination (Join-Path $SharedCliDir 'agy.exe') -Force
-  $UserLocalBin = "C:\\Users\\$WorkerUser\\AppData\\Local\\agy\\bin"
-  New-Item -ItemType Directory -Path $UserLocalBin -Force | Out-Null
-  Copy-Item -Path '${localCliSrc.replace(/'/g, "''")}' -Destination (Join-Path $UserLocalBin 'agy.exe') -Force
 }
 icacls $SharedCliDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "Users:(OI)(CI)RX" | Out-Null
+# 이전 버전 스크립트가 프로필 로드 전 생성한 빈 C:\\Users\\$WorkerUser\\AppData\\Local\\agy 폴더 정리 (ProfileList 미등록 상태인 경우만)
+$uObj = Get-LocalUser -Name $WorkerUser -ErrorAction SilentlyContinue
+if ($uObj -and $uObj.SID) {
+  $profKey = "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\$($uObj.SID.Value)"
+  $orphanDir = "C:\\Users\\$WorkerUser"
+  if ((-not (Test-Path $profKey)) -and (Test-Path $orphanDir)) {
+    $topItems = @(Get-ChildItem -Path $orphanDir -Force -ErrorAction SilentlyContinue)
+    if (($topItems.Count -eq 0) -or (($topItems.Count -eq 1) -and ($topItems[0].Name -ieq 'AppData') -and (Test-Path (Join-Path $orphanDir 'AppData\\Local\\agy')))) {
+      Remove-Item -Path $orphanDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
 
 Write-Host "[4/6] Worker 전용 NTFS ACL 격리 디렉터리 및 게이트웨이 토큰 구성..."
 New-Item -ItemType Directory -Path $WorkerPluginData -Force | Out-Null
 icacls $WorkerRoot /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "\${WorkerUser}:(OI)(CI)F" | Out-Null
+$DestGatewayJson = Join-Path $WorkerPluginData 'gateway.json'
 if (Test-Path $StagedGatewayJson) {
-  Copy-Item -Path $StagedGatewayJson -Destination (Join-Path $WorkerPluginData 'gateway.json') -Force
-  Remove-Item -Path $StagedGatewayJson -Force -ErrorAction SilentlyContinue
+  Copy-Item -Path $StagedGatewayJson -Destination $DestGatewayJson -Force
+}
+if (-not (Test-Path $DestGatewayJson)) {
+  throw "Worker Gateway 설정 파일($DestGatewayJson)을 찾을 수 없습니다. 마법사에서 Worker를 다시 생성해 주세요."
 }
 
 Write-Host "[5/6] Worker 기동 런처 작성..."
+$CliEnvLine = if (Test-Path (Join-Path $SharedCliDir 'agy.exe')) { "set AGY_CLI_BIN=$SharedCliDir\\agy.exe" } else { '' }
 $RunnerCmd = @"
 @echo off
 set AGY_WORKER_MODE=1
@@ -587,21 +731,76 @@ set AGY_GATEWAY_HOST=127.0.0.1
 set AGY_GATEWAY_PORT=${input.port}
 set PLUGIN_DATA=$WorkerPluginData
 set AGY_CONTROL_APP_HTML=$SharedUiDir\\index.html
+$CliEnvLine
+$ElectronEnvLine
 set PATH=$SharedCliDir;%PATH%
-"${nodeBin}" "$SharedDistDir\\gateway.mjs"
+"$RuntimeExe" "$SharedDistDir\\gateway.mjs"
 "@
 Set-Content -Path (Join-Path $WorkerRoot 'run-worker.cmd') -Value $RunnerCmd -Encoding Ascii
+$LaunchCmd = @'
+@echo off
+call "%~dp0run-worker.cmd" > "%~dp0worker.log" 2>&1
+'@
+Set-Content -Path (Join-Path $WorkerRoot 'launch-worker.cmd') -Value $LaunchCmd -Encoding Ascii
 
 Write-Host "[6/6] Task Scheduler 등록 (LSA 보안 자격 · 실패 자동 복구)..."
-$action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/d /c \`"$WorkerRoot\\run-worker.cmd\`"" -WorkingDirectory $WorkerRoot
+$action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/d /c \`"$WorkerRoot\\launch-worker.cmd\`"" -WorkingDirectory $WorkerRoot
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 0)
 ${bootTriggerBlock}
-Register-ScheduledTask -TaskName $TaskName -Action $action -Settings $settings -User $cred.UserName -Password $cred.GetNetworkCredential().Password -RunLevel Limited -Force | Out-Null
+$taskParams = @{
+  TaskName = $TaskName
+  Action   = $action
+  Settings = $settings
+  User     = $cred.UserName
+  Password = $cred.GetNetworkCredential().Password
+  RunLevel = 'Limited'
+  Force    = $true
+}
 if ($triggers.Count -gt 0) {
-  Set-ScheduledTask -TaskName $TaskName -Trigger $triggers | Out-Null
+  $taskParams['Trigger'] = $triggers
+}
+try {
+  Register-ScheduledTask @taskParams | Out-Null
+} catch {
+  $errMsg = $_.Exception.Message
+  $fqid = [string]$_.FullyQualifiedErrorId
+  if ($errMsg -match '0x8007052e|암호|사용자 이름|password|logon' -or $fqid -match '0x8007052e') {
+    Write-Warning "Windows 자격 검증(0x8007052e) 실패 — '$WorkerUser' 암호를 현재 입력/생성한 LSA 암호로 동기화한 후 재시도합니다..."
+    Enable-LocalUser -Name $WorkerUser -ErrorAction SilentlyContinue
+    if ($pw.Length -eq 0) {
+      $pw = New-RandomWorkerPassword
+    }
+    Set-LocalUser -Name $WorkerUser -Password $pw -PasswordNeverExpires $true
+    $cred = New-Object System.Management.Automation.PSCredential("$($env:COMPUTERNAME)\\$WorkerUser", $pw)
+    $taskParams['User'] = $cred.UserName
+    $taskParams['Password'] = $cred.GetNetworkCredential().Password
+    Register-ScheduledTask @taskParams | Out-Null
+  } else {
+    throw
+  }
 }
 Start-ScheduledTask -TaskName $TaskName
-Write-Host "DONE: Worker '$TaskName' started on 127.0.0.1:${input.port} (under $WorkerUser)"
+if (Test-Path $StagedGatewayJson) {
+  Remove-Item -Path $StagedGatewayJson -Force -ErrorAction SilentlyContinue
+}
+$healthOk = $false
+for ($attempt = 0; $attempt -lt 10; $attempt++) {
+  Start-Sleep -Milliseconds 500
+  try {
+    $res = Invoke-RestMethod -Uri "http://127.0.0.1:${input.port}/api/v1/health" -TimeoutSec 2 -ErrorAction Stop
+    if ($res.ok) { $healthOk = $true; break }
+  } catch {}
+}
+if ($healthOk) {
+  Write-Host "DONE: Worker '$TaskName' started and healthy on 127.0.0.1:${input.port} (under $WorkerUser)"
+} else {
+  Write-Warning "Task '$TaskName'는 시작되었으나 http://127.0.0.1:${input.port}/api/v1/health 응답을 아직 받지 못했습니다."
+  $workerLog = Join-Path $WorkerRoot 'worker.log'
+  if (Test-Path $workerLog) {
+    Write-Host "--- worker.log ---"
+    Get-Content -Path $workerLog -Tail 25
+  }
+}
 `;
 
     const uninstallPreview = `# AGY Control — Worker 제거 및 정리 스크립트
@@ -618,8 +817,8 @@ if (Test-Path '${dir.replace(/'/g, "''")}') {
 # Remove-LocalUser -Name '${osUser}'
 Write-Host "Uninstalled Worker '${taskName}' cleanly."
 `;
-    await fs.writeFile(setupScriptPath, scriptPreview, 'utf8');
-    await fs.writeFile(uninstallScriptPath, uninstallPreview, 'utf8');
+    await fs.writeFile(setupScriptPath, '\uFEFF' + scriptPreview, 'utf8');
+    await fs.writeFile(uninstallScriptPath, '\uFEFF' + uninstallPreview, 'utf8');
     elevationCommand = `Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoExit','-ExecutionPolicy','Bypass','-File','"${setupScriptPath}"'`;
   } else if (input.envType === 'wsl2-distro') {
     const distro = input.targetDistroOrHost?.trim() || 'Ubuntu-24.04';
@@ -687,10 +886,10 @@ $CfgWsl = (wsl.exe -d ${distro} wslpath -a '${stagedGatewayJsonPath.replace(/'/g
 $ShWsl = (wsl.exe -d ${distro} wslpath -a '${wslShPath.replace(/'/g, "''")}').Trim()
 wsl.exe -d ${distro} bash "$ShWsl" "$GwWsl" "$UiWsl" "$CfgWsl"
 `;
-    await fs.writeFile(setupScriptPath, scriptPreview, 'utf8');
+    await fs.writeFile(setupScriptPath, '\uFEFF' + scriptPreview, 'utf8');
     await fs.writeFile(
       uninstallScriptPath,
-      `# Stop & remove WSL worker\nwsl.exe -d ${distro} bash -lc 'pkill -f "agy-control-worker/dist/gateway.mjs" || true; rm -rf "$HOME/.agy-control-worker"'\nRemove-Item -Path '${dir.replace(/'/g, "''")}' -Recurse -Force -ErrorAction SilentlyContinue\n`,
+      `\uFEFF# Stop & remove WSL worker\nwsl.exe -d ${distro} bash -lc 'pkill -f "agy-control-worker/dist/gateway.mjs" || true; rm -rf "$HOME/.agy-control-worker"'\nRemove-Item -Path '${dir.replace(/'/g, "''")}' -Recurse -Force -ErrorAction SilentlyContinue\n`,
       'utf8',
     );
     elevationCommand = wslNeedsFeature
@@ -698,8 +897,8 @@ wsl.exe -d ${distro} bash "$ShWsl" "$GwWsl" "$UiWsl" "$CfgWsl"
       : `powershell.exe -ExecutionPolicy Bypass -File "${setupScriptPath}"`;
   } else {
     scriptPreview = `# Remote Peer / Hyper-V / Isolated Profile Worker Config\n# Bind: 127.0.0.1:${input.port}\n`;
-    await fs.writeFile(setupScriptPath, scriptPreview, 'utf8');
-    await fs.writeFile(uninstallScriptPath, '# No OS-level task created.\n', 'utf8');
+    await fs.writeFile(setupScriptPath, '\uFEFF' + scriptPreview, 'utf8');
+    await fs.writeFile(uninstallScriptPath, '\uFEFF# No OS-level task created.\n', 'utf8');
   }
 
   const securityNotes = [
