@@ -48,6 +48,10 @@ import {
   compareSemver,
   parseGitHubReleasePayload,
 } from '../src/shared/version.js';
+import {
+  getConversationTranscript,
+  listLocalBrainSessions,
+} from '../src/server/services/conversations.js';
 import type { AgyEvent } from '../src/shared/types.js';
 
 async function makeTempPaths(): Promise<{
@@ -1081,6 +1085,89 @@ test('Dedicated standalone app hosting, manifest, tool dispatcher, and scoped fi
       process.env.AGY_CONTROL_APP_HTML = prevHtml;
     }
     await gw.close();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Live task steps and focus extraction parses update_steps, update_focus, transcript_full fallback, and task.md', async () => {
+  const { root, paths } = await makeTempPaths();
+  try {
+    const cid1 = '11111111-1111-1111-1111-111111111111';
+    const logs1 = path.join(paths.appDataDir, 'brain', cid1, '.system_generated', 'logs');
+    await fs.mkdir(logs1, { recursive: true });
+
+    const step1 = {
+      step_index: 1,
+      type: 'USER_INPUT',
+      created_at: '2026-12-05T12:00:00Z',
+      content: '<USER_REQUEST>\nBuild live steps view\n</USER_REQUEST>',
+    };
+    const step2Compact = {
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-05T12:01:00Z',
+      content: 'Working on steps...',
+      truncated_fields: ['tool_calls'],
+      tool_calls: [{ name: 'update_focus', args: { focus: '"Working..."' } }],
+    };
+    const step2Full = {
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-05T12:01:00Z',
+      content: 'Working on steps...',
+      tool_calls: [
+        { name: 'update_focus', args: { focus: '"Inspecting transcript format"' } },
+        {
+          name: 'update_steps',
+          args: {
+            steps: JSON.stringify([
+              { title: 'Exhaustive interface and runtime investigation', status: 'in_progress' },
+              { title: 'Design multi-mode account manager and FSM', status: 'pending' },
+              { title: 'Build frontend UI', status: 'done' },
+            ]),
+          },
+        },
+      ],
+    };
+
+    await fs.writeFile(
+      path.join(logs1, 'transcript.jsonl'),
+      [JSON.stringify(step1), JSON.stringify(step2Compact)].join('\n') + '\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(logs1, 'transcript_full.jsonl'),
+      [JSON.stringify(step1), JSON.stringify(step2Full)].join('\n') + '\n',
+      'utf8',
+    );
+
+    const api = new AntigravityApiClient('', '');
+    const tr1 = await getConversationTranscript(api, paths, cid1);
+    assert.ok(tr1.liveTask, 'Should extract liveTask from transcript');
+    assert.equal(tr1.liveTask.source, 'update_steps');
+    assert.equal(tr1.liveTask.focus, 'Inspecting transcript format');
+    assert.equal(tr1.liveTask.steps.length, 3);
+    assert.equal(tr1.liveTask.steps[0].status, 'in_progress');
+    assert.equal(tr1.liveTask.steps[1].status, 'pending');
+    assert.equal(tr1.liveTask.steps[2].status, 'done');
+
+    // task.md fallback when no update_steps exists
+    const cid2 = '22222222-2222-2222-2222-222222222222';
+    const brain2 = path.join(paths.appDataDir, 'brain', cid2);
+    await fs.mkdir(brain2, { recursive: true });
+    await fs.writeFile(
+      path.join(brain2, 'task.md'),
+      ['- [x] Setup schema', '- [/] Build UI checklist', '- [ ] Verify live'].join('\n'),
+      'utf8',
+    );
+
+    const sessions = await listLocalBrainSessions(paths);
+    const s2 = sessions.find((s) => s.id === cid2);
+    assert.ok(s2?.liveTask, 'Local session should parse task.md checklist');
+    assert.equal(s2.liveTask.source, 'task_md');
+    assert.equal(s2.liveTask.steps.length, 3);
+    assert.equal(s2.liveTask.steps[1].status, 'in_progress');
+  } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
 });

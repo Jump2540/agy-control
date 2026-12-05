@@ -1,0 +1,132 @@
+import React, { useState } from 'react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Circle,
+  MinusCircle,
+  XCircle,
+} from 'lucide-react';
+import type {
+  ConversationLiveTask,
+  ConversationTaskStep,
+} from '../../shared/types.js';
+
+function SixDotGripIcon({ active }: { active?: boolean }) {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 14 14"
+      fill="none"
+      aria-hidden="true"
+      className={active ? 'live-task-grip active' : 'live-task-grip'}
+    >
+      <circle cx="4.5" cy="3" r="1.15" fill="currentColor" />
+      <circle cx="9.5" cy="3" r="1.15" fill="currentColor" />
+      <circle cx="4.5" cy="7" r="1.15" fill="currentColor" />
+      <circle cx="9.5" cy="7" r="1.15" fill="currentColor" />
+      <circle cx="4.5" cy="11" r="1.15" fill="currentColor" />
+      <circle cx="9.5" cy="11" r="1.15" fill="currentColor" />
+    </svg>
+  );
+}
+
+function StepIcon({ status }: { status: ConversationTaskStep['status'] }) {
+  if (status === 'in_progress') {
+    return <SixDotGripIcon active />;
+  }
+  if (status === 'done') {
+    return <CheckCircle2 size={14} className="live-task-icon done" />;
+  }
+  if (status === 'failed') {
+    return <XCircle size={14} className="live-task-icon failed" />;
+  }
+  if (status === 'skipped') {
+    return <MinusCircle size={14} className="live-task-icon skipped" />;
+  }
+  return <Circle size={14} className="live-task-icon pending" />;
+}
+
+export function LiveTaskCard({
+  liveTask,
+  isRunning,
+}: {
+  liveTask: ConversationLiveTask;
+  isRunning?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  const steps = liveTask.steps ?? [];
+  const hasSteps = steps.length > 0;
+  const doneCount = steps.filter(
+    (s) => s.status === 'done' || s.status === 'skipped',
+  ).length;
+  const activeStep =
+    steps.find((s) => s.status === 'in_progress') ??
+    steps.find((s) => s.status === 'pending') ??
+    null;
+
+  if (!hasSteps && !liveTask.focus) {
+    return null;
+  }
+
+  return (
+    <div className="live-task-dock">
+      <div className="live-task-card">
+        {/* Compact Header / Toggle */}
+        <button
+          type="button"
+          className="live-task-header"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+        >
+          <span className="live-task-header-left">
+            {isRunning ? (
+              <SixDotGripIcon active />
+            ) : hasSteps && doneCount === steps.length ? (
+              <CheckCircle2 size={14} className="live-task-icon done" />
+            ) : (
+              <SixDotGripIcon />
+            )}
+            <span className="live-task-header-text">
+              {liveTask.focus ||
+                activeStep?.title ||
+                (hasSteps ? '작업 진행 단계' : '작업 중')}
+            </span>
+          </span>
+
+          <span className="live-task-header-right">
+            {hasSteps && (
+              <span className="mono muted" style={{ fontSize: 11 }}>
+                {doneCount}/{steps.length}
+              </span>
+            )}
+            {hasSteps &&
+              (expanded ? (
+                <ChevronDown size={14} className="muted" />
+              ) : (
+                <ChevronUp size={14} className="muted" />
+              ))}
+          </span>
+        </button>
+
+        {/* Antigravity Step Checklist Body */}
+        {expanded && hasSteps && (
+          <div className="live-task-list">
+            {steps.map((step, idx) => (
+              <div
+                key={`${idx}-${step.title}`}
+                className={`live-task-row live-task-row-${step.status}`}
+              >
+                <span className="live-task-step-glyph">
+                  <StepIcon status={step.status} />
+                </span>
+                <span className="live-task-step-title">{step.title}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

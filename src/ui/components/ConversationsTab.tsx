@@ -302,6 +302,30 @@ export function ConversationsTab({
                       ))
                     )}
                   </div>
+                  {s.liveTask && (
+                    <div
+                      className="live-task-mini-strip"
+                      onClick={() => setActiveChat({ id: s.id })}
+                    >
+                      <span className="live-task-mini-dot" />
+                      <span className="nav-title-ellipsis" style={{ flex: 1 }}>
+                        {s.liveTask.steps.find((st) => st.status === 'in_progress')
+                          ?.title ||
+                          s.liveTask.focus ||
+                          s.liveTask.steps[0]?.title}
+                      </span>
+                      {s.liveTask.steps.length > 0 && (
+                        <span className="mono muted">
+                          {
+                            s.liveTask.steps.filter(
+                              (st) => st.status === 'done' || st.status === 'skipped',
+                            ).length
+                          }
+                          /{s.liveTask.steps.length}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -513,6 +537,38 @@ export function ConversationsTab({
                         )}
                       </div>
                     </div>
+
+                    {conv.liveTask &&
+                      (conv.liveTask.steps.length > 0 || conv.liveTask.focus) && (
+                        <div
+                          className="live-task-mini-strip"
+                          onClick={() =>
+                            setActiveChat({ id: conv.id, title: displayTitle })
+                          }
+                        >
+                          <span
+                            className={`live-task-mini-dot ${isRunning ? 'running' : ''}`}
+                          />
+                          <span className="nav-title-ellipsis" style={{ flex: 1 }}>
+                            {conv.liveTask.steps.find(
+                              (st) => st.status === 'in_progress',
+                            )?.title ||
+                              conv.liveTask.focus ||
+                              conv.liveTask.steps[0]?.title}
+                          </span>
+                          {conv.liveTask.steps.length > 0 && (
+                            <span className="mono muted">
+                              {
+                                conv.liveTask.steps.filter(
+                                  (st) =>
+                                    st.status === 'done' || st.status === 'skipped',
+                                ).length
+                              }
+                              /{conv.liveTask.steps.length}
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                     <div className="row muted" style={{ fontSize: 11 }}>
                       <span className="mono">{conv.id.slice(0, 8)}…</span>

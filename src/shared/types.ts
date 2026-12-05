@@ -166,6 +166,25 @@ export interface SystemOverview {
   };
 }
 
+export type TaskStepStatus =
+  | 'pending'
+  | 'in_progress'
+  | 'done'
+  | 'skipped'
+  | 'failed';
+
+export interface ConversationTaskStep {
+  title: string;
+  status: TaskStepStatus;
+}
+
+export interface ConversationLiveTask {
+  focus: string | null;
+  steps: ConversationTaskStep[];
+  source: 'update_steps' | 'update_focus' | 'task_md';
+  updatedAt: string | null;
+}
+
 export interface ConversationItem {
   id: string;
   title: string;
@@ -184,12 +203,14 @@ export interface ConversationItem {
   starred: boolean;
   conversationGroupId: string;
   artifactFiles: string[];
+  liveTask?: ConversationLiveTask | null;
 }
 
 export interface LocalSessionSummary {
   id: string;
   updatedAt: string;
   artifactFiles: string[];
+  liveTask?: ConversationLiveTask | null;
 }
 
 export interface ConversationListResult {
@@ -222,6 +243,7 @@ export interface ConversationTranscriptResult {
   turns: ChatTurn[];
   totalSteps: number;
   hasTranscriptFile: boolean;
+  liveTask?: ConversationLiveTask | null;
 }
 
 export interface SendConversationMessageResult {

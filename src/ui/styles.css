@@ -1492,3 +1492,181 @@ textarea {
     justify-content: flex-start;
   }
 }
+
+/* Antigravity Live Step Checklist & Focus Card */
+.live-task-dock {
+  flex-shrink: 0;
+  width: 100%;
+  max-width: 784px;
+  margin: 0 auto;
+  padding: 0 12px 2px;
+}
+
+.home-live-task-wrap {
+  width: 100%;
+  max-width: 680px;
+  text-align: left;
+}
+
+.home-live-task-wrap .live-task-dock {
+  padding: 0;
+  max-width: 100%;
+}
+
+.live-task-card {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.18);
+}
+
+.live-task-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 13px;
+  background: transparent;
+  border: none;
+  color: var(--fg-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.live-task-header:hover {
+  background: var(--bg-hover);
+}
+
+.live-task-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.live-task-header-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-task-header-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.live-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 13px 11px;
+  max-height: 195px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border-secondary);
+  padding-top: 8px;
+}
+
+.live-task-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 13px;
+  line-height: 1.38;
+  color: var(--fg-secondary);
+}
+
+.live-task-row-in_progress {
+  color: var(--fg-primary);
+  font-weight: 600;
+}
+
+.live-task-row-done {
+  color: var(--fg-tertiary);
+}
+
+.live-task-row-failed {
+  color: var(--fg-danger);
+}
+
+.live-task-step-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.live-task-step-title {
+  min-width: 0;
+  word-break: break-word;
+}
+
+.live-task-grip {
+  color: var(--fg-secondary);
+  flex-shrink: 0;
+}
+
+.live-task-grip.active {
+  color: var(--fg-primary);
+  animation: live-task-pulse 1.4s ease-in-out infinite;
+}
+
+.live-task-icon.pending {
+  color: var(--fg-tertiary);
+}
+
+.live-task-icon.done {
+  color: var(--fg-success);
+}
+
+.live-task-icon.failed {
+  color: var(--fg-danger);
+}
+
+.live-task-icon.skipped {
+  color: var(--fg-tertiary);
+}
+
+.live-task-mini-strip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 6px;
+  padding: 5px 9px;
+  border-radius: 9px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-secondary);
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+
+.live-task-mini-strip:hover {
+  border-color: var(--border-primary);
+  color: var(--fg-primary);
+}
+
+.live-task-mini-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fg-tertiary);
+  flex-shrink: 0;
+}
+
+.live-task-mini-dot.running {
+  background: var(--fg-success);
+  animation: live-task-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes live-task-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}

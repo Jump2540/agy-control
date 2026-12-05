@@ -17,6 +17,7 @@ import {
 import type {
   AccountQuotaData,
   AccountsSystemSnapshot,
+  ConversationItem,
   SystemOverview,
   TabId,
 } from '../../shared/types.js';
@@ -25,26 +26,31 @@ import {
   formatQuotaWindowLabel,
 } from '../../shared/quota-utils.js';
 import { formatBytes } from '../api.js';
+import { LiveTaskCard } from './LiveTaskCard.js';
 
 export function OverviewTab({
   overview,
   quota,
   accounts,
+  conversations,
   loading,
   canMessage,
   standalone,
   onRefresh,
   onNavigate,
+  onOpenConversation,
   onQuickPrompt,
 }: {
   overview: SystemOverview | null;
   quota?: AccountQuotaData | null;
   accounts?: AccountsSystemSnapshot | null;
+  conversations?: ConversationItem[];
   loading: boolean;
   canMessage: boolean;
   standalone?: boolean;
   onRefresh: () => void;
   onNavigate: (tab: TabId) => void;
+  onOpenConversation?: (conv: ConversationItem) => void;
   onQuickPrompt: (prompt: string, model: string) => Promise<void> | void;
 }) {
   const [prompt, setPrompt] = useState('');
@@ -61,6 +67,21 @@ export function OverviewTab({
       storage.sidecarDataSizeBytes +
       storage.scratchSizeBytes
     : 0;
+  const activeTaskConv =
+    conversations?.find(
+      (c) =>
+        c.runState === 'RUN_STATE_RUNNING' &&
+        c.liveTask &&
+        (c.liveTask.steps.length > 0 || Boolean(c.liveTask.focus)),
+    ) ??
+    conversations?.find(
+      (c) =>
+        c.liveTask &&
+        c.liveTask.steps.some(
+          (st) => st.status === 'in_progress' || st.status === 'pending',
+        ),
+    ) ??
+    null;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -186,6 +207,23 @@ export function OverviewTab({
             )}
           </button>
         </div>
+
+        {/* Active Live Task Progress Card on Home (click to jump into chat) */}
+        {activeTaskConv?.liveTask && (
+          <div
+            className="home-live-task-wrap clickable"
+            onClick={() => onOpenConversation?.(activeTaskConv)}
+            title="클릭하여 진행 중인 대화로 이동"
+          >
+            <div className="muted" style={{ fontSize: 11, marginBottom: 4, paddingLeft: 4 }}>
+              진행 중 작업 · {activeTaskConv.title || activeTaskConv.summary || activeTaskConv.id.slice(0, 8)}
+            </div>
+            <LiveTaskCard
+              liveTask={activeTaskConv.liveTask}
+              isRunning={activeTaskConv.runState === 'RUN_STATE_RUNNING'}
+            />
+          </div>
+        )}
 
         {/* Collapsible System Telemetry (keeps home clean like ChatGPT mobile!) */}
         {showSystemDetails && overview && (

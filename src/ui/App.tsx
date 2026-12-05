@@ -154,7 +154,7 @@ function McpAppShell() {
   );
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'AGY Control', version: '1.0.2' },
+    appInfo: { name: 'AGY Control', version: '1.0.3' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -898,6 +898,23 @@ function DashboardWorkspace({
     loadAccounts,
   ]);
 
+  const hasRunningConv = Boolean(
+    conversationsData?.conversations?.some(
+      (c) => c.runState === 'RUN_STATE_RUNNING',
+    ),
+  );
+
+  useEffect(() => {
+    if (!hasRunningConv) return;
+    if (activeTab !== 'overview' && !(activeTab === 'conversations' && !selectedChat)) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void loadConversations(false);
+    }, 3500);
+    return () => window.clearInterval(timer);
+  }, [hasRunningConv, activeTab, selectedChat, loadConversations]);
+
   useEffect(() => {
     if (activeTab === 'conversations' && !conversationsData) {
       void loadConversations(false);
@@ -1007,7 +1024,8 @@ function DashboardWorkspace({
       badge:
         accountsData?.fsm.state &&
         accountsData.fsm.state !== 'IDLE' &&
-        accountsData.fsm.state !== 'COMPLETED'
+        accountsData.fsm.state !== 'COMPLETED' &&
+        accountsData.fsm.state !== 'CANCELLED'
           ? 'FSM'
           : accountsData?.accounts.length || null,
     },
@@ -1350,6 +1368,7 @@ function DashboardWorkspace({
               overview={overview}
               quota={quotaBadge}
               accounts={accountsData}
+              conversations={conversationsData?.conversations}
               loading={Boolean(loadingTab.overview)}
               canMessage={canMessage}
               standalone={standalone}
@@ -1360,6 +1379,7 @@ function DashboardWorkspace({
                 void loadAccounts(true);
               }}
               onNavigate={navigateToTab}
+              onOpenConversation={openRecentChat}
               onQuickPrompt={handleQuickPrompt}
             />
           )}

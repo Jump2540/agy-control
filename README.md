@@ -2,7 +2,7 @@
 
 Antigravity App 내 **사이드 패널(`aux_pane`)** · **사이드바 전체 화면(`global`)**, **독립 웹/데스크톱 앱**, 그리고 **Android 전용 서명 APK**까지 하나의 코드베이스로 동작하는 통합 제어 앱입니다.
 
-**Android APK 다운로드**: [GitHub Releases 최신 버전 (`AGY Control v1.0.2`)](https://github.com/Jump2540/agy-control/releases/latest)
+**Android APK 다운로드**: [GitHub Releases 최신 버전 (`AGY Control v1.0.3`)](https://github.com/Jump2540/agy-control/releases/latest)
 (앱 실행 시 및 `연동 · 앱 업데이트` 화면에서 GitHub Releases를 조회해 **인앱 자동 다운로드 및 업데이트 설치**를 지원합니다.)
 
 ---
@@ -34,6 +34,7 @@ Antigravity App 내 **사이드 패널(`aux_pane`)** · **사이드바 전체 �
 - **ChatGPT 모바일 앱 스타일 UI**: 슬라이드 드로어(대화 검색·최근 대화·할당량 요약), 하단 고정 알약형 입력 바, 다크/라이트 테마 및 Android 15/16 Edge-to-Edge 시스템 바·키보드 인셋 대응
 - **Android 네이티브 APK (`com.agycontrol.app`)**: 오프라인 WebView 번들(`WebViewAssetLoader`), 뒤로가기 네이티브 연동, GitHub Releases 기반 인앱 APK 다운로드·무결성 검사·설치 (`REQUEST_INSTALL_PACKAGES`)
 - **외부 원격 접속 게이트웨이 (`src/gateway/`)**: Bearer 토큰 인증 기반 REST API(`/api/v1/*`), SSE 실시간 이벤트(`/api/v1/events`), 공용 커맨드 라우터(`/api/v1/commands`), Streamable HTTP MCP(`/mcp`), LAN(`:3000`) / 외부 포트포워딩(`:967`) 및 `/download/latest.apk` 호스팅
+- **실시간 진행 단계 체크리스트(`LiveTaskCard`)**: 각 대화에서 에이전트의 `update_steps` · `update_focus` · `task.md` 진행 상태(`pending` · `in_progress` · `done`)를 홈·대화 목록·채팅 입력창 위 실시간 카드로 자동 동기화
 - **계정 관리 · 다중 모드 전환 시스템 (`src/server/services/account-manager.ts`)**: 공식 Language Server(`GetUserStatus`, `GetAuthStatus`) · `agy acp` · CLI 연동 기반 활성 계정 검증, 계정별 사용량/할당량 스냅샷 분리, `gemini-api-key` 독립 런타임 프로세스 관리 및 16상태 · 15단계 안전 전환 FSM (`RECOVERY_REQUIRED` · 불일치 감지 · 재시작 복구)
 - **통합 제어 코어 (`src/core/engine.ts`)**: 대화 관리·실행, `agy usage` 남은 할당량, 14일 토큰 모니터링, Skills · Rules(24 KB 예산) · Plugins · Hooks · MCP 서버, Sidecar 스케줄 자동화, Discord 봇/웹훅 연동
 
@@ -42,7 +43,7 @@ Antigravity App 내 **사이드 패널(`aux_pane`)** · **사이드바 전체 �
 ```powershell
 npm run typecheck      # TypeScript 정적 검사
 npm run build          # UI(Single-file HTML) + MCP 서버 + HTTP 게이트웨이 + SDK 빌드
-npm test               # 통합·계정·E2E 테스트 실행 (13개 스위트)
+npm test               # 통합·계정·E2E 테스트 실행 (14개 스위트)
 npm run deploy         # ~/.gemini/config/plugins/agy-control 플러그인 배포
 npm run build:apk      # 서명된 Android Release APK 빌드 -> releases/AGY-Control-vX.Y.Z.apk
 npm run start:gateway  # HTTP 게이트웨이 실행

@@ -14,6 +14,7 @@ import type {
   SendConversationMessageResult,
 } from '../../shared/types.js';
 import { type AppOrBridge, callTool, formatRelativeTime } from '../api.js';
+import { LiveTaskCard } from './LiveTaskCard.js';
 
 export function ConversationChatView({
   app,
@@ -330,6 +331,10 @@ export function ConversationChatView({
         )}
         <div ref={bottomRef} />
       </div>
+
+      {transcript?.liveTask && (
+        <LiveTaskCard liveTask={transcript.liveTask} isRunning={isRunning} />
+      )}
 
       {/* ChatGPT Floating Pill Composer */}
       <div className="chatgpt-composer-dock">

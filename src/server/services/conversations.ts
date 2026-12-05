@@ -10,13 +10,249 @@ import { listProjects } from './projects.js';
 import type {
   ChatTurn,
   ConversationItem,
+  ConversationLiveTask,
   ConversationListResult,
+  ConversationTaskStep,
   ConversationTranscriptResult,
   LocalSessionSummary,
   SendConversationMessageResult,
+  TaskStepStatus,
 } from '../../shared/types.js';
 
 const execFileAsync = promisify(execFile);
+
+function normalizeTaskStepStatus(raw: unknown): TaskStepStatus {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (
+    s === 'in_progress' ||
+    s === 'done' ||
+    s === 'skipped' ||
+    s === 'failed' ||
+    s === 'pending'
+  ) {
+    return s;
+  }
+  return 'pending';
+}
+
+function decodeToolArgValue(raw: unknown): unknown {
+  let cur: unknown = raw;
+  for (let i = 0; i < 2; i++) {
+    if (typeof cur !== 'string') break;
+    const trimmed = cur.trim();
+    if (
+      (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+      (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
+      (trimmed.startsWith('"') && trimmed.endsWith('"'))
+    ) {
+      try {
+        cur = JSON.parse(trimmed);
+        continue;
+      } catch {
+        break;
+      }
+    }
+    break;
+  }
+  return cur;
+}
+
+function parseTaskMdChecklist(markdown: string): ConversationTaskStep[] {
+  const steps: ConversationTaskStep[] = [];
+  for (const line of markdown.split(/\r?\n/)) {
+    const m = line.match(/^\s*(?:[-*]|\d+\.)\s*\[([ xX/\-])\]\s+(.+)$/);
+    if (!m) continue;
+    const mark = m[1].toLowerCase();
+    const title = m[2].trim();
+    if (!title) continue;
+    const status: TaskStepStatus =
+      mark === 'x'
+        ? 'done'
+        : mark === '/'
+          ? 'in_progress'
+          : mark === '-'
+            ? 'skipped'
+            : 'pending';
+    steps.push({ title, status });
+  }
+  return steps;
+}
+
+function extractLiveTaskFromEntries(
+  entries: RawTranscriptEntry[],
+  taskMdFallback?: string | null,
+): ConversationLiveTask | null {
+  let latestSteps: ConversationTaskStep[] = [];
+  let latestStepsAt: string | null = null;
+  let latestFocus: string | null = null;
+  let latestFocusAt: string | null = null;
+
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (!Array.isArray(entry.tool_calls)) continue;
+
+    for (let j = entry.tool_calls.length - 1; j >= 0; j--) {
+      const tc = entry.tool_calls[j];
+      if (!tc?.name) continue;
+      const argsObj = decodeToolArgValue(tc.args);
+
+      if (
+        latestSteps.length === 0 &&
+        tc.name === 'update_steps' &&
+        argsObj &&
+        typeof argsObj === 'object'
+      ) {
+        const rawSteps = decodeToolArgValue(
+          (argsObj as { steps?: unknown }).steps,
+        );
+        if (Array.isArray(rawSteps)) {
+          const parsedSteps = rawSteps
+            .filter(
+              (item): item is { title?: unknown; status?: unknown } =>
+                Boolean(item) && typeof item === 'object',
+            )
+            .map((item) => ({
+              title: String(decodeToolArgValue(item.title) ?? '').trim(),
+              status: normalizeTaskStepStatus(
+                decodeToolArgValue(item.status),
+              ),
+            }))
+            .filter((s) => Boolean(s.title));
+          if (parsedSteps.length > 0) {
+            latestSteps = parsedSteps;
+            latestStepsAt = entry.created_at ?? null;
+          }
+        }
+      }
+
+      if (
+        latestFocus === null &&
+        tc.name === 'update_focus' &&
+        argsObj &&
+        typeof argsObj === 'object'
+      ) {
+        const val = decodeToolArgValue((argsObj as { focus?: unknown }).focus);
+        if (typeof val === 'string' && val.trim()) {
+          latestFocus = val.trim();
+          latestFocusAt = entry.created_at ?? null;
+        }
+      }
+    }
+
+    if (latestSteps.length > 0 && latestFocus !== null) {
+      break;
+    }
+  }
+
+  if (latestSteps.length > 0) {
+    return {
+      focus: latestFocus,
+      steps: latestSteps,
+      source: 'update_steps',
+      updatedAt: latestStepsAt ?? latestFocusAt,
+    };
+  }
+
+  if (taskMdFallback) {
+    const mdSteps = parseTaskMdChecklist(taskMdFallback);
+    if (mdSteps.length > 0) {
+      return {
+        focus: latestFocus,
+        steps: mdSteps,
+        source: 'task_md',
+        updatedAt: latestFocusAt,
+      };
+    }
+  }
+
+  if (latestFocus) {
+    return {
+      focus: latestFocus,
+      steps: [],
+      source: 'update_focus',
+      updatedAt: latestFocusAt,
+    };
+  }
+
+  return null;
+}
+
+async function readTaskMdIfExists(
+  paths: AntigravityPaths,
+  cid: string,
+): Promise<string | null> {
+  const taskMdPath = path.join(paths.appDataDir, 'brain', cid, 'task.md');
+  if (!(await pathExists(taskMdPath))) return null;
+  try {
+    return await fs.readFile(taskMdPath, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+async function readLiveTaskFast(
+  paths: AntigravityPaths,
+  conversationId: string,
+): Promise<ConversationLiveTask | null> {
+  let cid: string;
+  try {
+    cid = sanitizeConversationId(conversationId);
+  } catch {
+    return null;
+  }
+
+  const compactPath = path.join(
+    paths.appDataDir,
+    'brain',
+    cid,
+    '.system_generated',
+    'logs',
+    'transcript.jsonl',
+  );
+  const entries: RawTranscriptEntry[] = [];
+  if (await pathExists(compactPath)) {
+    try {
+      const fh = await fs.open(compactPath, 'r');
+      try {
+        const stat = await fh.stat();
+        const maxTail = 96 * 1024;
+        const offset = Math.max(0, stat.size - maxTail);
+        const len = stat.size - offset;
+        if (len > 0) {
+          const buf = Buffer.alloc(len);
+          await fh.read(buf, 0, len, offset);
+          let text = buf.toString('utf8');
+          if (offset > 0) {
+            const nl = text.indexOf('\n');
+            text = nl !== -1 ? text.slice(nl + 1) : '';
+          }
+          for (const line of text.split(/\r?\n/)) {
+            if (!line.trim()) continue;
+            try {
+              entries.push(JSON.parse(line) as RawTranscriptEntry);
+            } catch {
+              // ignore trailing partial line
+            }
+          }
+        }
+      } finally {
+        await fh.close();
+      }
+    } catch {
+      // ignore read failure
+    }
+  }
+
+  const fromEntries = extractLiveTaskFromEntries(entries, null);
+  if (fromEntries && fromEntries.steps.length > 0) {
+    return fromEntries;
+  }
+  const md = await readTaskMdIfExists(paths, cid);
+  if (md) {
+    return extractLiveTaskFromEntries(entries, md);
+  }
+  return fromEntries;
+}
 
 export async function listLocalBrainSessions(
   paths: AntigravityPaths,
@@ -31,14 +267,16 @@ export async function listLocalBrainSessions(
     if (!entry.isDirectory()) continue;
     const dirPath = path.join(brainDir, entry.name);
     try {
-      const [stat, files] = await Promise.all([
+      const [stat, files, liveTask] = await Promise.all([
         fs.stat(dirPath),
         getConversationArtifactFiles(paths, entry.name),
+        readLiveTaskFast(paths, entry.name),
       ]);
       sessions.push({
         id: entry.name,
         updatedAt: stat.mtime.toISOString(),
         artifactFiles: files,
+        liveTask,
       });
     } catch {
       // Ignore transient directories
@@ -78,7 +316,10 @@ async function mapRawConversation(
       ...(raw.annotations?.tags ?? []),
     ]),
   );
-  const artifactFiles = await getConversationArtifactFiles(paths, raw.id);
+  const [artifactFiles, liveTask] = await Promise.all([
+    getConversationArtifactFiles(paths, raw.id),
+    readLiveTaskFast(paths, raw.id),
+  ]);
 
   return {
     id: raw.id,
@@ -98,6 +339,7 @@ async function mapRawConversation(
     starred: Boolean(raw.annotations?.starred),
     conversationGroupId: raw.annotations?.conversationGroupId ?? '',
     artifactFiles,
+    liveTask,
   };
 }
 
@@ -379,6 +621,8 @@ export async function getConversationTranscript(
 
   const hasTranscriptFile = await pathExists(compactPath);
   if (!hasTranscriptFile) {
+    const mdOnly = await readTaskMdIfExists(paths, cid);
+    const liveTask = mdOnly ? extractLiveTaskFromEntries([], mdOnly) : null;
     return {
       conversationId: cid,
       title: meta?.title || '',
@@ -389,6 +633,7 @@ export async function getConversationTranscript(
       turns: [],
       totalSteps: 0,
       hasTranscriptFile: false,
+      liveTask,
     };
   }
 
@@ -404,7 +649,8 @@ export async function getConversationTranscript(
       if (
         (parsed.type === 'USER_INPUT' || parsed.type === 'PLANNER_RESPONSE') &&
         Array.isArray(parsed.truncated_fields) &&
-        parsed.truncated_fields.includes('content') &&
+        (parsed.truncated_fields.includes('content') ||
+          parsed.truncated_fields.includes('tool_calls')) &&
         typeof parsed.step_index === 'number'
       ) {
         neededFullSteps.add(parsed.step_index);
@@ -416,13 +662,14 @@ export async function getConversationTranscript(
 
   const fullMap = await loadFullEntriesByStep(fullPath, neededFullSteps);
 
+  const mergedEntries: RawTranscriptEntry[] = entries.map((rawEntry) =>
+    typeof rawEntry.step_index === 'number' && fullMap.has(rawEntry.step_index)
+      ? fullMap.get(rawEntry.step_index)!
+      : rawEntry,
+  );
+
   const turns: ChatTurn[] = [];
-  for (const rawEntry of entries) {
-    const entry =
-      typeof rawEntry.step_index === 'number' &&
-      fullMap.has(rawEntry.step_index)
-        ? fullMap.get(rawEntry.step_index)!
-        : rawEntry;
+  for (const entry of mergedEntries) {
 
     const stepIndex = entry.step_index ?? turns.length;
     const timestamp = entry.created_at ?? '';
@@ -477,6 +724,8 @@ export async function getConversationTranscript(
 
   const limit = Math.min(Math.max(options.limit ?? 120, 10), 400);
   const sliced = turns.length > limit ? turns.slice(-limit) : turns;
+  const taskMdFallback = await readTaskMdIfExists(paths, cid);
+  const liveTask = extractLiveTaskFromEntries(mergedEntries, taskMdFallback);
 
   return {
     conversationId: cid,
@@ -488,6 +737,7 @@ export async function getConversationTranscript(
     turns: sliced,
     totalSteps: entries.length,
     hasTranscriptFile: true,
+    liveTask,
   };
 }
 
