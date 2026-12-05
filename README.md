@@ -1,27 +1,53 @@
-# AGY Control — Antigravity 통합 관리 시스템
+# AGY Control — Antigravity 통합 관리 앱 & MCP 게이트웨이
 
-Antigravity App 내 **사이드 패널(`aux_pane`)** · **사이드바 전체 화면(`global`)**에서 동작하는 MCP App 플러그인이며, **외부 HTTP Gateway (REST · SSE · Streamable MCP)**, **Discord 봇/웹훅 어댑터**, **TypeScript Client SDK**를 통해 디스코드나 자체 앱에서도 연동할 수 있습니다.
+Antigravity App 내 **사이드 패널(`aux_pane`)** · **사이드바 전체 화면(`global`)**, **독립 웹/데스크톱 앱**, 그리고 **Android 전용 서명 APK**까지 하나의 코드베이스로 동작하는 통합 제어 앱입니다.
 
-## 주요 구성
+**Android APK 다운로드**: [GitHub Releases 최신 버전 (`AGY Control v1.0.1`)](https://github.com/Jump2540/agy-control/releases/latest)
+(앱 실행 시 및 `연동 · 앱 업데이트` 화면에서 GitHub Releases를 조회해 **인앱 자동 다운로드 및 업데이트 설치**를 지원합니다.)
 
-- `src/core/engine.ts`: 모든 관리 작업과 실시간 EventBus를 통합 제공하는 코어 엔진 (`AgyControlEngine`)
-- `src/server/`: Antigravity 내부용 MCP App stdio 서버 (`dist/server.mjs`, `dist/ui/index.html`)
-- `src/gateway/`: 외부 앱 연동용 HTTP 게이트웨이 (`dist/gateway.mjs`)
-  - Bearer 토큰 인증 기반 REST API (`/api/v1/*`)
-  - 실시간 이벤트 스트림 (`/api/v1/events`, SSE)
-  - 플랫폼 공용 커맨드 라우터 (`/api/v1/commands`)
-  - 원격/독립 앱용 Streamable HTTP MCP (`/mcp`)
-- `src/integrations/`: Discord/Slack/Generic Webhook 디스패처(URL·시크릿 마스킹, HMAC-SHA256 서명), 커맨드 라우터, 무의존성 `DiscordBotAdapter` (`dist/discord-adapter.mjs`)
-- `src/sdk/client.ts`: 자체 웹/Node/Electron/Tauri 앱에서 바로 호출하는 `AgyControlClient` (`dist/sdk.mjs`)
-- `examples/`: `discord-bot.mjs`, `custom-app-client.mjs` 실행 예제
-- `src/ui/`: React + `@modelcontextprotocol/ext-apps` 6개 탭 대시보드 (개요 · 대화 · 커스터마이징 · 오케스트레이션 · 프로젝트·설정 · 연동·API)
+---
 
-## 개발 및 실행 명령어
+## 실제 앱 화면 스크린샷
+
+<table>
+  <tr>
+    <td align="center"><b>홈 화면 (다크 테마)</b><br><img src="docs/screenshots/mobile-home-dark.png" width="240" alt="홈 화면 다크 테마" /></td>
+    <td align="center"><b>홈 화면 (라이트 테마)</b><br><img src="docs/screenshots/mobile-home-light.png" width="240" alt="홈 화면 라이트 테마" /></td>
+    <td align="center"><b>스트리밍 모바일 대화</b><br><img src="docs/screenshots/mobile-chat-room.png" width="240" alt="스트리밍 모바일 대화" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>실시간 남은 할당량</b><br><img src="docs/screenshots/mobile-usage-quota.png" width="240" alt="실시간 남은 할당량" /></td>
+    <td align="center"><b>14일 토큰 활동 &amp; 모델별 사용량</b><br><img src="docs/screenshots/mobile-usage-charts.png" width="240" alt="14일 토큰 차트" /></td>
+    <td align="center"><b>스케줄 자동화 · 에이전트</b><br><img src="docs/screenshots/mobile-orchestration.png" width="240" alt="자동화 및 에이전트" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Android 자동 업데이트 · 게이트웨이</b><br><img src="docs/screenshots/mobile-integrations.png" width="240" alt="APK 자동 업데이트 및 게이트웨이" /></td>
+    <td align="center"><b>스킬 미리보기 바텀시트 모달</b><br><img src="docs/screenshots/mobile-modal-preview.png" width="240" alt="바텀시트 모달" /></td>
+    <td align="center"><b>게이트웨이 연결 화면</b><br><img src="docs/screenshots/mobile-login.png" width="240" alt="게이트웨이 연결 로그인" /></td>
+  </tr>
+</table>
+
+---
+
+## 주요 기능
+
+- **ChatGPT 모바일 앱 스타일 UI**: 슬라이드 드로어(대화 검색·최근 대화·할당량 요약), 하단 고정 알약형 입력 바, 다크/라이트 테마 및 Android 15/16 Edge-to-Edge 시스템 바·키보드 인셋 대응
+- **Android 네이티브 APK (`com.agycontrol.app`)**: 오프라인 WebView 번들(`WebViewAssetLoader`), 뒤로가기 네이티브 연동, GitHub Releases 기반 인앱 APK 다운로드·무결성 검사·설치 (`REQUEST_INSTALL_PACKAGES`)
+- **외부 원격 접속 게이트웨이 (`src/gateway/`)**: Bearer 토큰 인증 기반 REST API(`/api/v1/*`), SSE 실시간 이벤트(`/api/v1/events`), 공용 커맨드 라우터(`/api/v1/commands`), Streamable HTTP MCP(`/mcp`), LAN(`:3000`) / 외부 포트포워딩(`:967`) 및 `/download/latest.apk` 호스팅
+- **통합 제어 코어 (`src/core/engine.ts`)**: 대화 관리·실행, `agy usage` 남은 할당량, 14일 토큰 모니터링, Skills · Rules(24 KB 예산) · Plugins · Hooks · MCP 서버, Sidecar 스케줄 자동화, Discord 봇/웹훅 연동
+
+## 개발, 테스트 및 APK 빌드 명령어
 
 ```powershell
 npm run typecheck      # TypeScript 정적 검사
-npm run build          # UI + MCP 서버 + HTTP 게이트웨이 + SDK/어댑터 빌드
-npm test               # 통합 및 단위 테스트 실행
-npm run deploy         # ~/.gemini/config/plugins/agy-control 배포
-npm run start:gateway  # 외부 앱/디스코드 연동용 HTTP 게이트웨이 실행 (127.0.0.1:4318)
+npm run build          # UI(Single-file HTML) + MCP 서버 + HTTP 게이트웨이 + SDK 빌드
+npm test               # 통합 및 단위 테스트 실행 (10개 스위트)
+npm run deploy         # ~/.gemini/config/plugins/agy-control 플러그인 배포
+npm run build:apk      # 서명된 Android Release APK 빌드 -> releases/AGY-Control-vX.Y.Z.apk
+npm run start:gateway  # HTTP 게이트웨이 실행
+npm run app            # 독립 데스크톱 앱 창 실행
 ```
+
+## GitHub Actions 자동 APK 릴리스
+
+`package.json` / `src/shared/version.ts` 버전을 올린 뒤 `v*` 태그를 푸시하면 [.github/workflows/release-apk.yml](.github/workflows/release-apk.yml) 워크플로가 테스트, 지속 서명 키(`ANDROID_KEYSTORE_BASE64`) 기반 Release APK 빌드, GitHub Release 업로드를 자동으로 수행합니다.

@@ -266,7 +266,7 @@ const unsubscribe = agy.subscribeEvents((ev) => {
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
             <input
               className="input mono"
-              style={{ flex: 1, minWidth: 200 }}
+              style={{ flex: '1 1 180px', minWidth: 160 }}
               value={repoInput}
               onChange={(e) => setRepoInput(e.target.value)}
               placeholder="owner/repo (예: Jump2540/agy-control)"
@@ -449,7 +449,7 @@ const unsubscribe = agy.subscribeEvents((ev) => {
             >
               <input
                 className="input mono"
-                style={{ flex: 1, minWidth: 210 }}
+                style={{ flex: '1 1 180px', minWidth: 160 }}
                 value={extHostInput ?? gw.externalHost ?? ''}
                 onChange={(e) => setExtHostInput(e.target.value)}
                 placeholder="공인 IP 또는 DDNS 도메인 (예: home.example.com)"
@@ -483,10 +483,10 @@ const unsubscribe = agy.subscribeEvents((ev) => {
                 justifyContent: 'space-between',
               }}
             >
-              <div className="row">
-                <KeyRound size={13} />
-                <span className="muted">Bearer Token:</span>
-                <span className="mono">
+              <div className="row" style={{ minWidth: 0, flex: '1 1 180px' }}>
+                <KeyRound size={13} style={{ flexShrink: 0 }} />
+                <span className="muted" style={{ flexShrink: 0 }}>Bearer Token:</span>
+                <span className="mono" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
                   {revealedToken ?? gw.tokenPreview}
                 </span>
               </div>
@@ -515,7 +515,7 @@ const unsubscribe = agy.subscribeEvents((ev) => {
             </div>
 
             <div className="row" style={{ justifyContent: 'space-between' }}>
-              <span className="mono muted" style={{ fontSize: 11 }}>
+              <span className="mono muted" style={{ fontSize: 11, minWidth: 0, flex: '1 1 200px', overflowWrap: 'anywhere' }}>
                 실행: node &quot;{gw.gatewayScriptPath}&quot;
               </span>
               <div className="row">
@@ -657,7 +657,7 @@ const unsubscribe = agy.subscribeEvents((ev) => {
                     </span>
                   ))}
                   {w.lastSentAt && (
-                    <span className="muted" style={{ marginLeft: 'auto' }}>
+                    <span className="muted" style={{ marginLeft: 'auto', overflowWrap: 'anywhere' }}>
                       최근 전송: {formatRelativeTime(w.lastSentAt)} (
                       {w.lastError
                         ? `오류: ${w.lastError}`
@@ -684,7 +684,7 @@ const unsubscribe = agy.subscribeEvents((ev) => {
           <form onSubmit={handleRunCommand} className="row" style={{ marginBottom: 8 }}>
             <input
               className="input mono"
-              style={{ flex: 1 }}
+              style={{ flex: '1 1 160px', minWidth: 160 }}
               value={cmdInput}
               onChange={(e) => setCmdInput(e.target.value)}
               placeholder="status | convs | skills | automations | run <prompt>"

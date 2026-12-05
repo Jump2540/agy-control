@@ -150,7 +150,7 @@ function McpAppShell() {
   );
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'AGY Control', version: '1.0.0' },
+    appInfo: { name: 'AGY Control', version: '1.0.1' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -1180,7 +1180,7 @@ function DashboardWorkspace({
       <div className="chatgpt-main-stage">
         {/* Minimal ChatGPT Top Bar */}
         <header className="chatgpt-topbar">
-          <div className="row" style={{ gap: 4, minWidth: 0 }}>
+          <div className="topbar-left">
             <button
               type="button"
               className="icon-btn"
@@ -1202,9 +1202,9 @@ function DashboardWorkspace({
               onClick={() => navigateToTab('usage')}
               title="남은 할당량 보기"
             >
-              <span>AGY Control</span>
+              <span className="topbar-brand-name">AGY Control</span>
               {primaryBuckets[0] && (
-                <span className="pill pill-info mono" style={{ fontSize: 11 }}>
+                <span className="pill pill-info mono topbar-quota-pill">
                   {formatQuotaWindowLabel(primaryBuckets[0])}{' '}
                   {primaryBuckets[0].remainingPercent}%
                 </span>
@@ -1212,7 +1212,7 @@ function DashboardWorkspace({
             </button>
           </div>
 
-          <div className="row" style={{ gap: 2 }}>
+          <div className="topbar-right">
             {standalone && (
               <span
                 className="icon-btn"
@@ -1261,7 +1261,9 @@ function DashboardWorkspace({
         </header>
 
         {/* Active View Surface */}
-        <div className="main-scroll">
+        <div
+          className={`main-scroll ${isFullHeightChat ? 'no-outer-scroll' : ''}`}
+        >
           {activeTab === 'overview' && (
             <OverviewTab
               overview={overview}

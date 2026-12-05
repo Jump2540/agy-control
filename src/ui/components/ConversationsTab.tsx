@@ -384,13 +384,14 @@ export function ConversationsTab({
                         <div className="row" style={{ gap: 6 }}>
                           <button
                             type="button"
-                            className="btn btn-ghost"
+                            className="btn btn-ghost btn-wrap"
                             style={{
                               padding: 0,
                               fontWeight: 600,
                               fontSize: 13,
                               color: 'var(--fg-primary)',
                               textAlign: 'left',
+                              lineHeight: 1.35,
                             }}
                             onClick={() =>
                               setActiveChat({ id: conv.id, title: displayTitle })

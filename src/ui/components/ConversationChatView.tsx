@@ -202,7 +202,7 @@ export function ConversationChatView({
           </div>
         </div>
 
-        <div className="row" style={{ gap: 4 }}>
+        <div className="row" style={{ gap: 4, flexShrink: 0, flexWrap: 'nowrap' }}>
           <button
             type="button"
             className={`btn btn-sm ${showTools ? 'btn-primary' : 'btn-ghost'}`}

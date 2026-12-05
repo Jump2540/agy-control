@@ -189,6 +189,7 @@ export function UsageTab({
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
+                    flexWrap: 'wrap',
                     gap: 8,
                     marginBottom: 8,
                   }}
@@ -422,14 +423,22 @@ export function UsageTab({
                       style={{
                         display: 'flex',
                         justifyContent: 'space-between',
+                        flexWrap: 'wrap',
                         gap: 8,
                         marginBottom: 4,
                       }}
                     >
-                      <span className="mono" style={{ fontWeight: 600 }}>
+                      <span
+                        className="mono"
+                        style={{
+                          fontWeight: 600,
+                          minWidth: 0,
+                          overflowWrap: 'anywhere',
+                        }}
+                      >
                         {m.model}
                       </span>
-                      <span className="mono muted">
+                      <span className="mono muted" style={{ flexShrink: 0 }}>
                         {formatCompactTokens(m.totalTokens)} ({m.turns}턴)
                       </span>
                     </div>
@@ -558,12 +567,16 @@ export function UsageTab({
                       style={{
                         display: 'flex',
                         justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: 8,
                         fontSize: 12,
                         marginBottom: 2,
                       }}
                     >
-                      <span className="mono">{t.name}</span>
-                      <span className="mono muted">
+                      <span className="mono" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                        {t.name}
+                      </span>
+                      <span className="mono muted" style={{ flexShrink: 0 }}>
                         {t.count.toLocaleString()}회
                       </span>
                     </div>
@@ -600,12 +613,16 @@ function StorageRow({
         style={{
           display: 'flex',
           justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 8,
           fontSize: 11,
           marginBottom: 2,
         }}
       >
-        <span className="muted">{label}</span>
-        <span className="mono">
+        <span className="muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+          {label}
+        </span>
+        <span className="mono" style={{ flexShrink: 0 }}>
           {formatBytes(bytes)} ({pct}%)
         </span>
       </div>

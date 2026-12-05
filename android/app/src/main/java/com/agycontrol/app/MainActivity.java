@@ -7,6 +7,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
+import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -14,6 +15,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
@@ -42,6 +44,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String APP_INDEX_URL =
             "https://appassets.androidplatform.net/assets/www/index.html";
 
+    private FrameLayout rootContainer;
     private WebView webView;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private volatile File pendingInstallApk = null;
@@ -52,11 +55,19 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        rootContainer = new FrameLayout(this);
         webView = new WebView(this);
-        setContentView(webView);
+        rootContainer.addView(
+                webView,
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                )
+        );
+        setContentView(rootContainer);
 
-        // Handle Android 15 edge-to-edge system bars and soft keyboard insets cleanly
-        ViewCompat.setOnApplyWindowInsetsListener(webView, (view, windowInsets) -> {
+        // Handle Android 15/16 edge-to-edge system bars and soft keyboard insets cleanly
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer, (view, windowInsets) -> {
             Insets insets = windowInsets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime()
             );
@@ -148,6 +159,9 @@ public class MainActivity extends AppCompatActivity {
 
     private void applySystemBarsTheme(boolean isLight) {
         final int bgColor = isLight ? 0xFFF9F9F9 : 0xFF171717;
+        if (rootContainer != null) {
+            rootContainer.setBackgroundColor(bgColor);
+        }
         getWindow().setStatusBarColor(bgColor);
         getWindow().setNavigationBarColor(bgColor);
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(

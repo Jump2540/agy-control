@@ -96,7 +96,7 @@ export function ProjectsSettingsTab({
             <div className="field-label">허용된 글로벌 권한</div>
             <div className="row">
               {gs.globalPermissionGrants.map((grant, i) => (
-                <span key={i} className="pill mono">
+                <span key={i} className="pill pill-wrap mono">
                   {grant}
                 </span>
               ))}
@@ -154,8 +154,17 @@ export function ProjectsSettingsTab({
                         justifyContent: 'space-between',
                       }}
                     >
-                      <span className="mono">{f.localPath || f.uri}</span>
-                      <div className="row" style={{ gap: 6 }}>
+                      <span
+                        className="mono"
+                        style={{
+                          minWidth: 0,
+                          flex: '1 1 180px',
+                          overflowWrap: 'anywhere',
+                        }}
+                      >
+                        {f.localPath || f.uri}
+                      </span>
+                      <div className="row" style={{ gap: 6, flexShrink: 0 }}>
                         {f.isGit && (
                           <span className="pill pill-info">
                             <GitBranch size={11} />
@@ -200,12 +209,23 @@ function PolicyBox({ label, value }: { label: string; value: string }) {
         borderRadius: 8,
         background: 'var(--bg-primary)',
         border: '1px solid var(--border-secondary)',
+        minWidth: 0,
       }}
     >
       <div className="muted" style={{ fontSize: 11 }}>
         {label}
       </div>
-      <div className="mono" style={{ fontWeight: 600, marginTop: 2 }}>
+      <div
+        className="mono"
+        style={{
+          fontWeight: 600,
+          marginTop: 2,
+          fontSize: 11.5,
+          overflowWrap: 'anywhere',
+          wordBreak: 'break-word',
+          lineHeight: 1.35,
+        }}
+      >
         {value}
       </div>
     </div>
