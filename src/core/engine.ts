@@ -87,6 +87,13 @@ import {
 } from '../server/services/account-manager.js';
 import { AcpClientService } from '../server/services/acp-client.js';
 import { RuntimeBroker } from '../server/services/runtime-broker.js';
+import { runAgyHeadlessPrompt } from '../server/services/quota.js';
+import {
+  collectSelfWorkerTelemetry,
+  SelfOAuthLoginManager,
+  verifySelfWorkerModel,
+  WorkerLifecycleManager,
+} from '../server/services/worker-lifecycle.js';
 import { RuntimeRouter } from './runtime-router.js';
 import type {
   AccountProfile,
@@ -102,8 +109,10 @@ import type {
   ConversationListResult,
   ConversationTranscriptResult,
   CustomizationsInventory,
+  HostProvisioningDiagnostics,
   IntegrationsData,
   IsolatedRuntimeStatus,
+  ManagedWorkerRecord,
   RuntimeBrokerSnapshot,
   RuntimeDescriptor,
   RuntimeIsolationDriver,
@@ -114,6 +123,11 @@ import type {
   UsageRange,
   WebhookPlatform,
   WebhookSummary,
+  WorkerAuthLoginSession,
+  WorkerEnvironmentType,
+  WorkerLifecycleSnapshot,
+  WorkerTelemetrySnapshot,
+  WorkerVerifyModelResult,
 } from '../shared/types.js';
 
 export class AgyControlEngine {
@@ -122,6 +136,8 @@ export class AgyControlEngine {
   readonly accountManager: AccountManager;
   readonly runtimeBroker: RuntimeBroker;
   readonly runtimeRouter: RuntimeRouter;
+  readonly workerLifecycle: WorkerLifecycleManager;
+  readonly selfOAuthLogin = new SelfOAuthLoginManager();
   private readonly baseExtraDirs: string[];
   private readonly bus = new EventEmitter();
   private gatewayProxyDisabled = false;
@@ -155,6 +171,13 @@ export class AgyControlEngine {
         await this.emitEvent(type, 'runtime-broker', summary, payload);
       },
     });
+    this.workerLifecycle = new WorkerLifecycleManager({
+      broker: this.runtimeBroker,
+      getPaths: () => this.getPaths(),
+      emitEvent: async (type, summary, payload) => {
+        await this.emitEvent(type, 'worker-lifecycle', summary, payload);
+      },
+    });
     this.runtimeRouter = new RuntimeRouter({
       broker: this.runtimeBroker,
       acp: this.acp,
@@ -162,6 +185,8 @@ export class AgyControlEngine {
       emitEvent: async (type, summary, payload) => {
         await this.emitEvent(type, 'runtime-router', summary, payload);
       },
+      ensureWorkerRunning: (runtimeId) =>
+        this.workerLifecycle.ensureWorkerRunningByRuntimeId(runtimeId),
       local: {
         getOverview: (workspaceDir) => this.localGetOverview(workspaceDir),
         listConversations: (opts) => this.localListConversations(opts),
@@ -1340,6 +1365,8 @@ export class AgyControlEngine {
       base === 'runtime-secrets.json' ||
       base === 'runtimes-registry.json' ||
       base === 'runtime-router-state.json' ||
+      base === 'worker-secrets.json' ||
+      base === 'workers-registry.json' ||
       base === '.env' ||
       base.startsWith('.env.')
     ) {
@@ -1684,11 +1711,339 @@ export class AgyControlEngine {
     return this.runtimeRouter.switchActiveRuntime(targetRuntimeId);
   }
 
+  // --- Self-Worker Telemetry, Headless Prompt & Official OAuth Endpoints ---
+
+  async getSelfWorkerTelemetry(
+    coordinatorVersion?: string,
+  ): Promise<WorkerTelemetrySnapshot> {
+    const paths = await this.getPaths();
+    return collectSelfWorkerTelemetry(paths, coordinatorVersion);
+  }
+
+  async verifySelfWorkerModel(input?: {
+    prompt?: string;
+    model?: string;
+  }): Promise<WorkerVerifyModelResult> {
+    const paths = await this.getPaths();
+    return verifySelfWorkerModel(paths, this.api, input);
+  }
+
+  async runHeadlessPrompt(input: {
+    prompt: string;
+    model?: string;
+    timeoutMs?: number;
+  }) {
+    const paths = await this.getPaths();
+    return runAgyHeadlessPrompt(paths, input);
+  }
+
+  async startSelfWorkerAuthLogin(
+    workerId?: string,
+  ): Promise<WorkerAuthLoginSession> {
+    const paths = await this.getPaths();
+    return this.selfOAuthLogin.start(paths, workerId);
+  }
+
+  getSelfWorkerAuthStatus(workerId?: string): WorkerAuthLoginSession {
+    return this.selfOAuthLogin.getStatus(workerId);
+  }
+
+  async submitSelfWorkerAuthCode(input: {
+    workerId?: string;
+    input: string;
+  }): Promise<WorkerAuthLoginSession> {
+    const ok = this.selfOAuthLogin.submitCode(input.input);
+    const status = this.selfOAuthLogin.getStatus(input.workerId);
+    if (!ok) {
+      throw new Error('현재 대기 중인 OAuth 로그인 입력 프로세스가 없습니다.');
+    }
+    return status;
+  }
+
+  // --- Coordinator Automatic Worker Provisioning & Lifecycle ---
+
+  async getHostProvisioningDiagnostics(
+    forceRefresh = false,
+  ): Promise<HostProvisioningDiagnostics> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<HostProvisioningDiagnostics>(
+        paths,
+        'GET',
+        `/api/v1/workers/diagnostics?refresh=${forceRefresh ? '1' : '0'}`,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.workerLifecycle.getDiagnostics(forceRefresh);
+  }
+
+  async getWorkersSnapshot(
+    refreshDiagnostics = false,
+  ): Promise<WorkerLifecycleSnapshot> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<WorkerLifecycleSnapshot>(
+        paths,
+        'GET',
+        `/api/v1/workers?refresh=${refreshDiagnostics ? '1' : '0'}`,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.workerLifecycle.getSnapshot(refreshDiagnostics);
+  }
+
+  async provisionWorker(input: {
+    alias: string;
+    envType: WorkerEnvironmentType;
+    targetOsUser?: string;
+    targetDistroOrHost?: string;
+    peerToken?: string;
+    expectedEmail?: string;
+    envVarRef?: string;
+    gcpProject?: string;
+    gcpLocation?: string;
+    autoStartAtBoot?: boolean;
+    lazyStart?: boolean;
+    idleTimeoutMinutes?: number;
+    launchUac?: boolean;
+  }): Promise<ManagedWorkerRecord> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<ManagedWorkerRecord>(
+        paths,
+        'POST',
+        '/api/v1/workers/provision',
+        input,
+        25_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.workerLifecycle.provisionWorker(input);
+  }
+
+  async launchWorkerElevation(workerId: string): Promise<{
+    launched: boolean;
+    message: string;
+    scriptPath: string | null;
+  }> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<{
+        launched: boolean;
+        message: string;
+        scriptPath: string | null;
+      }>(
+        paths,
+        'POST',
+        `/api/v1/workers/${encodeURIComponent(workerId)}/launch-elevation`,
+        {},
+        15_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.workerLifecycle.launchWorkerElevation(workerId);
+  }
+
+  async checkWorkerActivation(workerId: string): Promise<ManagedWorkerRecord> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<ManagedWorkerRecord>(
+        paths,
+        'POST',
+        `/api/v1/workers/${encodeURIComponent(workerId)}/check-activation`,
+        {},
+        15_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.workerLifecycle.checkWorkerActivation(workerId);
+  }
+
+  async startWorkerAuth(workerId: string): Promise<WorkerAuthLoginSession> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<WorkerAuthLoginSession>(
+        paths,
+        'POST',
+        `/api/v1/workers/${encodeURIComponent(workerId)}/auth/start`,
+        {},
+        20_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.workerLifecycle.startWorkerAuth(workerId);
+  }
+
+  async getWorkerAuthStatus(workerId: string): Promise<WorkerAuthLoginSession> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<WorkerAuthLoginSession>(
+        paths,
+        'GET',
+        `/api/v1/workers/${encodeURIComponent(workerId)}/auth/status`,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.workerLifecycle.getWorkerAuthStatus(workerId);
+  }
+
+  async submitWorkerAuthCode(
+    workerId: string,
+    codeInput: string,
+  ): Promise<WorkerAuthLoginSession> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<WorkerAuthLoginSession>(
+        paths,
+        'POST',
+        `/api/v1/workers/${encodeURIComponent(workerId)}/auth/submit`,
+        { input: codeInput },
+        15_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.workerLifecycle.submitWorkerAuthCode(workerId, codeInput);
+  }
+
+  async verifyWorkerAndRegister(
+    workerId: string,
+    opts?: { model?: string; prompt?: string },
+  ): Promise<{
+    worker: ManagedWorkerRecord;
+    runtime: RuntimeDescriptor | null;
+    modelCheck: WorkerVerifyModelResult | null;
+  }> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<{
+        worker: ManagedWorkerRecord;
+        runtime: RuntimeDescriptor | null;
+        modelCheck: WorkerVerifyModelResult | null;
+      }>(
+        paths,
+        'POST',
+        `/api/v1/workers/${encodeURIComponent(workerId)}/verify`,
+        opts ?? {},
+        60_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.workerLifecycle.verifyWorkerAndRegister(workerId, opts);
+  }
+
+  async startManagedWorker(workerId: string): Promise<ManagedWorkerRecord> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<ManagedWorkerRecord>(
+        paths,
+        'POST',
+        `/api/v1/workers/${encodeURIComponent(workerId)}/start`,
+        {},
+        20_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.workerLifecycle.startWorker(workerId);
+  }
+
+  async stopManagedWorker(
+    workerId: string,
+    opts?: { force?: boolean },
+  ): Promise<ManagedWorkerRecord> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<ManagedWorkerRecord>(
+        paths,
+        'POST',
+        `/api/v1/workers/${encodeURIComponent(workerId)}/stop`,
+        opts ?? {},
+        20_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.workerLifecycle.stopWorker(workerId, opts);
+  }
+
+  async restartManagedWorker(workerId: string): Promise<ManagedWorkerRecord> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<ManagedWorkerRecord>(
+        paths,
+        'POST',
+        `/api/v1/workers/${encodeURIComponent(workerId)}/restart`,
+        {},
+        25_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.workerLifecycle.restartWorker(workerId);
+  }
+
+  async syncManagedWorkerVersion(
+    workerId: string,
+  ): Promise<ManagedWorkerRecord> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<ManagedWorkerRecord>(
+        paths,
+        'POST',
+        `/api/v1/workers/${encodeURIComponent(workerId)}/sync-version`,
+        {},
+        25_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.workerLifecycle.syncWorkerVersion(workerId);
+  }
+
+  async updateManagedWorkerConfig(
+    workerId: string,
+    patch: {
+      autoStartAtBoot?: boolean;
+      lazyStart?: boolean;
+      idleTimeoutMinutes?: number;
+      expectedEmail?: string;
+    },
+  ): Promise<ManagedWorkerRecord> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<ManagedWorkerRecord>(
+        paths,
+        'PATCH',
+        `/api/v1/workers/${encodeURIComponent(workerId)}/config`,
+        patch,
+        15_000,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.workerLifecycle.updateWorkerConfig(workerId, patch);
+  }
+
+  async removeManagedWorker(
+    workerId: string,
+  ): Promise<{ removedWorkerId: string }> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<{ removedWorkerId: string }>(
+        paths,
+        'DELETE',
+        `/api/v1/workers/${encodeURIComponent(workerId)}`,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.workerLifecycle.removeWorker(workerId);
+  }
+
   startRuntimeHealthMonitor(intervalMs?: number): void {
     this.runtimeBroker.startHealthMonitor(intervalMs);
+    if (process.env.AGY_WORKER_ROLE !== 'worker') {
+      this.workerLifecycle.startMonitor(intervalMs ?? 25_000);
+    }
   }
 
   async shutdownRuntimes(): Promise<void> {
+    this.workerLifecycle.stopMonitor();
+    this.selfOAuthLogin.stop();
     await this.runtimeBroker.shutdown();
   }
 }

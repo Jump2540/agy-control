@@ -11,8 +11,10 @@ import type {
   ConversationListResult,
   ConversationTranscriptResult,
   CustomizationsInventory,
+  HostProvisioningDiagnostics,
   IntegrationsData,
   IsolatedRuntimeStatus,
+  ManagedWorkerRecord,
   OrchestrationData,
   ProjectsAndSettingsData,
   RuntimeBrokerSnapshot,
@@ -23,6 +25,11 @@ import type {
   SystemOverview,
   UsageMetricsData,
   UsageRange,
+  WorkerAuthLoginSession,
+  WorkerEnvironmentType,
+  WorkerLifecycleSnapshot,
+  WorkerTelemetrySnapshot,
+  WorkerVerifyModelResult,
 } from '../shared/types.js';
 
 export interface AgyControlClientOptions {
@@ -350,6 +357,118 @@ export class AgyControlClient {
 
   getIntegrations(): Promise<IntegrationsData> {
     return this.request('GET', '/api/v1/integrations');
+  }
+
+  // --- Worker Provisioning & Lifecycle ---
+
+  getHostProvisioningDiagnostics(
+    refresh = false,
+  ): Promise<HostProvisioningDiagnostics> {
+    return this.request(
+      'GET',
+      `/api/v1/workers/diagnostics?refresh=${refresh ? '1' : '0'}`,
+    );
+  }
+
+  listManagedWorkers(refresh = false): Promise<WorkerLifecycleSnapshot> {
+    return this.request(
+      'GET',
+      `/api/v1/workers?refresh=${refresh ? '1' : '0'}`,
+    );
+  }
+
+  provisionWorker(input: {
+    alias: string;
+    envType: WorkerEnvironmentType;
+    targetOsUser?: string;
+    targetDistroOrHost?: string;
+    peerToken?: string;
+    expectedEmail?: string;
+    envVarRef?: string;
+    gcpProject?: string;
+    gcpLocation?: string;
+    autoStartAtBoot?: boolean;
+    lazyStart?: boolean;
+    idleTimeoutMinutes?: number;
+    launchUac?: boolean;
+  }): Promise<ManagedWorkerRecord> {
+    return this.request('POST', '/api/v1/workers/provision', input);
+  }
+
+  checkWorkerActivation(workerId: string): Promise<ManagedWorkerRecord> {
+    return this.request(
+      'POST',
+      `/api/v1/workers/${encodeURIComponent(workerId)}/check-activation`,
+      {},
+    );
+  }
+
+  startWorkerAuth(workerId: string): Promise<WorkerAuthLoginSession> {
+    return this.request(
+      'POST',
+      `/api/v1/workers/${encodeURIComponent(workerId)}/auth/start`,
+      {},
+    );
+  }
+
+  getWorkerAuthStatus(workerId: string): Promise<WorkerAuthLoginSession> {
+    return this.request(
+      'GET',
+      `/api/v1/workers/${encodeURIComponent(workerId)}/auth/status`,
+    );
+  }
+
+  verifyWorkerAndRegister(
+    workerId: string,
+    opts?: { model?: string; prompt?: string },
+  ): Promise<{
+    worker: ManagedWorkerRecord;
+    runtime: RuntimeDescriptor | null;
+    modelCheck: WorkerVerifyModelResult | null;
+  }> {
+    return this.request(
+      'POST',
+      `/api/v1/workers/${encodeURIComponent(workerId)}/verify`,
+      opts ?? {},
+    );
+  }
+
+  startManagedWorker(workerId: string): Promise<ManagedWorkerRecord> {
+    return this.request(
+      'POST',
+      `/api/v1/workers/${encodeURIComponent(workerId)}/start`,
+      {},
+    );
+  }
+
+  stopManagedWorker(
+    workerId: string,
+    force = false,
+  ): Promise<ManagedWorkerRecord> {
+    return this.request(
+      'POST',
+      `/api/v1/workers/${encodeURIComponent(workerId)}/stop`,
+      { force },
+    );
+  }
+
+  restartManagedWorker(workerId: string): Promise<ManagedWorkerRecord> {
+    return this.request(
+      'POST',
+      `/api/v1/workers/${encodeURIComponent(workerId)}/restart`,
+      {},
+    );
+  }
+
+  removeManagedWorker(workerId: string): Promise<{ removedWorkerId: string }> {
+    return this.request(
+      'DELETE',
+      `/api/v1/workers/${encodeURIComponent(workerId)}`,
+    );
+  }
+
+  getSelfWorkerTelemetry(): Promise<WorkerTelemetrySnapshot> {
+    return this.request('GET', '/api/v1/worker/telemetry');
   }
 
   executeCommand(

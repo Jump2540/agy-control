@@ -71,7 +71,7 @@ function startPeerWorkerServer(token: string, state: MockPeerState): Promise<{
         json(200, {
           workerId: `worker-${state.hostname}-${state.osUser}`.toLowerCase(),
           service: 'agy-control-runtime-worker',
-          version: '1.1.0',
+          version: '1.2.0',
           osUser: state.osUser,
           hostname: state.hostname,
           platform: 'linux',

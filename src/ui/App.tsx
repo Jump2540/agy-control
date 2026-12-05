@@ -39,6 +39,7 @@ import type {
   TabId,
   UsageMetricsData,
   UsageRange,
+  WorkerLifecycleSnapshot,
 } from '../shared/types.js';
 import type { AppUpdateCheckResult } from '../shared/version.js';
 import { formatQuotaWindowLabel } from '../shared/quota-utils.js';
@@ -156,7 +157,7 @@ function McpAppShell() {
   );
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'AGY Control', version: '1.1.0' },
+    appInfo: { name: 'AGY Control', version: '1.2.0' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -569,6 +570,8 @@ function DashboardWorkspace({
     useState<AccountsSystemSnapshot | null>(null);
   const [runtimesData, setRuntimesData] =
     useState<RuntimeBrokerSnapshot | null>(null);
+  const [workersData, setWorkersData] =
+    useState<WorkerLifecycleSnapshot | null>(null);
   const [usageData, setUsageData] = useState<UsageMetricsData | null>(null);
   const [quotaBadge, setQuotaBadge] = useState<AccountQuotaData | null>(null);
   const [usageRange, setUsageRange] = useState<UsageRange>('all');
@@ -748,6 +751,22 @@ function DashboardWorkspace({
     [bridge],
   );
 
+  const loadWorkers = useCallback(
+    async (refresh = false) => {
+      try {
+        const snap = await callTool<WorkerLifecycleSnapshot>(
+          bridge,
+          'app_list_managed_workers',
+          { refresh },
+        );
+        setWorkersData(snap);
+      } catch {
+        // Optional when older gateway version connects
+      }
+    },
+    [bridge],
+  );
+
   const loadConversations = useCallback(
     async (includeArchived = false) => {
       setLoadingTab((p) => ({ ...p, conversations: true }));
@@ -875,6 +894,7 @@ function DashboardWorkspace({
     if (!conversationsData) void loadConversations(false);
     if (!accountsData) void loadAccounts(true);
     if (!runtimesData) void loadRuntimes(false);
+    if (!workersData) void loadWorkers(false);
   }, [
     overview,
     projectsData,
@@ -882,12 +902,14 @@ function DashboardWorkspace({
     conversationsData,
     accountsData,
     runtimesData,
+    workersData,
     loadOverview,
     loadProjects,
     loadQuotaHeader,
     loadConversations,
     loadAccounts,
     loadRuntimes,
+    loadWorkers,
   ]);
 
   useEffect(() => {
@@ -897,8 +919,12 @@ function DashboardWorkspace({
       void loadConversations(false);
     } else if (lastSseEvent.type === 'usage.snapshot' && usageData) {
       void loadUsage(usageRange, false);
+    } else if (lastSseEvent.type.startsWith('worker.')) {
+      void loadWorkers(false);
+      void loadRuntimes(false);
     } else if (lastSseEvent.type.startsWith('runtime.')) {
       void loadRuntimes(false);
+      void loadWorkers(false);
       void loadAccounts(false);
       if (lastSseEvent.type === 'runtime.switched') {
         void loadOverview();
@@ -930,6 +956,7 @@ function DashboardWorkspace({
     loadUsage,
     loadAccounts,
     loadRuntimes,
+    loadWorkers,
   ]);
 
   const hasRunningConv = Boolean(
@@ -955,6 +982,7 @@ function DashboardWorkspace({
     } else if (activeTab === 'accounts') {
       void loadAccounts(true);
       void loadRuntimes(false);
+      void loadWorkers(false);
     } else if (activeTab === 'customizations' && !customizationsData) {
       void loadCustomizations();
     } else if (activeTab === 'orchestration' && !orchestrationData) {
@@ -1522,12 +1550,15 @@ function DashboardWorkspace({
                   app={bridge}
                   snapshot={accountsData}
                   runtimeSnapshot={runtimesData}
+                  workersSnapshot={workersData}
                   loading={Boolean(loadingTab.accounts)}
                   onRefreshSnapshot={(verify = true) => loadAccounts(verify)}
                   onRefreshRuntimes={(probe = false) => loadRuntimes(probe)}
+                  onRefreshWorkers={(refresh = false) => loadWorkers(refresh)}
                   onAfterAccountMutation={async () => {
                     await Promise.allSettled([
                       loadRuntimes(false),
+                      loadWorkers(false),
                       loadAccounts(true),
                       loadOverview(),
                       loadQuotaHeader(false),

@@ -38,6 +38,11 @@ export const ALL_EVENT_TYPES: AgyEventType[] = [
   'runtime.switched',
   'runtime.status',
   'runtime.restarted',
+  'worker.provisioned',
+  'worker.started',
+  'worker.stopped',
+  'worker.reauth_required',
+  'worker.removed',
   'test.ping',
 ];
 

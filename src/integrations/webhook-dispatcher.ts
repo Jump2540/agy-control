@@ -32,6 +32,11 @@ const EVENT_COLORS: Record<AgyEventType, number> = {
   'runtime.switched': 0x22c55e,
   'runtime.status': 0xf59e0b,
   'runtime.restarted': 0x6366f1,
+  'worker.provisioned': 0x10b981,
+  'worker.started': 0x22c55e,
+  'worker.stopped': 0x64748b,
+  'worker.reauth_required': 0xef4444,
+  'worker.removed': 0xf59e0b,
   'test.ping': 0x22c55e,
 };
 

@@ -1060,24 +1060,24 @@ test('Dedicated standalone app hosting, manifest, tool dispatcher, and scoped fi
 
     const parsedUpdate = parseGitHubReleasePayload(
       {
-        tag_name: 'v1.1.0',
-        name: 'AGY Control v1.1.0',
-        body: 'ChatGPT Mobile UI & Auto Update',
-        html_url: 'https://github.com/Jump2540/agy-control/releases/tag/v1.1.0',
+        tag_name: 'v1.2.0',
+        name: 'AGY Control v1.2.0',
+        body: 'Automatic Worker Provisioner & Lifecycle Manager',
+        html_url: 'https://github.com/Jump2540/agy-control/releases/tag/v1.2.0',
         assets: [
           {
-            name: 'AGY-Control-v1.1.0.apk',
+            name: 'AGY-Control-v1.2.0.apk',
             size: 3500000,
             browser_download_url:
-              'https://github.com/Jump2540/agy-control/releases/download/v1.1.0/AGY-Control-v1.1.0.apk',
+              'https://github.com/Jump2540/agy-control/releases/download/v1.2.0/AGY-Control-v1.2.0.apk',
           },
         ],
       },
       { repo: 'Jump2540/agy-control', currentVersion: '1.0.0' },
     );
     assert.equal(parsedUpdate.updateAvailable, true);
-    assert.equal(parsedUpdate.latestVersion, '1.1.0');
-    assert.equal(parsedUpdate.apkAsset?.name, 'AGY-Control-v1.1.0.apk');
+    assert.equal(parsedUpdate.latestVersion, '1.2.0');
+    assert.equal(parsedUpdate.apkAsset?.name, 'AGY-Control-v1.2.0.apk');
   } finally {
     if (prevHtml === undefined) {
       delete process.env.AGY_CONTROL_APP_HTML;

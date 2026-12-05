@@ -37,6 +37,26 @@ export const AVAILABLE_COMMANDS = [
     description: '인증이 유효한 다른 런타임으로 무중단 12단계 즉시 자동 전환',
   },
   {
+    command: 'worker-diagnostics',
+    description: '호스트 독립 실행 환경(Windows 사용자/WSL2/Hyper-V/원격) 진단 및 비교표 조회',
+  },
+  {
+    command: 'workers',
+    description: '관리형 독립 Worker 목록 및 CPU/RAM/디스크·인증/모델 검증 상태 조회',
+  },
+  {
+    command: 'worker-start <workerIdOrAlias>',
+    description: '중지된 관리형 Worker 시작',
+  },
+  {
+    command: 'worker-stop <workerIdOrAlias>',
+    description: '유휴 상태인 관리형 Worker 안전 중지 (실행 중인 작업 보호)',
+  },
+  {
+    command: 'worker-restart <workerIdOrAlias>',
+    description: '관리형 Worker 재시작 및 헬스 재검증',
+  },
+  {
     command: 'verify-auth',
     description: '현재 Antigravity 인증 세션 및 활성 계정 할당량 즉시 재검증',
   },
@@ -753,6 +773,106 @@ export async function executeCommand(
         fields,
       ),
       data: report,
+    };
+  }
+
+  if (cmd === 'worker-diagnostics' || cmd === 'diag-workers') {
+    const diag = await engine.getHostProvisioningDiagnostics(true);
+    const rec = diag.environments.find((e) => e.recommended) ?? diag.environments[0];
+    const fields: CommandField[] = diag.environments.slice(0, 5).map((c) => ({
+      name: `#${c.rank} ${c.label} [${c.availableNow ? '즉시 가능' : c.requiresReboot ? '재부팅 필요' : c.requiresAdmin ? 'UAC 필요' : '준비 필요'}]`,
+      value: `유휴 ${c.estimatedIdleRamMb}MB / 활성 ${c.estimatedActiveRamMb}MB · ${c.officialSupportNote}`,
+      inline: false,
+    }));
+    const summary = `OS ${diag.osCaption} · 권장 1순위: ${rec?.label ?? '-'} · 관리자권한=${diag.isAdmin} · VMP=${diag.virtualMachinePlatformState}`;
+    return {
+      ok: true,
+      command: 'worker-diagnostics',
+      title: '독립 실행 환경 호스트 진단',
+      summary,
+      fields,
+      discordEmbed: makeEmbed('독립 실행 환경 호스트 진단', summary, 0x0ea5e9, fields),
+      data: diag,
+    };
+  }
+
+  if (cmd === 'workers') {
+    const snap = await engine.getWorkersSnapshot(false);
+    const fields: CommandField[] =
+      snap.workers.length === 0
+        ? [
+            {
+              name: '등록된 Worker 없음',
+              value: '앱 UI의 "계정 추가 마법사"로 새 독립 Worker를 구성하세요.',
+              inline: false,
+            },
+          ]
+        : snap.workers.slice(0, 8).map((w) => ({
+            name: `${w.alias} (${w.envType})`,
+            value: `상태=${w.lifecycleState} | 자동전환=${w.supportsAutoSwitch ? '가능' : '미검증'} | ${w.verifiedEmail ?? w.osUser ?? '-'} | RAM ${w.telemetry ? `${Math.round(w.telemetry.memoryRssBytes / (1024 * 1024))}MB` : '-'}`,
+            inline: false,
+          }));
+    const summary = `관리형 Worker ${snap.workers.length}개 · 자동전환 인증 ${snap.workers.filter((w) => w.supportsAutoSwitch).length}개`;
+    return {
+      ok: true,
+      command: 'workers',
+      title: 'Worker 생명주기 및 텔레메트리',
+      summary,
+      fields,
+      discordEmbed: makeEmbed('Worker 생명주기 및 텔레메트리', summary, 0x10b981, fields),
+      data: snap,
+    };
+  }
+
+  if (cmd === 'worker-start' || cmd === 'worker-stop' || cmd === 'worker-restart') {
+    if (!rest) {
+      const msg = `사용법: \`${cmd} <workerId 또는 별칭>\``;
+      return {
+        ok: false,
+        command: cmd,
+        title: 'Worker 제어 오류',
+        summary: msg,
+        fields: [],
+        discordEmbed: makeEmbed('Worker 제어 오류', msg, 0xef4444, []),
+      };
+    }
+    const snap = await engine.getWorkersSnapshot(false);
+    const needle = rest.toLowerCase();
+    const w = snap.workers.find(
+      (item) =>
+        item.workerId.toLowerCase() === needle ||
+        item.alias.toLowerCase() === needle,
+    );
+    if (!w) {
+      const msg = `Worker '${rest}'을(를) 찾을 수 없습니다.`;
+      return {
+        ok: false,
+        command: cmd,
+        title: 'Worker 미발견',
+        summary: msg,
+        fields: [],
+        discordEmbed: makeEmbed('Worker 미발견', msg, 0xf59e0b, []),
+      };
+    }
+    const updated =
+      cmd === 'worker-start'
+        ? await engine.startManagedWorker(w.workerId)
+        : cmd === 'worker-stop'
+          ? await engine.stopManagedWorker(w.workerId)
+          : await engine.restartManagedWorker(w.workerId);
+    const summary = `Worker '${updated.alias}' ${cmd} 완료 -> ${updated.lifecycleState}`;
+    return {
+      ok: true,
+      command: cmd,
+      title: 'Worker 생명주기 제어',
+      summary,
+      fields: [
+        { name: 'Worker', value: updated.alias, inline: true },
+        { name: '상태', value: updated.lifecycleState, inline: true },
+        { name: '자동전환', value: updated.supportsAutoSwitch ? '가능' : '불가', inline: true },
+      ],
+      discordEmbed: makeEmbed('Worker 생명주기 제어', summary, 0x10b981, []),
+      data: updated,
     };
   }
 

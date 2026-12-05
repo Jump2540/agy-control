@@ -11,6 +11,7 @@ import type {
   AccountQuotaData,
   QuotaBucket,
   QuotaGroup,
+  WorkerVerifyModelResult,
 } from '../../shared/types.js';
 
 const execFileAsync = promisify(execFile);
@@ -250,8 +251,17 @@ async function execAgyCli(
   maxBuffer: number,
 ): Promise<string> {
   const isNodeScript = binPath.endsWith('.mjs') || binPath.endsWith('.js');
-  const command = isNodeScript ? process.execPath : binPath;
-  const args = isNodeScript ? [binPath, ...cliArgs] : cliArgs;
+  const isWinBatch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binPath);
+  const command = isNodeScript
+    ? process.execPath
+    : isWinBatch
+      ? 'cmd.exe'
+      : binPath;
+  const args = isNodeScript
+    ? [binPath, ...cliArgs]
+    : isWinBatch
+      ? ['/d', '/c', binPath, ...cliArgs]
+      : cliArgs;
   const { stdout } = await execFileAsync(command, args, {
     timeout: timeoutMs,
     windowsHide: true,
@@ -443,5 +453,146 @@ export async function listAgyModels(paths: AntigravityPaths): Promise<string[]> 
     return parseAgyModelsOutput(stdout);
   } catch {
     return [];
+  }
+}
+
+export interface CliSavedConversationEntry {
+  id: string;
+  sizeLabel: string;
+  modifiedAt: string;
+  status: string;
+  title: string;
+}
+
+/**
+ * Parses `agy conversations list` tabular output cleanly.
+ */
+export async function listAgyCliConversations(
+  paths: AntigravityPaths,
+): Promise<CliSavedConversationEntry[]> {
+  const cliPath = await resolveAgyCliBinary(paths);
+  if (!cliPath) return [];
+  try {
+    const stdout = await execAgyCli(
+      cliPath,
+      ['conversations', 'list'],
+      10_000,
+      512 * 1024,
+    );
+    const results: CliSavedConversationEntry[] = [];
+    for (const rawLine of stdout.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (
+        !line ||
+        line.startsWith('Saved conversations:') ||
+        line.startsWith('ID ')
+      ) {
+        continue;
+      }
+      const m = line.match(
+        /^([a-zA-Z0-9._-]+)\s{2,}(\S+(?:\s+[KMG]?B)?)\s{2,}(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s{2,}(\S+)\s{2,}(.+)$/,
+      );
+      if (m) {
+        results.push({
+          id: m[1],
+          sizeLabel: m[2].trim(),
+          modifiedAt: m[3].trim(),
+          status: m[4].trim().toLowerCase(),
+          title: m[5].trim(),
+        });
+      }
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Executes a non-interactive model prompt using official `agy -p <prompt> --output-format json`
+ * so headless Workers (Windows local user, WSL2, VM, remote host) verify real inference & execute turns.
+ */
+export async function runAgyHeadlessPrompt(
+  paths: AntigravityPaths,
+  options: {
+    prompt: string;
+    model?: string;
+    conversationId?: string;
+    timeoutMs?: number;
+  },
+): Promise<WorkerVerifyModelResult> {
+  const started = Date.now();
+  const cliPath = await resolveAgyCliBinary(paths);
+  if (!cliPath) {
+    return {
+      ok: false,
+      model: options.model || 'default',
+      conversationId: null,
+      responsePreview: '',
+      latencyMs: Date.now() - started,
+      source: 'agy-cli',
+      error: 'Antigravity CLI (agy) 바이너리를 찾을 수 없습니다.',
+    };
+  }
+
+  const args = ['-p', options.prompt, '--output-format', 'json'];
+  if (options.model?.trim()) {
+    args.push('--model', options.model.trim());
+  }
+  if (options.conversationId?.trim()) {
+    args.push('--conversation', options.conversationId.trim());
+  }
+
+  try {
+    const stdout = await execAgyCli(
+      cliPath,
+      args,
+      options.timeoutMs ?? 45_000,
+      2 * 1024 * 1024,
+    );
+    const line =
+      stdout
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.startsWith('{') && l.endsWith('}'))
+        .pop() || stdout.trim();
+    const parsed = JSON.parse(line) as {
+      conversation_id?: string;
+      status?: string;
+      response?: string;
+      error?: string;
+      usage?: {
+        input_tokens?: number;
+        output_tokens?: number;
+        total_tokens?: number;
+      };
+    };
+    const ok = String(parsed.status ?? '').toUpperCase() === 'SUCCESS';
+    return {
+      ok,
+      model: options.model || 'default',
+      conversationId: parsed.conversation_id || options.conversationId || null,
+      responsePreview: (parsed.response ?? '').trim().slice(0, 240),
+      latencyMs: Date.now() - started,
+      source: 'agy-cli',
+      usage: parsed.usage
+        ? {
+            inputTokens: Number(parsed.usage.input_tokens ?? 0),
+            outputTokens: Number(parsed.usage.output_tokens ?? 0),
+            totalTokens: Number(parsed.usage.total_tokens ?? 0),
+          }
+        : undefined,
+      error: ok ? undefined : parsed.error || `Unexpected status: ${parsed.status}`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      model: options.model || 'default',
+      conversationId: null,
+      responsePreview: '',
+      latencyMs: Date.now() - started,
+      source: 'agy-cli',
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }

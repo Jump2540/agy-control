@@ -30,13 +30,16 @@ import type {
   AuthFsmState,
   AuthMethodId,
   AuthSwitchSession,
+  ManagedWorkerRecord,
   RuntimeBrokerSnapshot,
+  WorkerLifecycleSnapshot,
 } from '../../shared/types.js';
 import {
   type AppOrBridge,
   callTool,
   formatRelativeTime,
 } from '../api.js';
+import { AccountWizardModal } from './AccountWizardModal.js';
 import { RuntimeBrokerSection } from './RuntimeBrokerSection.js';
 import { Modal } from './UiPrimitives.js';
 
@@ -133,23 +136,29 @@ export function AccountsTab({
   app,
   snapshot,
   runtimeSnapshot,
+  workersSnapshot,
   loading,
   onRefreshSnapshot,
   onRefreshRuntimes,
+  onRefreshWorkers,
   onAfterAccountMutation,
   onToast,
 }: {
   app: AppOrBridge;
   snapshot: AccountsSystemSnapshot | null;
   runtimeSnapshot?: RuntimeBrokerSnapshot | null;
+  workersSnapshot?: WorkerLifecycleSnapshot | null;
   loading: boolean;
   onRefreshSnapshot: (verifyLive?: boolean) => Promise<void> | void;
   onRefreshRuntimes?: (probeAll?: boolean) => Promise<void> | void;
+  onRefreshWorkers?: (refreshDiag?: boolean) => Promise<void> | void;
   onAfterAccountMutation: () => Promise<void> | void;
   onToast: (kind: 'info' | 'success' | 'error', msg: string) => void;
 }) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardResumeWorker, setWizardResumeWorker] = useState<ManagedWorkerRecord | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -358,12 +367,24 @@ export function AccountsTab({
           </button>
           <button
             type="button"
-            className="btn btn-sm btn-primary"
+            className="btn btn-sm"
             disabled={Boolean(busyAction)}
             onClick={() => setAddOpen(true)}
           >
             <Plus size={13} />
-            프로필 추가
+            로컬 프로필 추가
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={Boolean(busyAction)}
+            onClick={() => {
+              setWizardResumeWorker(null);
+              setWizardOpen(true);
+            }}
+          >
+            <KeyRound size={13} />
+            + Google 계정 추가 (마법사)
           </button>
         </div>
       </div>
@@ -372,12 +393,18 @@ export function AccountsTab({
       <RuntimeBrokerSection
         app={app}
         snapshot={runtimeSnapshot ?? null}
+        workersSnapshot={workersSnapshot ?? null}
         loading={loading}
         onRefreshRuntimes={(probe) =>
           onRefreshRuntimes
             ? onRefreshRuntimes(probe)
             : onRefreshSnapshot(Boolean(probe))
         }
+        onRefreshWorkers={onRefreshWorkers}
+        onOpenWizard={(w) => {
+          setWizardResumeWorker(w ?? null);
+          setWizardOpen(true);
+        }}
         onAfterRuntimeSwitch={onAfterAccountMutation}
         onToast={onToast}
       />
@@ -1157,6 +1184,22 @@ export function AccountsTab({
           </form>
         </Modal>
       )}
+
+      <AccountWizardModal
+        app={app}
+        open={wizardOpen}
+        initialDiagnostics={workersSnapshot?.diagnostics ?? null}
+        resumeWorker={wizardResumeWorker}
+        onClose={() => {
+          setWizardOpen(false);
+          setWizardResumeWorker(null);
+        }}
+        onCompleted={async () => {
+          await onAfterAccountMutation();
+          if (onRefreshWorkers) await onRefreshWorkers(false);
+        }}
+        onToast={onToast}
+      />
     </div>
   );
 }

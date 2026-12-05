@@ -13,6 +13,7 @@ import {
   resolveUiHtmlPath,
 } from '../server/server.js';
 import { getOrCreateGatewayConfig } from '../integrations/store.js';
+import { APP_VERSION } from '../shared/version.js';
 import {
   AGY_CONTROL_LOGO_SVG,
   AGY_CONTROL_WEB_MANIFEST,
@@ -44,7 +45,8 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
   const paths = await engine.getPaths();
   const config = await getOrCreateGatewayConfig(paths);
 
-  const host = options.host ?? config.host;
+  const isWorkerRole = process.env.AGY_WORKER_ROLE === 'worker';
+  const host = isWorkerRole ? '127.0.0.1' : (options.host ?? config.host);
   const port = options.port ?? config.port;
   const expectedToken = options.token ?? config.token;
   const corsOrigin = options.corsOrigin ?? config.corsOrigin;
@@ -186,6 +188,17 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     next();
   };
 
+  const requireCoordinator: express.RequestHandler = (_req, res, next) => {
+    if (isWorkerRole) {
+      res.status(403).json({
+        error:
+          'Forbidden: Coordinator administration/provisioning routes are disabled on Worker-role Gateways.',
+      });
+      return;
+    }
+    next();
+  };
+
   app.use('/api/v1', requireAuth);
   app.use('/mcp', requireAuth);
 
@@ -203,9 +216,12 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
         const isConflict =
           (err instanceof Error && err.name === 'DuplicateSwitchError') ||
           msg.startsWith('DUPLICATE_SWITCH:') ||
-          msg.startsWith('AFFINITY_MISMATCH:');
+          msg.startsWith('AFFINITY_MISMATCH:') ||
+          msg.includes('진행 중인 작업 보호');
         const isNotFound =
-          msg.startsWith('RUNTIME_NOT_FOUND:') || msg.includes('not found');
+          msg.startsWith('RUNTIME_NOT_FOUND:') ||
+          msg.includes('not found') ||
+          msg.includes('찾을 수 없습니다');
         const status = isConflict ? 409 : isNotFound ? 404 : 400;
         res.status(status).json({
           error: msg,
@@ -217,7 +233,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const internalMcpServer = createAgyControlServer({ engine });
   const internalMcpClient = new Client(
-    { name: 'agy-control-standalone-bridge', version: '1.1.0' },
+    { name: 'agy-control-standalone-bridge', version: APP_VERSION },
     { capabilities: {} },
   );
   await Promise.all([
@@ -225,10 +241,36 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     internalMcpClient.connect(clientTransport),
   ]);
 
+  const WORKER_FORBIDDEN_TOOLS = new Set([
+    'app_register_runtime',
+    'app_switch_active_runtime',
+    'app_start_runtime',
+    'app_stop_runtime',
+    'app_delete_runtime',
+    'app_provision_worker',
+    'app_launch_worker_elevation',
+    'app_check_worker_activation',
+    'app_start_worker_auth',
+    'app_submit_worker_auth_code',
+    'app_verify_worker_register',
+    'app_start_worker',
+    'app_stop_worker',
+    'app_restart_worker',
+    'app_sync_worker_version',
+    'app_update_worker_config',
+    'app_remove_worker',
+  ]);
+
   app.post(
     '/api/v1/tools/:name',
     wrap(async (req, res) => {
       const toolName = paramStr(req.params.name);
+      if (isWorkerRole && WORKER_FORBIDDEN_TOOLS.has(toolName)) {
+        res.status(403).json({
+          error: `Forbidden: Coordinator tool '${toolName}' cannot run on Worker-role Gateways.`,
+        });
+        return;
+      }
       const args =
         req.body && typeof req.body === 'object'
           ? (req.body as Record<string, unknown>)
@@ -540,8 +582,252 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
 
   app.delete(
     '/api/v1/runtimes/:id',
+    requireCoordinator,
     wrap(async (req, res) => {
       res.json(await engine.deleteRuntime(paramStr(req.params.id)));
+    }),
+  );
+
+  // --- Self-Worker Endpoints (allowed on both Worker and local runtime) ---
+  app.get(
+    '/api/v1/worker/telemetry',
+    wrap(async (req, res) => {
+      const coordinatorVersion =
+        typeof req.query.coordinatorVersion === 'string'
+          ? req.query.coordinatorVersion
+          : undefined;
+      res.json(await engine.getSelfWorkerTelemetry(coordinatorVersion));
+    }),
+  );
+
+  app.post(
+    '/api/v1/worker/verify-model',
+    wrap(async (req, res) => {
+      const prompt =
+        typeof req.body?.prompt === 'string' ? req.body.prompt : undefined;
+      const model =
+        typeof req.body?.model === 'string' ? req.body.model : undefined;
+      res.json(await engine.verifySelfWorkerModel({ prompt, model }));
+    }),
+  );
+
+  app.post(
+    '/api/v1/worker/prompt',
+    wrap(async (req, res) => {
+      const prompt = String(req.body?.prompt ?? '').trim();
+      if (!prompt) {
+        res.status(400).json({ error: 'prompt is required' });
+        return;
+      }
+      const model =
+        typeof req.body?.model === 'string' ? req.body.model : undefined;
+      const timeoutMs =
+        typeof req.body?.timeoutMs === 'number' ? req.body.timeoutMs : undefined;
+      res.json(await engine.runHeadlessPrompt({ prompt, model, timeoutMs }));
+    }),
+  );
+
+  app.post(
+    '/api/v1/worker/auth/login',
+    wrap(async (req, res) => {
+      const workerId =
+        typeof req.body?.workerId === 'string' ? req.body.workerId : undefined;
+      res.status(201).json(await engine.startSelfWorkerAuthLogin(workerId));
+    }),
+  );
+
+  app.get(
+    '/api/v1/worker/auth/status',
+    wrap(async (req, res) => {
+      const workerId =
+        typeof req.query.workerId === 'string' ? req.query.workerId : undefined;
+      res.json(engine.getSelfWorkerAuthStatus(workerId));
+    }),
+  );
+
+  app.post(
+    '/api/v1/worker/auth/submit',
+    wrap(async (req, res) => {
+      const workerId =
+        typeof req.body?.workerId === 'string' ? req.body.workerId : undefined;
+      const input = String(req.body?.input ?? '');
+      if (!input.trim()) {
+        res.status(400).json({ error: 'input is required' });
+        return;
+      }
+      res.json(await engine.submitSelfWorkerAuthCode({ workerId, input }));
+    }),
+  );
+
+  // --- Coordinator Automatic Worker Provisioner & Lifecycle Management ---
+  app.use('/api/v1/workers', requireCoordinator);
+
+  app.get(
+    '/api/v1/workers/diagnostics',
+    wrap(async (req, res) => {
+      const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      res.json(await engine.getHostProvisioningDiagnostics(refresh));
+    }),
+  );
+
+  app.get(
+    '/api/v1/workers',
+    wrap(async (req, res) => {
+      const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      res.json(await engine.getWorkersSnapshot(refresh));
+    }),
+  );
+
+  app.post(
+    '/api/v1/workers/provision',
+    wrap(async (req, res) => {
+      const body = req.body ?? {};
+      const rec = await engine.provisionWorker({
+        alias: String(body.alias ?? ''),
+        envType: body.envType,
+        targetOsUser:
+          typeof body.targetOsUser === 'string' ? body.targetOsUser : undefined,
+        targetDistroOrHost:
+          typeof body.targetDistroOrHost === 'string'
+            ? body.targetDistroOrHost
+            : undefined,
+        peerToken:
+          typeof body.peerToken === 'string' ? body.peerToken : undefined,
+        expectedEmail:
+          typeof body.expectedEmail === 'string'
+            ? body.expectedEmail
+            : undefined,
+        envVarRef:
+          typeof body.envVarRef === 'string' ? body.envVarRef : undefined,
+        gcpProject:
+          typeof body.gcpProject === 'string' ? body.gcpProject : undefined,
+        gcpLocation:
+          typeof body.gcpLocation === 'string' ? body.gcpLocation : undefined,
+        autoStartAtBoot: Boolean(body.autoStartAtBoot),
+        lazyStart:
+          typeof body.lazyStart === 'boolean' ? body.lazyStart : undefined,
+        idleTimeoutMinutes:
+          typeof body.idleTimeoutMinutes === 'number'
+            ? body.idleTimeoutMinutes
+            : undefined,
+        launchUac: Boolean(body.launchUac),
+      });
+      res.status(201).json(rec);
+    }),
+  );
+
+  app.post(
+    '/api/v1/workers/:id/launch-elevation',
+    wrap(async (req, res) => {
+      res.json(await engine.launchWorkerElevation(paramStr(req.params.id)));
+    }),
+  );
+
+  app.post(
+    '/api/v1/workers/:id/check-activation',
+    wrap(async (req, res) => {
+      res.json(await engine.checkWorkerActivation(paramStr(req.params.id)));
+    }),
+  );
+
+  app.post(
+    '/api/v1/workers/:id/auth/start',
+    wrap(async (req, res) => {
+      res.status(201).json(await engine.startWorkerAuth(paramStr(req.params.id)));
+    }),
+  );
+
+  app.get(
+    '/api/v1/workers/:id/auth/status',
+    wrap(async (req, res) => {
+      res.json(await engine.getWorkerAuthStatus(paramStr(req.params.id)));
+    }),
+  );
+
+  app.post(
+    '/api/v1/workers/:id/auth/submit',
+    wrap(async (req, res) => {
+      const codeInput = String(req.body?.input ?? '');
+      res.json(
+        await engine.submitWorkerAuthCode(paramStr(req.params.id), codeInput),
+      );
+    }),
+  );
+
+  app.post(
+    '/api/v1/workers/:id/verify',
+    wrap(async (req, res) => {
+      const body = req.body ?? {};
+      res.json(
+        await engine.verifyWorkerAndRegister(paramStr(req.params.id), {
+          prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
+          model: typeof body.model === 'string' ? body.model : undefined,
+        }),
+      );
+    }),
+  );
+
+  app.post(
+    '/api/v1/workers/:id/start',
+    wrap(async (req, res) => {
+      res.json(await engine.startManagedWorker(paramStr(req.params.id)));
+    }),
+  );
+
+  app.post(
+    '/api/v1/workers/:id/stop',
+    wrap(async (req, res) => {
+      res.json(
+        await engine.stopManagedWorker(paramStr(req.params.id), {
+          force: Boolean(req.body?.force),
+        }),
+      );
+    }),
+  );
+
+  app.post(
+    '/api/v1/workers/:id/restart',
+    wrap(async (req, res) => {
+      res.json(await engine.restartManagedWorker(paramStr(req.params.id)));
+    }),
+  );
+
+  app.post(
+    '/api/v1/workers/:id/sync-version',
+    wrap(async (req, res) => {
+      res.json(await engine.syncManagedWorkerVersion(paramStr(req.params.id)));
+    }),
+  );
+
+  app.patch(
+    '/api/v1/workers/:id/config',
+    wrap(async (req, res) => {
+      const body = req.body ?? {};
+      res.json(
+        await engine.updateManagedWorkerConfig(paramStr(req.params.id), {
+          autoStartAtBoot:
+            typeof body.autoStartAtBoot === 'boolean'
+              ? body.autoStartAtBoot
+              : undefined,
+          lazyStart:
+            typeof body.lazyStart === 'boolean' ? body.lazyStart : undefined,
+          idleTimeoutMinutes:
+            typeof body.idleTimeoutMinutes === 'number'
+              ? body.idleTimeoutMinutes
+              : undefined,
+          expectedEmail:
+            typeof body.expectedEmail === 'string'
+              ? body.expectedEmail
+              : undefined,
+        }),
+      );
+    }),
+  );
+
+  app.delete(
+    '/api/v1/workers/:id',
+    wrap(async (req, res) => {
+      res.json(await engine.removeManagedWorker(paramStr(req.params.id)));
     }),
   );
 
@@ -823,6 +1109,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
 
   app.patch(
     '/api/v1/integrations/gateway',
+    requireCoordinator,
     wrap(async (req, res) => {
       const updated = await engine.updateGatewayNetwork(req.body ?? {});
       res.json(updated);

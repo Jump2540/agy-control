@@ -66,7 +66,7 @@ export function createAgyControlServer(options?: {
   const server = new McpServer(
     {
       name: 'agy-control',
-      version: '1.1.0',
+      version: '1.2.0',
     },
     {
       capabilities: {
@@ -1507,6 +1507,301 @@ export function createAgyControlServer(options?: {
       try {
         const res = await engine.deleteRuntime(args.runtimeId);
         return jsonResult(`Deleted runtime ${res.deletedRuntimeId}`, res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_get_host_provisioning_diagnostics',
+    {
+      description: 'Diagnose Windows/WSL2/Hyper-V/Docker/Remote host isolation readiness and resource tradeoffs',
+      inputSchema: z.object({ refresh: z.boolean().optional() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const diag = await engine.getHostProvisioningDiagnostics(Boolean(args.refresh));
+        return jsonResult(
+          `Host diagnostics (${diag.platform}, admin=${diag.isAdmin}, vmp=${diag.virtualMachinePlatformState})`,
+          diag,
+        );
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_list_managed_workers',
+    {
+      description: 'List managed Workers, lifecycle telemetry (CPU/RAM/Disk), and host provisioning diagnostics',
+      inputSchema: z.object({ refresh: z.boolean().optional() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const snap = await engine.getWorkersSnapshot(Boolean(args.refresh));
+        return jsonResult(`Managed workers: ${snap.workers.length}`, snap);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_provision_worker',
+    {
+      description: 'Create an isolated Worker provisioning plan, NTFS/LSA setup script, or register a remote peer',
+      inputSchema: z.object({
+        alias: z.string(),
+        envType: z.enum([
+          'windows-local-user',
+          'wsl2-distro',
+          'remote-peer',
+          'isolated-api-key',
+          'isolated-adc',
+        ]),
+        targetOsUser: z.string().optional(),
+        targetDistroOrHost: z.string().optional(),
+        peerToken: z.string().optional(),
+        expectedEmail: z.string().optional(),
+        envVarRef: z.string().optional(),
+        gcpProject: z.string().optional(),
+        gcpLocation: z.string().optional(),
+        autoStartAtBoot: z.boolean().optional(),
+        lazyStart: z.boolean().optional(),
+        idleTimeoutMinutes: z.number().optional(),
+        launchUac: z.boolean().optional(),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const worker = await engine.provisionWorker(args);
+        return jsonResult(`Provisioned worker ${worker.alias} (${worker.lifecycleState})`, worker);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_launch_worker_elevation',
+    {
+      description: 'Launch interactive Windows UAC elevation prompt for a Worker setup script',
+      inputSchema: z.object({ workerId: z.string() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const res = await engine.launchWorkerElevation(args.workerId);
+        return jsonResult(res.message, res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_check_worker_activation',
+    {
+      description: 'Check OS user/scheduled task creation and loopback Worker Gateway readiness',
+      inputSchema: z.object({ workerId: z.string() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const worker = await engine.checkWorkerActivation(args.workerId);
+        return jsonResult(`Worker ${worker.alias}: ${worker.lifecycleState}`, worker);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_start_worker_auth',
+    {
+      description: 'Start official agy acp --login inside an isolated Worker to obtain Google OAuth URL',
+      inputSchema: z.object({ workerId: z.string() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const session = await engine.startWorkerAuth(args.workerId);
+        return jsonResult(`Auth status=${session.status}`, session);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_get_worker_auth_status',
+    {
+      description: 'Poll official Google OAuth URL / completion status inside an isolated Worker',
+      inputSchema: z.object({ workerId: z.string() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const session = await engine.getWorkerAuthStatus(args.workerId);
+        return jsonResult(`Auth status=${session.status}`, session);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_submit_worker_auth_code',
+    {
+      description: 'Submit pasted Google OAuth callback URL or authorization code to a waiting Worker login flow',
+      inputSchema: z.object({ workerId: z.string(), input: z.string() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const session = await engine.submitWorkerAuthCode(args.workerId, args.input);
+        return jsonResult(`Auth status=${session.status}`, session);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_verify_worker_register',
+    {
+      description: 'Run 3-gate verification (live auth + OS independence + real model call) and register Worker with Runtime Broker',
+      inputSchema: z.object({
+        workerId: z.string(),
+        model: z.string().optional(),
+        prompt: z.string().optional(),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const res = await engine.verifyWorkerAndRegister(args.workerId, {
+          model: args.model,
+          prompt: args.prompt,
+        });
+        return jsonResult(
+          `Verified ${res.worker.alias}: autoSwitch=${res.worker.supportsAutoSwitch}`,
+          res,
+        );
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_start_worker',
+    {
+      description: 'Start a stopped managed Worker',
+      inputSchema: z.object({ workerId: z.string() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const w = await engine.startManagedWorker(args.workerId);
+        return jsonResult(`Started worker ${w.alias}: ${w.lifecycleState}`, w);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_stop_worker',
+    {
+      description: 'Safely stop an idle managed Worker (protects running tasks unless force=true)',
+      inputSchema: z.object({ workerId: z.string(), force: z.boolean().optional() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const w = await engine.stopManagedWorker(args.workerId, { force: args.force });
+        return jsonResult(`Stopped worker ${w.alias}: ${w.lifecycleState}`, w);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_restart_worker',
+    {
+      description: 'Restart a managed Worker process cleanly',
+      inputSchema: z.object({ workerId: z.string() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const w = await engine.restartManagedWorker(args.workerId);
+        return jsonResult(`Restarted worker ${w.alias}: ${w.lifecycleState}`, w);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_sync_worker_version',
+    {
+      description: 'Restart/sync a managed Worker so it matches the Coordinator version',
+      inputSchema: z.object({ workerId: z.string() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const w = await engine.syncManagedWorkerVersion(args.workerId);
+        return jsonResult(`Synced worker ${w.alias}: ${w.lifecycleState}`, w);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_update_worker_config',
+    {
+      description: 'Update Worker lifecycle policies (autoStartAtBoot, lazyStart, idleTimeoutMinutes, expectedEmail)',
+      inputSchema: z.object({
+        workerId: z.string(),
+        autoStartAtBoot: z.boolean().optional(),
+        lazyStart: z.boolean().optional(),
+        idleTimeoutMinutes: z.number().optional(),
+        expectedEmail: z.string().optional(),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const { workerId, ...patch } = args;
+        const w = await engine.updateManagedWorkerConfig(workerId, patch);
+        return jsonResult(`Updated worker config for ${w.alias}`, w);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_remove_worker',
+    {
+      description: 'Remove a managed Worker, unregister its task, remove from Broker, and delete its Worker data directory',
+      inputSchema: z.object({ workerId: z.string() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const res = await engine.removeManagedWorker(args.workerId);
+        return jsonResult(`Removed worker ${res.removedWorkerId}`, res);
       } catch (err) {
         return errorResult(err);
       }

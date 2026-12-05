@@ -2,18 +2,22 @@ import React, { useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowUpCircle,
   CheckCircle2,
   Cpu,
+  HardDrive,
   KeyRound,
   Layers,
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Server,
   ShieldAlert,
   ShieldCheck,
   Square,
   Trash2,
+  Wand2,
   WifiOff,
   XCircle,
   Zap,
@@ -24,10 +28,12 @@ import {
 } from '../../shared/quota-utils.js';
 import type {
   AutoSwitchExecutionReport,
+  ManagedWorkerRecord,
   RuntimeBrokerSnapshot,
   RuntimeDescriptor,
   RuntimeIsolationDriver,
   RuntimeWorkerStatus,
+  WorkerLifecycleSnapshot,
 } from '../../shared/types.js';
 import { type AppOrBridge, callTool, formatRelativeTime } from '../api.js';
 import { Modal } from './UiPrimitives.js';
@@ -76,21 +82,29 @@ function renderStatusPill(status: RuntimeWorkerStatus, authExpired: boolean) {
 export function RuntimeBrokerSection({
   app,
   snapshot,
+  workersSnapshot,
   loading,
   onRefreshRuntimes,
+  onRefreshWorkers,
   onAfterRuntimeSwitch,
+  onOpenWizard,
   onToast,
 }: {
   app: AppOrBridge;
   snapshot: RuntimeBrokerSnapshot | null;
+  workersSnapshot?: WorkerLifecycleSnapshot | null;
   loading: boolean;
   onRefreshRuntimes: (probeAll?: boolean) => Promise<void> | void;
+  onRefreshWorkers?: (refreshDiag?: boolean) => Promise<void> | void;
   onAfterRuntimeSwitch: () => Promise<void> | void;
+  onOpenWizard?: (resumeWorker?: ManagedWorkerRecord | null) => void;
   onToast: (kind: 'info' | 'success' | 'error', msg: string) => void;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [registerOpen, setRegisterOpen] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmRemoveWorkerId, setConfirmRemoveWorkerId] = useState<string | null>(null);
+  const [forceStopWorkerId, setForceStopWorkerId] = useState<string | null>(null);
   const [showAuditDetails, setShowAuditDetails] = useState(false);
   const [lastReportOverride, setLastReportOverride] =
     useState<AutoSwitchExecutionReport | null>(null);
@@ -445,7 +459,7 @@ export function RuntimeBrokerSection({
       {/* Broker Overview Card */}
       <div className="card">
         <div className="item-title-row" style={{ marginBottom: 8 }}>
-          <div className="row" style={{ gap: 8 }}>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <Layers size={16} />
             <strong>Runtime Broker &amp; 다중 독립 런타임 라우터</strong>
             <span className={`pill ${autoSwitchCount >= 2 ? 'pill-success' : 'pill-info'}`}>
@@ -454,25 +468,39 @@ export function RuntimeBrokerSection({
                 : '런타임 상태 점검 중...'}
             </span>
           </div>
-          <div className="row" style={{ gap: 6 }}>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
             <button
               type="button"
               className="btn btn-sm"
               disabled={Boolean(busyId) || loading}
-              onClick={() => void onRefreshRuntimes(true)}
+              onClick={() => {
+                void onRefreshRuntimes(true);
+                if (onRefreshWorkers) void onRefreshWorkers(true);
+              }}
             >
               <RefreshCw size={12} />
-              전체 런타임 점검
+              전체 점검
             </button>
             <button
               type="button"
-              className="btn btn-sm btn-primary"
+              className="btn btn-sm"
               disabled={Boolean(busyId)}
               onClick={() => setRegisterOpen(true)}
             >
               <Plus size={12} />
-              독립 런타임 등록
+              수동 Peer 등록
             </button>
+            {onOpenWizard && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={Boolean(busyId)}
+                onClick={() => onOpenWizard(null)}
+              >
+                <Wand2 size={12} />
+                독립 계정 추가 마법사
+              </button>
+            )}
           </div>
         </div>
 
@@ -521,6 +549,303 @@ export function RuntimeBrokerSection({
           )}
         </div>
       </div>
+
+      {/* Automatic Worker Provisioner & Worker Lifecycle Manager */}
+      {workersSnapshot && (
+        <div className="card">
+          <div className="item-title-row" style={{ marginBottom: 10 }}>
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <Cpu size={16} />
+              <strong>자동 Worker 프로비저닝 &amp; 생명주기 관리</strong>
+              <span className="pill">
+                Worker {workersSnapshot.workers.length}개
+              </span>
+              <span className="pill pill-info">
+                호스트: {workersSnapshot.diagnostics.isAdmin ? '관리자' : '표준 사용자'} · VMP:{' '}
+                {workersSnapshot.diagnostics.virtualMachinePlatformState}
+              </span>
+            </div>
+            {onRefreshWorkers && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={Boolean(busyId)}
+                onClick={() => void onRefreshWorkers(true)}
+              >
+                <RefreshCw size={12} /> 환경·Worker 새로고침
+              </button>
+            )}
+          </div>
+
+          {workersSnapshot.workers.length === 0 ? (
+            <div className="notice" style={{ fontSize: 12 }}>
+              <div>
+                프로비저닝된 독립 Worker가 아직 없습니다. 상단의 <strong>&quot;독립 계정 추가 마법사&quot;</strong>를 누르면 호스트 진단(1순위:{' '}
+                <span className="mono">
+                  {workersSnapshot.diagnostics.environments[0]?.label ?? 'Windows 로컬 사용자'}
+                </span>
+                ), UAC/원격 구성, 공식 <span className="mono">agy acp --login</span>, 3관문(인증·독립·모델 호출) 검증까지 12단계로 안내합니다.
+              </div>
+            </div>
+          ) : (
+            <div className="list-stack" style={{ gap: 8 }}>
+              {workersSnapshot.workers.map((w) => {
+                const t = w.telemetry;
+                const ramMb = t ? Math.round(t.memoryRssBytes / (1024 * 1024)) : null;
+                const diskMb = t ? (t.diskBytes / (1024 * 1024)).toFixed(1) : null;
+                return (
+                  <div key={w.workerId} className="list-item runtime-card">
+                    <div className="item-title-row" style={{ marginBottom: 6 }}>
+                      <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                        <strong>{w.alias}</strong>
+                        <span className="pill">{w.envType}</span>
+                        <span
+                          className={`pill ${
+                            w.lifecycleState === 'online'
+                              ? 'pill-success'
+                              : w.lifecycleState === 'reauth_required' ||
+                                  w.lifecycleState === 'auth_expired' ||
+                                  w.lifecycleState === 'error'
+                                ? 'pill-danger'
+                                : 'pill-warning'
+                          }`}
+                        >
+                          {w.lifecycleState}
+                        </span>
+                        {w.supportsAutoSwitch ? (
+                          <span className="pill pill-success">
+                            <ShieldCheck size={10} /> 자동전환 인증됨
+                          </span>
+                        ) : (
+                          <span className="pill pill-warning">
+                            <ShieldAlert size={10} /> 미검증
+                          </span>
+                        )}
+                      </div>
+                      <span className="mono muted" style={{ fontSize: 11 }}>
+                        {w.workerUrl || 'stdio'} · {w.osUser ?? '-'} @ {w.distroOrHost ?? '-'}
+                      </span>
+                    </div>
+
+                    <div className="gate-pill-row" style={{ marginBottom: 6 }}>
+                      <span className={`pill ${w.authVerified ? 'pill-success' : 'pill-danger'}`}>
+                        인증: {w.authVerified ? (w.verifiedEmail ?? '유효') : '미완료'}
+                      </span>
+                      <span className={`pill ${w.isolationVerified ? 'pill-success' : 'pill-danger'}`}>
+                        격리: {w.isolationVerified ? '독립 검증' : '미검증'}
+                      </span>
+                      <span className={`pill ${w.modelCallVerified ? 'pill-success' : 'pill-danger'}`}>
+                        모델호출: {w.modelCallVerified ? '통과' : '미확인'}
+                      </span>
+                      {t && !t.versionCompatible && (
+                        <span className="pill pill-warning">
+                          버전 불일치 ({t.workerVersion} ≠ {t.coordinatorVersion})
+                        </span>
+                      )}
+                    </div>
+
+                    {t && (
+                      <div className="worker-telemetry-grid" style={{ marginBottom: 8 }}>
+                        <span className="mono muted">
+                          CPU: {t.cpuPercent !== null ? `${t.cpuPercent}%` : '-'}
+                        </span>
+                        <span className="mono muted">RAM: {ramMb}MB</span>
+                        <span className="mono muted">
+                          <HardDrive size={10} style={{ display: 'inline', verticalAlign: 'middle' }} /> 디스크:{' '}
+                          {diskMb}MB
+                        </span>
+                        <span className="mono muted">버전: v{t.workerVersion}</span>
+                        <span className="mono muted">토큰: {t.tokenRefreshState}</span>
+                        <span className="mono muted">재시작: {w.restartCount}회</span>
+                      </div>
+                    )}
+
+                    {w.lastError && (
+                      <div className="muted" style={{ fontSize: 11.5, color: 'var(--fg-warning)', marginBottom: 6 }}>
+                        사유: {w.lastError}
+                      </div>
+                    )}
+
+                    <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                      <div className="row" style={{ gap: 8, fontSize: 11.5, flexWrap: 'wrap' }}>
+                        <label className="row" style={{ gap: 4 }}>
+                          <input
+                            type="checkbox"
+                            checked={w.autoStartAtBoot}
+                            disabled={Boolean(busyId)}
+                            onChange={(e) =>
+                              void withBusy(`cfg-${w.workerId}`, async () => {
+                                await callTool(app, 'app_update_worker_config', {
+                                  workerId: w.workerId,
+                                  autoStartAtBoot: e.target.checked,
+                                });
+                                if (onRefreshWorkers) await onRefreshWorkers(false);
+                              })
+                            }
+                          />
+                          부팅 자동시작
+                        </label>
+                        <label className="row" style={{ gap: 4 }}>
+                          <input
+                            type="checkbox"
+                            checked={w.lazyStart}
+                            disabled={Boolean(busyId)}
+                            onChange={(e) =>
+                              void withBusy(`cfg-${w.workerId}`, async () => {
+                                await callTool(app, 'app_update_worker_config', {
+                                  workerId: w.workerId,
+                                  lazyStart: e.target.checked,
+                                });
+                                if (onRefreshWorkers) await onRefreshWorkers(false);
+                              })
+                            }
+                          />
+                          지연 시작
+                        </label>
+                      </div>
+
+                      <div className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
+                        {onOpenWizard && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            disabled={Boolean(busyId)}
+                            onClick={() => onOpenWizard(w)}
+                          >
+                            <Wand2 size={11} />
+                            {w.lifecycleState === 'reauth_required'
+                              ? '재인증 마법사'
+                              : !w.supportsAutoSwitch
+                                ? '마법사 계속'
+                                : '검증·설정'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={Boolean(busyId)}
+                          onClick={() =>
+                            void withBusy(`start-${w.workerId}`, async () => {
+                              await callTool(app, 'app_start_worker', { workerId: w.workerId });
+                              await onAfterRuntimeSwitch();
+                              if (onRefreshWorkers) await onRefreshWorkers(false);
+                            })
+                          }
+                        >
+                          <Play size={11} /> 시작
+                        </button>
+                        {forceStopWorkerId === w.workerId ? (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            disabled={Boolean(busyId)}
+                            onClick={() =>
+                              void withBusy(`stop-${w.workerId}`, async () => {
+                                await callTool(app, 'app_stop_worker', {
+                                  workerId: w.workerId,
+                                  force: true,
+                                });
+                                setForceStopWorkerId(null);
+                                await onAfterRuntimeSwitch();
+                                if (onRefreshWorkers) await onRefreshWorkers(false);
+                              })
+                            }
+                          >
+                            작업 중지 확인(Force)
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={Boolean(busyId)}
+                            onClick={async () => {
+                              try {
+                                setBusyId(`stop-${w.workerId}`);
+                                await callTool(app, 'app_stop_worker', {
+                                  workerId: w.workerId,
+                                  force: false,
+                                });
+                                await onAfterRuntimeSwitch();
+                                if (onRefreshWorkers) await onRefreshWorkers(false);
+                              } catch (err) {
+                                const msg = err instanceof Error ? err.message : String(err);
+                                if (msg.includes('진행 중인 작업 보호')) {
+                                  setForceStopWorkerId(w.workerId);
+                                }
+                                onToast('error', msg);
+                              } finally {
+                                setBusyId(null);
+                              }
+                            }}
+                          >
+                            <Square size={11} /> 중지
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={Boolean(busyId)}
+                          onClick={() =>
+                            void withBusy(`restart-${w.workerId}`, async () => {
+                              await callTool(app, 'app_restart_worker', { workerId: w.workerId });
+                              await onAfterRuntimeSwitch();
+                              if (onRefreshWorkers) await onRefreshWorkers(false);
+                            })
+                          }
+                        >
+                          <RotateCcw size={11} /> 재시작
+                        </button>
+                        {t && !t.versionCompatible && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={Boolean(busyId)}
+                            onClick={() =>
+                              void withBusy(`sync-${w.workerId}`, async () => {
+                                await callTool(app, 'app_sync_worker_version', { workerId: w.workerId });
+                                if (onRefreshWorkers) await onRefreshWorkers(false);
+                              })
+                            }
+                          >
+                            <ArrowUpCircle size={11} /> 버전 동기화
+                          </button>
+                        )}
+                        {confirmRemoveWorkerId === w.workerId ? (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            disabled={Boolean(busyId)}
+                            onClick={() =>
+                              void withBusy(`rm-${w.workerId}`, async () => {
+                                await callTool(app, 'app_remove_worker', { workerId: w.workerId });
+                                setConfirmRemoveWorkerId(null);
+                                await onAfterRuntimeSwitch();
+                                if (onRefreshWorkers) await onRefreshWorkers(false);
+                                onToast('success', `${w.alias} Worker를 정리·삭제했습니다.`);
+                              })
+                            }
+                          >
+                            삭제 확정
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={Boolean(busyId)}
+                            onClick={() => setConfirmRemoveWorkerId(w.workerId)}
+                          >
+                            <Trash2 size={11} /> 제거
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 12-Step Auto-Switch Execution Report */}
       {lastSwitch && (

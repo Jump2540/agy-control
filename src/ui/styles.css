@@ -1044,7 +1044,10 @@ textarea {
 .item-title-row > .row:last-child,
 .item-title-row > .btn:last-child,
 .item-title-row > .pill:last-child {
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 
 .item-title {
@@ -1716,5 +1719,84 @@ textarea {
 @media (max-width: 600px) {
   .runtime-steps-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+/* 12-Step Account Addition Wizard & Worker Lifecycle Telemetry */
+.wizard-stepper {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 5px;
+}
+
+.wizard-step-chip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
+  font-size: 11px;
+  color: var(--fg-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wizard-step-chip.done {
+  border-color: rgba(16, 185, 129, 0.45);
+  color: var(--fg-success);
+}
+
+.wizard-step-chip.current {
+  border-color: var(--ring-primary);
+  color: var(--fg-primary);
+  font-weight: 600;
+}
+
+.wizard-env-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  color: var(--fg-primary);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.wizard-env-card:hover {
+  border-color: var(--ring-primary);
+}
+
+.wizard-env-card.selected {
+  border-color: var(--ring-primary);
+  box-shadow: inset 0 0 0 1px rgba(16, 163, 127, 0.35);
+}
+
+.gate-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.worker-telemetry-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-secondary);
+  font-size: 11.5px;
+}
+
+@media (max-width: 600px) {
+  .wizard-stepper {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

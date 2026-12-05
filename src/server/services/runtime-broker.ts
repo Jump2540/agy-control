@@ -19,6 +19,7 @@ import type { AntigravityApiClient } from '../antigravity-api.js';
 import type { AntigravityPaths } from '../paths.js';
 import { readJsonFile, sanitizeSlug, writeJsonAtomic } from '../paths.js';
 import { maskToken } from '../../integrations/store.js';
+import { APP_VERSION } from '../../shared/version.js';
 import type { AccountManager } from './account-manager.js';
 import {
   normalizeAccountId,
@@ -27,7 +28,11 @@ import {
 } from './account-store.js';
 import { buildIsolatedEnv, type AcpClientService } from './acp-client.js';
 import { listConversations } from './conversations.js';
-import { listAgyModels, resolveAgyCliBinary } from './quota.js';
+import {
+  getAccountQuota,
+  listAgyModels,
+  resolveAgyCliBinary,
+} from './quota.js';
 
 export const LOCAL_PRIMARY_RUNTIME_ID = 'local-primary';
 
@@ -279,25 +284,59 @@ export class RuntimeBroker {
     const runningCount = (convs.conversations ?? []).filter(
       (c) => c.runState === 'RUN_STATE_RUNNING',
     ).length;
-    const cliModels = activeProfile?.availableModels?.length
+
+    let hasValidAuth = snap.activeSession.hasValidAuth;
+    let authExpired = snap.activeSession.expiredDetected;
+    let userTierName = snap.activeSession.userTierName;
+    let planName = snap.activeSession.planName;
+    let cliModels = activeProfile?.availableModels?.length
       ? activeProfile.availableModels
       : await listAgyModels(paths).catch(() => []);
+
+    // When Antigravity GUI LS is not running (e.g., headless OS-user / WSL2 / SSH Worker),
+    // verify real auth validity via official `agy usage --json` + `agy acp session/new`.
+    if (!snap.activeSession.lsConnected) {
+      const cliBin = await resolveAgyCliBinary(paths);
+      if (cliBin) {
+        const [quotaRes, acpProbe] = await Promise.all([
+          getAccountQuota(paths, { forceRefresh: true }).catch(() => null),
+          this.acp.probeModelsAndTier(paths).catch(() => null),
+        ]);
+        const errText = `${quotaRes?.error ?? ''} ${acpProbe?.error ?? ''}`.toLowerCase();
+        if (acpProbe && acpProbe.models.length > 0 && quotaRes?.available) {
+          hasValidAuth = true;
+          authExpired = false;
+          userTierName = acpProbe.tierName ?? quotaRes.planTier ?? userTierName;
+          planName = acpProbe.tierName ?? quotaRes.planTier ?? planName;
+          cliModels = acpProbe.models;
+        } else if (
+          errText.includes('unauthenticated') ||
+          errText.includes('expired') ||
+          errText.includes('login') ||
+          errText.includes('unauthorized') ||
+          errText.includes('401')
+        ) {
+          hasValidAuth = false;
+          authExpired = errText.includes('expired');
+        }
+      }
+    }
 
     return {
       workerId: `worker-${os.hostname()}-${os.userInfo().username}`.toLowerCase(),
       service: 'agy-control-runtime-worker',
-      version: '1.1.0',
+      version: APP_VERSION,
       osUser: os.userInfo().username,
       hostname: os.hostname(),
       platform: os.platform(),
       geminiDir: paths.geminiDir,
       appDataDir: paths.appDataDir,
       lsConnected: snap.activeSession.lsConnected,
-      hasValidAuth: snap.activeSession.hasValidAuth,
-      authExpired: snap.activeSession.expiredDetected,
+      hasValidAuth,
+      authExpired,
       verifiedEmail: snap.activeSession.email,
-      userTierName: snap.activeSession.userTierName,
-      planName: snap.activeSession.planName,
+      userTierName,
+      planName,
       authMethod: activeProfile?.authMethod ?? 'oauth-personal',
       availableModels: cliModels,
       runningConversationsCount: runningCount,
@@ -582,7 +621,7 @@ export class RuntimeBroker {
         if (identity.authExpired || identity.hasValidAuth === false) {
           rt.status = 'auth_expired';
           rt.errorMessage = '이 런타임의 Google 인증이 만료되었거나 로그아웃되었습니다.';
-        } else if (identity.hasValidAuth === true && identity.verifiedEmail) {
+        } else if (identity.hasValidAuth === true) {
           rt.status = 'online';
           rt.lastVerifiedAt = now;
           rt.errorMessage = null;

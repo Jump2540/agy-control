@@ -7,6 +7,10 @@ import path from 'node:path';
 import { AntigravityApiClient, RawConversation } from '../antigravity-api.js';
 import { AntigravityPaths, pathExists } from '../paths.js';
 import { listProjects } from './projects.js';
+import {
+  listAgyCliConversations,
+  runAgyHeadlessPrompt,
+} from './quota.js';
 import type {
   ChatTurn,
   ConversationItem,
@@ -355,6 +359,32 @@ export async function listConversations(
   } = {},
 ): Promise<ConversationListResult> {
   if (!api.isConfigured()) {
+    if (process.env.AGY_WORKER_MODE === '1') {
+      const cliList = await listAgyCliConversations(paths);
+      return {
+        lsConnected: true,
+        conversations: cliList.slice(0, options.pageSize ?? 50).map((c) => ({
+          id: c.id,
+          title: c.title === '(untitled)' ? '' : c.title,
+          summary: '',
+          runState:
+            c.status === 'running' ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE',
+          createTime: c.modifiedAt,
+          updateTime: c.modifiedAt,
+          projectId: '',
+          projectName: null,
+          environmentId: 'worker-cli-headless',
+          parentConversationId: '',
+          rootConversationId: c.id,
+          tags: ['cli-headless'],
+          archived: false,
+          pinned: false,
+          starred: false,
+          conversationGroupId: '',
+          artifactFiles: [],
+        })),
+      };
+    }
     return {
       lsConnected: false,
       error:
@@ -427,6 +457,37 @@ export async function createConversation(
     prompt?: string;
   },
 ): Promise<ConversationItem> {
+  if (!api.isConfigured() && process.env.AGY_WORKER_MODE === '1') {
+    const promptText = input.prompt?.trim() || input.title?.trim() || 'Hello';
+    const cliRes = await runAgyHeadlessPrompt(paths, {
+      prompt: promptText,
+      model: input.model,
+    });
+    if (!cliRes.ok || !cliRes.conversationId) {
+      throw new Error(cliRes.error || 'Headless agy prompt execution failed');
+    }
+    const now = new Date().toISOString();
+    return {
+      id: cliRes.conversationId,
+      title: input.title?.trim() || promptText.slice(0, 48),
+      summary: cliRes.responsePreview,
+      runState: 'RUN_STATE_IDLE',
+      createTime: now,
+      updateTime: now,
+      projectId: input.projectId ?? '',
+      projectName: null,
+      environmentId: 'worker-cli-headless',
+      parentConversationId: '',
+      rootConversationId: cliRes.conversationId,
+      tags: input.tags ?? ['cli-headless'],
+      archived: false,
+      pinned: false,
+      starred: false,
+      conversationGroupId: '',
+      artifactFiles: [],
+    };
+  }
+
   const body: Record<string, unknown> = {};
   if (input.title?.trim()) body.title = input.title.trim();
   if (input.model?.trim()) body.model = input.model.trim();
@@ -828,6 +889,25 @@ export async function sendMessageToConversation(
   }
 
   if (!api.isConfigured()) {
+    if (process.env.AGY_WORKER_MODE === '1') {
+      const cliRes = await runAgyHeadlessPrompt(paths, {
+        prompt: message,
+        model: input.model,
+        conversationId: cid,
+      });
+      if (cliRes.ok) {
+        return {
+          ok: true,
+          conversationId: cliRes.conversationId || cid,
+          mode: 'agentapi',
+        };
+      }
+      return {
+        ok: false,
+        conversationId: cid,
+        error: cliRes.error || 'Headless CLI send failed',
+      };
+    }
     return {
       ok: false,
       conversationId: cid,

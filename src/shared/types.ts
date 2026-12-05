@@ -464,6 +464,11 @@ export type AgyEventType =
   | 'runtime.switched'
   | 'runtime.status'
   | 'runtime.restarted'
+  | 'worker.provisioned'
+  | 'worker.started'
+  | 'worker.stopped'
+  | 'worker.reauth_required'
+  | 'worker.removed'
   | 'test.ping';
 
 export interface AgyEvent {
@@ -917,4 +922,181 @@ export interface RuntimeBrokerSnapshot {
   conversationBindings: Record<string, string>;
   lastSwitch: AutoSwitchExecutionReport | null;
   audit: RuntimeArchitectureAudit;
+}
+
+// --- Automatic Worker Provisioning & Worker Lifecycle Management ---
+
+export type HostIsolationEnvironmentId =
+  | 'windows-local-user'
+  | 'wsl2-linux'
+  | 'hyperv-vm'
+  | 'docker-or-vm'
+  | 'remote-peer';
+
+export type WorkerEnvironmentType =
+  | 'windows-local-user'
+  | 'wsl2-distro'
+  | 'hyperv-vm'
+  | 'remote-peer'
+  | 'isolated-api-key'
+  | 'isolated-adc';
+
+export type WorkerLifecycleState =
+  | 'provisioning'
+  | 'awaiting_admin_approval'
+  | 'awaiting_oauth'
+  | 'online'
+  | 'stopped'
+  | 'starting'
+  | 'auth_expired'
+  | 'reauth_required'
+  | 'unreachable'
+  | 'error';
+
+export interface HostIsolationComparisonItem {
+  id: HostIsolationEnvironmentId;
+  label: string;
+  rank: number;
+  recommended: boolean;
+  availableNow: boolean;
+  requiresAdmin: boolean;
+  requiresReboot: boolean;
+  authIndependenceVerified: boolean;
+  estimatedIdleRamMb: number;
+  estimatedActiveRamMb: number;
+  estimatedDiskMb: number;
+  officialSupportNote: string;
+  blockers: string[];
+  setupSteps: string[];
+}
+
+export interface HostProvisioningDiagnostics {
+  checkedAt: string;
+  platform: string;
+  osCaption: string;
+  osBuild: string;
+  isAdmin: boolean;
+  totalRamMb: number;
+  freeRamMb: number;
+  freeDiskGb: number;
+  hypervisorPresent: boolean;
+  virtualMachinePlatformState: 'enabled' | 'disabled' | 'unknown';
+  wslSubsystemState: 'enabled' | 'disabled' | 'unknown';
+  hyperVState: 'enabled' | 'disabled' | 'unknown';
+  seclogonRunning: boolean;
+  taskSchedulerRunning: boolean;
+  dockerAvailable: boolean;
+  dockerRunning: boolean;
+  existingLocalUsers: string[];
+  existingWslDistros: Array<{ name: string; state: string; version: number }>;
+  cliInstalled: boolean;
+  cliPath: string | null;
+  cliVersion: string | null;
+  linuxCliManifestUrl: string;
+  environments: HostIsolationComparisonItem[];
+}
+
+export interface WorkerTelemetrySnapshot {
+  checkedAt: string;
+  workerVersion: string;
+  coordinatorVersion: string;
+  versionCompatible: boolean;
+  pid: number | null;
+  uptimeSeconds: number;
+  cpuPercent: number | null;
+  memoryRssBytes: number;
+  memoryHeapUsedBytes: number;
+  diskBytes: number;
+  cliVersion: string | null;
+  tokenRefreshState: 'valid' | 'auto_refreshed' | 'reauth_required' | 'unknown';
+}
+
+export interface WorkerAuthLoginSession {
+  workerId: string;
+  status: 'idle' | 'starting' | 'awaiting_user_login' | 'completed' | 'failed';
+  authUrl: string | null;
+  outputTail: string[];
+  startedAt: string | null;
+  completedAt: string | null;
+  error: string | null;
+}
+
+export interface WorkerVerifyModelResult {
+  ok: boolean;
+  model: string;
+  conversationId: string | null;
+  responsePreview: string;
+  latencyMs: number;
+  source: 'ls' | 'agy-cli' | 'acp';
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+  };
+  error?: string;
+}
+
+export interface WorkerProvisioningPlan {
+  planId: string;
+  workerId: string;
+  alias: string;
+  envType: WorkerEnvironmentType;
+  targetOsUser: string | null;
+  targetDistroOrHost: string | null;
+  bindHost: '127.0.0.1' | string;
+  port: number;
+  workerUrl: string;
+  taskName: string | null;
+  dataDir: string;
+  requiresAdminApproval: boolean;
+  requiresReboot: boolean;
+  adminApprovalReason: string | null;
+  elevationCommand: string | null;
+  scriptPath: string | null;
+  uninstallScriptPath: string | null;
+  scriptPreview: string;
+  securityNotes: string[];
+  createdAt: string;
+}
+
+export interface ManagedWorkerRecord {
+  workerId: string;
+  runtimeId: string | null;
+  alias: string;
+  envType: WorkerEnvironmentType;
+  osUser: string | null;
+  distroOrHost: string | null;
+  bindHost: string;
+  port: number;
+  workerUrl: string;
+  dataDir: string;
+  taskName: string | null;
+  autoStartAtBoot: boolean;
+  lazyStart: boolean;
+  idleTimeoutMinutes: number;
+  lifecycleState: WorkerLifecycleState;
+  authVerified: boolean;
+  isolationVerified: boolean;
+  modelCallVerified: boolean;
+  supportsAutoSwitch: boolean;
+  verifiedEmail: string | null;
+  expectedEmail: string | null;
+  userTierName: string | null;
+  lastModelCheckAt: string | null;
+  lastModelResponsePreview: string | null;
+  tokenPreview: string | null;
+  telemetry: WorkerTelemetrySnapshot | null;
+  plan: WorkerProvisioningPlan | null;
+  lastIdleActiveAt: string | null;
+  lastRestartAt: string | null;
+  restartCount: number;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkerLifecycleSnapshot {
+  diagnostics: HostProvisioningDiagnostics;
+  workers: ManagedWorkerRecord[];
+  updatedAt: string;
 }

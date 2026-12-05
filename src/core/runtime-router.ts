@@ -92,6 +92,7 @@ export class RuntimeRouter {
     payload?: Record<string, unknown>,
   ) => Promise<void>;
   private readonly local: LocalRuntimeHandlers;
+  private readonly ensureWorkerRunningFn?: (runtimeId: string) => Promise<void>;
   private switchInFlight = false;
 
   constructor(options: {
@@ -104,12 +105,14 @@ export class RuntimeRouter {
       payload?: Record<string, unknown>,
     ) => Promise<void>;
     local: LocalRuntimeHandlers;
+    ensureWorkerRunning?: (runtimeId: string) => Promise<void>;
   }) {
     this.broker = options.broker;
     this.acp = options.acp;
     this.getPathsFn = options.getPaths;
     this.emitEventFn = options.emitEvent;
     this.local = options.local;
+    this.ensureWorkerRunningFn = options.ensureWorkerRunning;
   }
 
   /**
@@ -217,12 +220,18 @@ export class RuntimeRouter {
       }
       record(2, 'check_connection', '2. 대상 런타임 연결 상태 확인', 'done', target.status);
 
-      // Step 3: Auto-start runtime if stopped
+      // Step 3: Auto-start runtime if stopped (supports ManagedWorker lazy-start wake)
       if (
         target.driver !== 'local-host-oauth' &&
         target.status === 'stopped'
       ) {
-        target = await this.broker.startRuntime(targetRuntimeId);
+        if (this.ensureWorkerRunningFn) {
+          await this.ensureWorkerRunningFn(targetRuntimeId).catch(() => undefined);
+          target = await this.broker.probeRuntime(targetRuntimeId, { silent: true });
+        }
+        if (target.status !== 'online') {
+          target = await this.broker.startRuntime(targetRuntimeId);
+        }
         if (target.status !== 'online') {
           record(3, 'start_runtime', '3. 필요 시 런타임 시작', 'failed', target.errorMessage || 'start failed');
           return await finishReport(
@@ -233,6 +242,9 @@ export class RuntimeRouter {
         }
         record(3, 'start_runtime', '3. 필요 시 런타임 시작', 'done', target.pid ? `PID ${target.pid}` : 'peer online');
       } else {
+        if (this.ensureWorkerRunningFn) {
+          await this.ensureWorkerRunningFn(targetRuntimeId).catch(() => undefined);
+        }
         record(3, 'start_runtime', '3. 필요 시 런타임 시작', 'skipped', '이미 활성/실행 중');
       }
 
