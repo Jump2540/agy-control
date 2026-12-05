@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type {
+  AccountPreferredSwitchMode,
   AccountProfile,
   AccountQuotaData,
   AccountsSystemSnapshot,
@@ -12,6 +13,9 @@ import type {
   AuthMethodId,
   AuthSwitchErrorCode,
   AuthSwitchSession,
+  AutoSwitchExecutionReport,
+  BrowserProfileRecord,
+  BrowserSwitchHistoryEntry,
   InterfaceCapabilitiesSnapshot,
   IsolatedRuntimeStatus,
   ModelQuotaSnapshot,
@@ -22,17 +26,27 @@ import type { AntigravityPaths } from '../paths.js';
 import { readJsonFile, writeJsonAtomic } from '../paths.js';
 import {
   appendAccountUsageSnapshot,
+  appendSwitchHistoryStore,
   createIdleSwitchSession,
   deleteAccountIsolatedFiles,
   normalizeAccountId,
   readAccountsRegistry,
+  readSwitchHistoryStore,
   recoverInterruptedSwitchSessionOnBoot,
   savePreSwitchBackup,
   TRANSIENT_FSM_STATES,
   writeAccountsRegistry,
   writeSwitchSession,
 } from './account-store.js';
-import { AcpClientService, buildIsolatedEnv } from './acp-client.js';
+import {
+  AcpClientService,
+  buildIsolatedEnv,
+  type OobLoginHandle,
+} from './acp-client.js';
+import {
+  BrowserProfileManager,
+  type BrowserLaunchResult,
+} from './browser-profiles.js';
 import { listConversations } from './conversations.js';
 import { getCustomizationsInventory } from './customizations.js';
 import { getAccountQuota, listAgyModels, resolveAgyCliBinary } from './quota.js';
@@ -46,6 +60,8 @@ export interface SwitchTimingOptions {
   startingAuthMs?: number;
   awaitingLoginMs?: number;
   loginPollMs?: number;
+  consentWatchMs?: number;
+  oobWaitUrlMs?: number;
   verifyingMs?: number;
   reconnectingMs?: number;
   refreshingUsageMs?: number;
@@ -60,6 +76,8 @@ const DEFAULT_TIMINGS: Required<SwitchTimingOptions> = {
   startingAuthMs: 15_000,
   awaitingLoginMs: 300_000,
   loginPollMs: 1_500,
+  consentWatchMs: 3_500,
+  oobWaitUrlMs: 50_000,
   verifyingMs: 20_000,
   reconnectingMs: 20_000,
   refreshingUsageMs: 25_000,
@@ -100,6 +118,15 @@ function classifyNetworkOrProcessError(err: unknown): {
 } {
   const msg = err instanceof Error ? err.message : String(err);
   const lower = msg.toLowerCase();
+  if (lower.includes('access_denied') || lower.includes('denied in the browser')) {
+    return { code: 'OAUTH_ACCESS_DENIED', message: msg };
+  }
+  if (lower.includes('consent_required')) {
+    return { code: 'CONSENT_REQUIRED', message: msg };
+  }
+  if (lower.includes('invalid_grant') || lower.includes('login_required') || lower.includes('reauth')) {
+    return { code: 'REAUTH_REQUIRED', message: msg };
+  }
   if (err instanceof Error && (err.name === 'TimeoutError' || lower.includes('timed out'))) {
     return { code: 'AUTH_TIMEOUT', message: msg };
   }
@@ -116,6 +143,15 @@ function classifyNetworkOrProcessError(err: unknown): {
     return { code: 'PROCESS_CRASH', message: msg };
   }
   return { code: 'PROCESS_CRASH', message: msg };
+}
+
+function summarizeOAuthUrlSafe(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    return `${u.origin}${u.pathname}?client_id=${u.searchParams.get('client_id') || 'unknown'}&prompt=${u.searchParams.get('prompt') || 'none'}`;
+  } catch {
+    return 'https://accounts.google.com/o/oauth2/auth';
+  }
 }
 
 function extractModelQuotas(us: LsUserStatusResponse['userStatus']): ModelQuotaSnapshot[] {
@@ -147,6 +183,7 @@ function normalizeSafeAvatar(url: unknown): string | null {
 
 export class AccountManager {
   readonly acp: AcpClientService;
+  readonly browserProfiles: BrowserProfileManager;
   private readonly api: AntigravityApiClient;
   private readonly getPathsFn: () => Promise<AntigravityPaths>;
   private readonly emitEventFn: (
@@ -162,11 +199,18 @@ export class AccountManager {
   private activeAbortController: AbortController | null = null;
   private activeConfirmationTimer: NodeJS.Timeout | null = null;
   private activeAuthPromise: Promise<unknown> | null = null;
+  private activeOobHandle: OobLoginHandle | null = null;
+  private activeOAuthUrl: string | null = null;
+  private activeBrowserLaunch: BrowserLaunchResult | null = null;
+  private workerSwitchHandler:
+    | ((acc: AccountProfile) => Promise<AutoSwitchExecutionReport | null>)
+    | null = null;
   private lastKnownModels: string[] = [];
 
   constructor(options: {
     api: AntigravityApiClient;
     acp?: AcpClientService;
+    browserProfiles?: BrowserProfileManager;
     getPaths: () => Promise<AntigravityPaths>;
     emitEvent: (
       type: AgyEventType,
@@ -179,7 +223,23 @@ export class AccountManager {
     this.acp = options.acp ?? new AcpClientService();
     this.getPathsFn = options.getPaths;
     this.emitEventFn = options.emitEvent;
+    this.browserProfiles =
+      options.browserProfiles ??
+      new BrowserProfileManager({
+        getPaths: options.getPaths,
+        emitEvent: options.emitEvent,
+      });
     this.timings = mergeTimings(options.timings);
+  }
+
+  setWorkerSwitchHandler(
+    handler: (acc: AccountProfile) => Promise<AutoSwitchExecutionReport | null>,
+  ): void {
+    this.workerSwitchHandler = handler;
+  }
+
+  getActiveOAuthUrl(): string | null {
+    return this.activeOAuthUrl;
   }
 
   async ensureBootRecovery(): Promise<AuthSwitchSession> {
@@ -442,6 +502,7 @@ export class AccountManager {
           existing.authStatus = 'active_verified';
           if (options?.recordLoginTime) {
             existing.lastLoginAt = now;
+            existing.lastAuthSuccessAt = now;
           }
           existing.lastUsedAt = now;
           existing.lastVerifiedAt = now;
@@ -557,9 +618,26 @@ export class AccountManager {
           activeSession: await this.inspectLiveSession(paths),
           activeAccountId: (await readAccountsRegistry(paths)).activeAccountId,
         };
-    const reg = await readAccountsRegistry(paths);
-    const capabilities = await this.getCapabilities(false);
+    const [browserSync, reg, capabilities, switchHistory] = await Promise.all([
+      verifyLive
+        ? this.browserProfiles.scanAndSyncProfiles(paths).catch(async () => ({
+            progId: null,
+            browsers: [],
+            profiles: await this.browserProfiles.listProfiles(paths).catch(() => []),
+          }))
+        : (async () => ({
+            progId: null,
+            browsers: (await this.browserProfiles.detectInstalledBrowsers().catch(() => ({ browsers: [] }))).browsers,
+            profiles: await this.browserProfiles.listProfiles(paths).catch(() => []),
+          }))(),
+      readAccountsRegistry(paths),
+      this.getCapabilities(false),
+      readSwitchHistoryStore(paths),
+    ]);
     const isolatedRuntimes = this.acp.listIsolatedRuntimes();
+    const oauthCapabilities = await this.browserProfiles.getOAuthCapabilities(
+      capabilities.agyVersion,
+    );
 
     return {
       activeAccountId: activeAccountId ?? reg.activeAccountId,
@@ -568,6 +646,10 @@ export class AccountManager {
       fsm,
       capabilities,
       isolatedRuntimes,
+      installedBrowsers: browserSync.browsers,
+      browserProfiles: browserSync.profiles,
+      oauthCapabilities,
+      switchHistory,
     };
   }
 
@@ -580,6 +662,9 @@ export class AccountManager {
     gcpLocation?: string;
     workspaceDir?: string;
     isolateStorage?: boolean;
+    preferredSwitchMode?: AccountPreferredSwitchMode;
+    linkedBrowserProfileId?: string | null;
+    linkedWorkerId?: string | null;
   }): Promise<AccountProfile> {
     const paths = await this.getPathsFn();
     const reg = await readAccountsRegistry(paths);
@@ -630,6 +715,16 @@ export class AccountManager {
         ? (input.envVarRef?.trim() || 'GEMINI_API_KEY')
         : null;
 
+    const defaultSwitchMode: AccountPreferredSwitchMode =
+      input.preferredSwitchMode ??
+      (input.authMethod === 'gemini-api-key'
+        ? 'api-key'
+        : input.authMethod === 'agent-platform'
+          ? 'adc'
+          : input.authMethod === 'terminal-login'
+            ? 'browser-semi-auto'
+            : 'browser-auto');
+
     const profile: AccountProfile = {
       id,
       alias,
@@ -657,6 +752,13 @@ export class AccountManager {
       lastLoginAt: null,
       lastUsedAt: null,
       lastVerifiedAt: null,
+      lastAuthSuccessAt: null,
+      preferredSwitchMode: defaultSwitchMode,
+      linkedBrowserProfileId: input.linkedBrowserProfileId ?? null,
+      linkedWorkerId: input.linkedWorkerId ?? null,
+      browserSessionState: input.linkedBrowserProfileId ? 'unknown' : 'unmapped',
+      browserAutoSwitchSupported: true,
+      browserAutoSwitchNote: null,
       quotaSnapshot: null,
       modelQuotas: [],
       usageHistory: [],
@@ -670,6 +772,11 @@ export class AccountManager {
 
     reg.accounts.push(profile);
     await writeAccountsRegistry(paths, reg);
+    if (input.linkedBrowserProfileId) {
+      await this.browserProfiles
+        .linkAccountToProfile(profile.id, input.linkedBrowserProfileId)
+        .catch(() => {});
+    }
     await this.emitEventFn('account.updated', `계정 프로필 추가: ${profile.alias}`, {
       accountId: profile.id,
       authMethod: profile.authMethod,
@@ -679,7 +786,16 @@ export class AccountManager {
 
   async updateAccountAlias(
     accountId: string,
-    patch: { alias?: string; envVarRef?: string; gcpProject?: string; gcpLocation?: string },
+    patch: {
+      alias?: string;
+      envVarRef?: string;
+      gcpProject?: string;
+      gcpLocation?: string;
+      preferredSwitchMode?: AccountPreferredSwitchMode;
+      linkedBrowserProfileId?: string | null;
+      linkedWorkerId?: string | null;
+      expectedEmail?: string | null;
+    },
   ): Promise<AccountProfile> {
     const paths = await this.getPathsFn();
     const reg = await readAccountsRegistry(paths);
@@ -699,8 +815,26 @@ export class AccountManager {
     if (patch.gcpLocation !== undefined) {
       acc.gcpLocation = patch.gcpLocation.trim() || null;
     }
+    if (patch.preferredSwitchMode !== undefined) {
+      acc.preferredSwitchMode = patch.preferredSwitchMode;
+    }
+    if (patch.linkedWorkerId !== undefined) {
+      acc.linkedWorkerId = patch.linkedWorkerId;
+    }
+    if (patch.expectedEmail !== undefined) {
+      acc.email = patch.expectedEmail?.trim() || null;
+    }
     acc.updatedAt = new Date().toISOString();
     await writeAccountsRegistry(paths, reg);
+    if (patch.linkedBrowserProfileId !== undefined) {
+      await this.browserProfiles.linkAccountToProfile(
+        acc.id,
+        patch.linkedBrowserProfileId,
+      );
+      const updatedReg = await readAccountsRegistry(paths);
+      const reloaded = updatedReg.accounts.find((a) => a.id === accountId);
+      if (reloaded) return reloaded;
+    }
     await this.emitEventFn('account.updated', `계정 별칭/설정 수정: ${acc.alias}`, {
       accountId: acc.id,
     });
@@ -826,7 +960,8 @@ export class AccountManager {
   }
 
   /**
-   * Starts the 15-step / 16-state Account Switch, Reauth, or Logout FSM.
+   * Starts the unified 17-step / 21-state Account Switch Orchestrator across
+   * Browser-Linked OAuth (auto/semi-auto), Workers (Windows/Remote), API Key, and ADC.
    */
   async startSwitch(input: {
     operation?: 'switch' | 'reauth' | 'logout' | 'add_oauth';
@@ -836,6 +971,10 @@ export class AccountManager {
     confirmed?: boolean;
     ignoreConflicts?: boolean;
     forceManualLoginWait?: boolean;
+    switchMode?: AccountPreferredSwitchMode;
+    browserProfileId?: string | null;
+    useOobTargetBrowser?: boolean;
+    requireLinkedBrowserProfile?: boolean;
   }): Promise<AuthSwitchSession> {
     const paths = await this.getPathsFn();
     await this.ensureBootRecovery();
@@ -846,7 +985,12 @@ export class AccountManager {
       if (cur.state === 'AWAITING_CONFIRMATION') {
         throw new Error('이미 사용자 확인을 대기 중인 계정 전환 작업이 있습니다. 먼저 확인하거나 취소해 주세요.');
       }
-      if (cur.state === 'AWAITING_USER_LOGIN') {
+      if (
+        cur.state === 'AWAITING_USER_LOGIN' ||
+        cur.state === 'AWAITING_AUTH_RESULT' ||
+        cur.state === 'USER_ACTION_REQUIRED' ||
+        cur.state === 'CONSENT_REQUIRED'
+      ) {
         throw new Error('이미 Google 로그인 완료를 대기 중입니다. 인증을 마치거나 취소해 주세요.');
       }
       const err = new Error('DUPLICATE_SWITCH: 이미 다른 계정 전환/인증 작업이 실행 중입니다.');
@@ -854,13 +998,16 @@ export class AccountManager {
       throw err;
     }
 
-    if (cur.state === 'RECOVERY_REQUIRED') {
-      throw new Error('이전 작업이 비정상 중단되어 복구(RECOVERY_REQUIRED)가 필요합니다.');
+    if (cur.state === 'RECOVERY_REQUIRED' || cur.state === 'ACCOUNT_MISMATCH' || cur.state === 'REAUTH_REQUIRED') {
+      throw new Error(`이전 작업의 복구(${cur.state})가 필요합니다. 먼저 재시도/확정 또는 초기화를 진행해 주세요.`);
     }
 
     this.fsmLock = true;
     const ac = new AbortController();
     this.activeAbortController = ac;
+    this.activeOAuthUrl = null;
+    this.activeOobHandle = null;
+    this.activeBrowserLaunch = null;
 
     try {
       const reg = await readAccountsRegistry(paths);
@@ -876,10 +1023,33 @@ export class AccountManager {
       const authMethod: AuthMethodId =
         input.authMethod ?? target?.authMethod ?? 'oauth-personal';
       const expectedEmail = input.expectedEmail?.trim() || target?.email || null;
+
+      // Resolve effective switch mode (Section 7)
+      const resolvedSwitchMode: AccountPreferredSwitchMode | null =
+        operation === 'logout'
+          ? null
+          : input.switchMode ??
+            target?.preferredSwitchMode ??
+            (authMethod === 'gemini-api-key'
+              ? 'api-key'
+              : authMethod === 'agent-platform'
+                ? 'adc'
+                : operation === 'switch'
+                  ? 'browser-auto'
+                  : null);
+
+      const useBrowserOrchestrator =
+        resolvedSwitchMode === 'browser-auto' ||
+        resolvedSwitchMode === 'browser-semi-auto';
+
       const mode: 'automatic' | 'semi-automatic' | 'manual' =
-        authMethod === 'gemini-api-key' || authMethod === 'agent-platform'
+        authMethod === 'gemini-api-key' ||
+        authMethod === 'agent-platform' ||
+        resolvedSwitchMode === 'windows-worker' ||
+        resolvedSwitchMode === 'remote-worker' ||
+        resolvedSwitchMode === 'browser-auto'
           ? 'automatic'
-          : authMethod === 'terminal-login'
+          : authMethod === 'terminal-login' && !useBrowserOrchestrator
             ? 'manual'
             : 'semi-automatic';
 
@@ -892,25 +1062,37 @@ export class AccountManager {
         id: sessionId,
         operation,
         mode,
+        switchModeUsed: resolvedSwitchMode,
+        oauthFlow:
+          resolvedSwitchMode === 'windows-worker' || resolvedSwitchMode === 'remote-worker'
+            ? 'worker'
+            : authMethod === 'gemini-api-key' || authMethod === 'agent-platform'
+              ? 'isolated-env'
+              : input.useOobTargetBrowser
+                ? 'oob-login'
+                : authMethod === 'terminal-login' && !useBrowserOrchestrator
+                  ? 'manual'
+                  : 'loopback',
         state: 'IDLE',
         targetAccountId: target?.id ?? null,
         expectedEmail,
         previousAccountId: prevAcc?.id ?? null,
         previousEmail: prevAcc?.email ?? null,
         authMethod,
+        browserProfileId: input.browserProfileId ?? target?.linkedBrowserProfileId ?? null,
         startedAt: now,
         updatedAt: now,
         stateEnteredAt: now,
         timeoutMs: this.timings.checkingMs,
       };
 
-      // Step 1-3: CHECKING_SESSION
+      // Step 1: CHECKING_SESSION
       session = await this.transitionFsm(
         paths,
         session,
         'CHECKING_SESSION',
         1,
-        '1~3단계: 현재 세션 · 실행 중인 에이전트 · 작업 충돌 검사',
+        '1단계: 현재 세션 및 작업 충돌 검사',
         '현재 인증 상태와 실행 중인 작업을 점검합니다.',
         { timeoutMs: this.timings.checkingMs },
       );
@@ -934,13 +1116,186 @@ export class AccountManager {
         session.previousEmail = activeSession.email;
       }
 
+      session.conflicts = conflicts;
+
+      // Worker delegation mode (`windows-worker` / `remote-worker`)
+      if (
+        target &&
+        (resolvedSwitchMode === 'windows-worker' || resolvedSwitchMode === 'remote-worker') &&
+        this.workerSwitchHandler
+      ) {
+        session = await this.transitionFsm(
+          paths,
+          session,
+          'PREPARING_SWITCH',
+          3,
+          '3단계: 독립 Worker 자동 전환 준비',
+          `독립 Worker('${target.alias}') 자동 전환을 요청합니다.`,
+        );
+        const workerReport = await this.workerSwitchHandler(target);
+        if (workerReport?.ok) {
+          session = await this.transitionFsm(
+            paths,
+            session,
+            'REFRESHING_DATA',
+            15,
+            '15단계: Worker 모델 · 사용량 · 대화 동기화',
+            `독립 Worker('${workerReport.targetEmail || target.alias}') 자동 전환이 완료되었습니다.`,
+            {
+              actualVerifiedEmail: workerReport.targetEmail,
+              errorCode: 'NONE',
+              authActionRequired: false,
+            },
+          );
+          this.fsmLock = false;
+          this.activeAbortController = null;
+          const done = await this.transitionFsm(
+            paths,
+            session,
+            'COMPLETED',
+            17,
+            '17단계: 독립 Worker 자동 전환 완료',
+            `브라우저 재로그인 없이 '${workerReport.targetEmail || target.alias}' Worker로 즉시 전환되었습니다.`,
+          );
+          await this.recordHistory(paths, done);
+          return done;
+        }
+        if (workerReport?.reauthRequired) {
+          session = await this.transitionFsm(
+            paths,
+            session,
+            'REAUTH_REQUIRED',
+            9,
+            'Worker 인증 만료 — 재인증 또는 브라우저 폴백 필요',
+            workerReport.errorMessage || 'Worker의 Google OAuth 세션이 만료되어 재인증이 필요합니다.',
+            {
+              errorCode: 'REAUTH_REQUIRED',
+              errorMessage: workerReport.errorMessage,
+              authActionRequired: true,
+              autoFallbackToSemiAuto: true,
+              autoFallbackReason: 'Worker 인증 만료 감지',
+              recoveryHint: 'Worker 재인증을 진행하거나 브라우저 연동 전환으로 전환하세요.',
+            },
+          );
+          this.fsmLock = false;
+          this.activeAbortController = null;
+          await this.recordHistory(paths, session);
+          return session;
+        }
+        // If no linked worker exists or worker unavailable, fall through cleanly to browser fallback if user wants or fail
+        if (workerReport && !workerReport.ok) {
+          this.fsmLock = false;
+          this.activeAbortController = null;
+          const failed = await this.transitionFsm(
+            paths,
+            session,
+            'FAILED',
+            3,
+            '독립 Worker 전환 실패',
+            workerReport.errorMessage || '연결된 독립 Worker 전환에 실패했습니다.',
+            {
+              errorCode: 'LS_DISCONNECTED',
+              errorMessage: workerReport.errorMessage || 'Worker 미연결',
+              recoveryHint: 'Worker 상태를 확인하거나 브라우저 연동 모드로 전환하세요.',
+            },
+          );
+          await this.recordHistory(paths, failed);
+          return failed;
+        }
+      }
+
+      // Step 2: CHECKING_BROWSER_PROFILE (when browser-linked orchestrator is active)
+      let resolvedProfile: BrowserProfileRecord | null = null;
+      if (useBrowserOrchestrator && operation !== 'logout') {
+        session = await this.transitionFsm(
+          paths,
+          session,
+          'CHECKING_BROWSER_PROFILE',
+          2,
+          '2단계: 대상 브라우저 프로필 확인',
+          `${expectedEmail || target?.alias || '대상 계정'}에 연결된 Chrome/Edge 프로필 존재 여부를 확인합니다.`,
+          { timeoutMs: this.timings.checkingMs },
+        );
+
+        await this.browserProfiles.scanAndSyncProfiles(paths).catch(() => null);
+        resolvedProfile = await this.browserProfiles.resolveProfileForAccount(paths, {
+          browserProfileId: session.browserProfileId,
+          accountId: target?.id ?? null,
+          expectedEmail,
+        });
+
+        if (resolvedProfile) {
+          const profileCheck = await this.browserProfiles.verifyProfileReady(resolvedProfile);
+          if (!profileCheck.ok) {
+            this.fsmLock = false;
+            this.activeAbortController = null;
+            const errCode = profileCheck.errorCode ?? 'PROFILE_MISSING';
+            const failed = await this.transitionFsm(
+              paths,
+              session,
+              'FAILED',
+              2,
+              '브라우저 프로필 검증 실패',
+              profileCheck.reason || '연결된 브라우저 또는 프로필 폴더를 찾을 수 없습니다.',
+              {
+                browserProfileId: resolvedProfile.id,
+                browserProfileName: resolvedProfile.displayName,
+                browserEngine: resolvedProfile.engine,
+                errorCode: errCode,
+                errorMessage: profileCheck.reason || errCode,
+                recoveryHint: '브라우저 프로필 연결을 다시 검색하거나 다른 프로필을 지정하세요.',
+              },
+            );
+            await this.recordHistory(paths, failed);
+            return failed;
+          }
+          session.browserProfileId = resolvedProfile.id;
+          session.browserProfileName = resolvedProfile.displayName;
+          session.browserEngine = resolvedProfile.engine;
+          if (!resolvedProfile.isDefaultOsBrowserProfile && input.useOobTargetBrowser === undefined) {
+            session.oauthFlow = 'oob-login';
+          }
+        } else if (input.requireLinkedBrowserProfile) {
+          this.fsmLock = false;
+          this.activeAbortController = null;
+          const failed = await this.transitionFsm(
+            paths,
+            session,
+            'FAILED',
+            2,
+            '연결된 브라우저 프로필 없음',
+            '대상 계정에 매핑된 Chrome/Edge 프로필을 찾지 못했습니다.',
+            {
+              errorCode: 'PROFILE_MISSING',
+              errorMessage: '계정과 연결된 Chrome/Edge 프로필이 없습니다.',
+              recoveryHint: '계정 카드에서 Chrome 또는 Edge 프로필을 먼저 연결하세요.',
+            },
+          );
+          await this.recordHistory(paths, failed);
+          return failed;
+        } else {
+          session.autoFallbackToSemiAuto = true;
+          session.autoFallbackReason =
+            '매핑된 브라우저 프로필이 없어 OS 기본 브라우저 반자동 전환으로 진행합니다.';
+        }
+
+        session = await this.transitionFsm(
+          paths,
+          session,
+          'PREPARING_SWITCH',
+          3,
+          '3단계: 전환 및 작업 안전 준비',
+          resolvedProfile
+            ? `브라우저 프로필 '${resolvedProfile.displayName}'(${resolvedProfile.detectedEmail || '이메일 미표시'}) 준비 완료`
+            : '기본 브라우저 OAuth 전환을 준비합니다.',
+        );
+      }
+
       const needsConfirmation =
         !input.confirmed &&
         ((conflicts.hasConflicts && !input.ignoreConflicts) ||
           operation === 'logout' ||
-          mode !== 'automatic');
-
-      session.conflicts = conflicts;
+          (!useBrowserOrchestrator && mode !== 'automatic'));
 
       if (needsConfirmation) {
         const confirmMsg = conflicts.hasConflicts
@@ -971,10 +1326,12 @@ export class AccountManager {
         return session;
       }
 
-      // Already confirmed: continue Steps 4 -> 15
+      // Proceed cleanly through Steps 4 -> 17
       return await this.continueConfirmedSwitch(paths, session, ac, {
         ignoreConflicts: Boolean(input.ignoreConflicts),
         forceManualLoginWait: Boolean(input.forceManualLoginWait),
+        resolvedProfile,
+        useBrowserOrchestrator,
       });
     } catch (err) {
       this.fsmLock = false;
@@ -988,7 +1345,7 @@ export class AccountManager {
           : classified.code === 'AUTH_CANCELLED'
             ? 'CANCELLED'
             : 'FAILED';
-      return this.transitionFsm(
+      const done = await this.transitionFsm(
         pathsNow,
         latest,
         terminalState,
@@ -1001,6 +1358,8 @@ export class AccountManager {
           recoveryHint: '네트워크 및 Antigravity 실행 상태를 확인한 후 다시 시도하세요.',
         },
       );
+      await this.recordHistory(pathsNow, done);
+      return done;
     }
   }
 
@@ -1053,9 +1412,22 @@ export class AccountManager {
     const ac = new AbortController();
     this.activeAbortController = ac;
 
+    const useBrowserOrchestrator =
+      session.switchModeUsed === 'browser-auto' ||
+      session.switchModeUsed === 'browser-semi-auto';
+    const resolvedProfile = useBrowserOrchestrator
+      ? await this.browserProfiles.resolveProfileForAccount(paths, {
+          browserProfileId: session.browserProfileId,
+          accountId: session.targetAccountId,
+          expectedEmail: session.expectedEmail,
+        })
+      : null;
+
     return this.continueConfirmedSwitch(paths, session, ac, {
       ignoreConflicts: Boolean(options?.ignoreConflicts),
       forceManualLoginWait: Boolean(options?.forceManualLoginWait),
+      resolvedProfile,
+      useBrowserOrchestrator,
     });
   }
 
@@ -1063,10 +1435,16 @@ export class AccountManager {
     paths: AntigravityPaths,
     sessionInput: AuthSwitchSession,
     ac: AbortController,
-    opts: { ignoreConflicts: boolean; forceManualLoginWait: boolean },
+    opts: {
+      ignoreConflicts: boolean;
+      forceManualLoginWait: boolean;
+      resolvedProfile?: BrowserProfileRecord | null;
+      useBrowserOrchestrator?: boolean;
+    },
   ): Promise<AuthSwitchSession> {
     let session = { ...sessionInput, authActionRequired: false };
     let loggedOutApplied = false;
+    const useBrowser = Boolean(opts.useBrowserOrchestrator);
 
     try {
       // Step 4: SAVING_STATE
@@ -1155,14 +1533,16 @@ export class AccountManager {
       const isIsolatedMode =
         authMethod === 'gemini-api-key' || authMethod === 'agent-platform';
 
-      // Step 6: LOGGING_OUT (official ACP logout interface for OS keyring sessions)
+      // Step 5/6: LOGGING_OUT (official ACP logout interface for OS keyring sessions)
       if (!isIsolatedMode) {
         session = await this.transitionFsm(
           paths,
           session,
           'LOGGING_OUT',
-          6,
-          '6단계: 공식 로그아웃 인터페이스 실행 (ACP logout)',
+          useBrowser ? 5 : 6,
+          useBrowser
+            ? '5단계: 공식 로그아웃 인터페이스 실행 (ACP logout)'
+            : '6단계: 공식 로그아웃 인터페이스 실행 (ACP logout)',
           'Antigravity ACP 공식 logout 메서드로 현재 키링 인증 세션을 해제합니다.',
           { timeoutMs: this.timings.logoutMs },
         );
@@ -1213,16 +1593,18 @@ export class AccountManager {
         );
       }
 
-      // Step 7: STARTING_AUTH
-      session = await this.transitionFsm(
-        paths,
-        session,
-        'STARTING_AUTH',
-        7,
-        '7단계: 공식 로그인 인터페이스 실행',
-        `${authMethod} 인증 인터페이스를 시작합니다.`,
-        { timeoutMs: this.timings.startingAuthMs },
-      );
+      // Step 7: STARTING_AUTH (for legacy / isolated modes; Browser Orchestrator uses STARTING_OAUTH -> OPENING_BROWSER)
+      if (!useBrowser || isIsolatedMode) {
+        session = await this.transitionFsm(
+          paths,
+          session,
+          'STARTING_AUTH',
+          7,
+          '7단계: 공식 로그인 인터페이스 실행',
+          `${authMethod} 인증 인터페이스를 시작합니다.`,
+          { timeoutMs: this.timings.startingAuthMs },
+        );
+      }
 
       if (isIsolatedMode) {
         // Automatic isolated profile verification without browser OAuth!
@@ -1292,63 +1674,321 @@ export class AccountManager {
           accountId: target.id,
           mode: 'automatic',
         });
-        return this.transitionFsm(
+        const done = await this.transitionFsm(
           paths,
           session,
           'COMPLETED',
-          15,
-          '15단계: 격리 프로필 전환 완료',
+          17,
+          '17단계: 격리 프로필 전환 완료',
           `격리 런타임 '${target.alias}' 전환 및 동기화를 완료했습니다.`,
           { errorCode: 'NONE', authActionRequired: false },
         );
+        await this.recordHistory(paths, done);
+        return done;
       }
 
-      // Semi-automatic / Manual User OAuth Flow (Google Personal, Business SSO, or Terminal Login)
-      const isTerminal = authMethod === 'terminal-login';
+      // Browser-Linked Auto / Semi-Auto OAuth Orchestrator (Sections 4, 5, 6, 7)
+      const isTerminal = authMethod === 'terminal-login' && !useBrowser;
       const terminalCmd = 'agy acp --login';
-      const authMsg = isTerminal
-        ? `터미널에서 '${terminalCmd}'를 실행해 표시된 URL 인증 코드를 입력한 뒤 '인증 완료 확인'을 눌러 주세요.`
-        : `새로 열린 Google 로그인 브라우저 창에서 ${
-            session.expectedEmail ? `'${session.expectedEmail}'` : '전환할'
-          } 계정을 선택해 로그인을 완료해 주세요.`;
+
+      if (!useBrowser) {
+        // Legacy semi-automatic / terminal path preserved cleanly
+        const authMsg = isTerminal
+          ? `터미널에서 '${terminalCmd}'를 실행해 표시된 URL 인증 코드를 입력한 뒤 '인증 완료 확인'을 눌러 주세요.`
+          : `새로 열린 Google 로그인 브라우저 창에서 ${
+              session.expectedEmail ? `'${session.expectedEmail}'` : '전환할'
+            } 계정을 선택해 로그인을 완료해 주세요.`;
+
+        session = await this.transitionFsm(
+          paths,
+          session,
+          'AWAITING_USER_LOGIN',
+          8,
+          '8~9단계: Google 계정 선택 및 사용자 인증 대기',
+          authMsg,
+          {
+            authActionRequired: true,
+            authInstructions: authMsg,
+            terminalLoginCommand: isTerminal ? terminalCmd : null,
+            timeoutMs: this.timings.awaitingLoginMs,
+          },
+        );
+
+        const authTask = !isTerminal
+          ? this.acp
+              .invokeAuthenticate(paths, authMethod, {
+                timeoutMs: this.timings.awaitingLoginMs,
+                signal: ac.signal,
+              })
+              .catch((err) => ({ err }))
+          : Promise.resolve(null);
+
+        this.activeAuthPromise = authTask;
+        void this.monitorUserLoginAndFinish(
+          paths,
+          session.id!,
+          authTask,
+          ac,
+          opts.forceManualLoginWait,
+          false,
+        );
+        return session;
+      }
+
+      // Unified Browser Orchestrator (Loopback targeted profile OR OOB URL targeting)
+      const prof = opts.resolvedProfile ?? null;
+      const targetFlow =
+        session.oauthFlow === 'oob-login' ? 'oob-login' : 'loopback';
 
       session = await this.transitionFsm(
         paths,
         session,
-        'AWAITING_USER_LOGIN',
+        'STARTING_OAUTH',
+        6,
+        '6단계: 공식 OAuth 인증 요청 초기화',
+        prof
+          ? `프로필 '${prof.displayName}'(${prof.detectedEmail || 'Google 세션'})으로 공식 OAuth 인증(${targetFlow})을 시작합니다.`
+          : 'OS 기본 브라우저로 공식 Google OAuth 인증을 시작합니다.',
+        { timeoutMs: this.timings.startingAuthMs },
+      );
+
+      let browserClosedEarlyErr: string | null = null;
+
+      if (targetFlow === 'oob-login') {
+        // OOB exact URL capture (`agy acp --login`) -> launch exact Chrome/Edge profile directly with unmodified URL
+        let capturedUrl: string | null = null;
+        let urlResolve!: (u: string | null) => void;
+        const urlPromise = new Promise<string | null>((r) => {
+          urlResolve = r;
+        });
+        const oobHandle = await this.acp.startOobLogin(paths, {
+          signal: ac.signal,
+          onAuthUrl: (u) => {
+            if (!capturedUrl) {
+              capturedUrl = u;
+              this.activeOAuthUrl = u;
+              urlResolve(u);
+            }
+          },
+        });
+        this.activeOobHandle = oobHandle;
+
+        const firstUrl = await Promise.race([
+          urlPromise,
+          new Promise<null>((r) =>
+            setTimeout(() => r(null), this.timings.oobWaitUrlMs),
+          ),
+        ]);
+
+        if (!firstUrl) {
+          oobHandle.kill();
+          this.activeOobHandle = null;
+          throw new Error('agy acp --login 에서 공식 Google OAuth URL을 수신하지 못했습니다.');
+        }
+
+        const safeUrlPreview = summarizeOAuthUrlSafe(firstUrl);
+        session = await this.transitionFsm(
+          paths,
+          session,
+          'OPENING_BROWSER',
+          7,
+          '7단계: 지정 브라우저 프로필에서 공식 OAuth URL 열기',
+          prof
+            ? `${prof.engine.toUpperCase()} 프로필 '${prof.displayName}'에서 Google OAuth 인증 페이지를 엽니다.`
+            : '브라우저에서 공식 OAuth 인증 페이지를 엽니다.',
+          { oauthUrlPreview: safeUrlPreview },
+        );
+
+        if (prof) {
+          const launchRes = await this.browserProfiles.launchBrowserProfile(prof, {
+            url: firstUrl,
+            onProcessClose: (code, _sig, earlyHandoff) => {
+              if (!earlyHandoff && code !== null && code !== 0) {
+                browserClosedEarlyErr = `대상 브라우저 창이 비정상 종료(코드 ${code})되었습니다.`;
+              }
+            },
+          });
+          this.activeBrowserLaunch = launchRes;
+          if (!launchRes.ok) {
+            oobHandle.kill();
+            this.activeOobHandle = null;
+            const errCode = launchRes.errorCode || 'BROWSER_LAUNCH_FAILED';
+            const failed = await this.transitionFsm(
+              paths,
+              session,
+              'RECOVERY_REQUIRED',
+              7,
+              '브라우저 실행 실패',
+              launchRes.errorMessage || '브라우저 실행 실패',
+              {
+                errorCode: errCode,
+                errorMessage: launchRes.errorMessage || errCode,
+                authActionRequired: true,
+                recoveryHint: '브라우저 설치 상태 및 프로필 경로를 확인한 후 다시 시도하세요.',
+              },
+            );
+            this.fsmLock = false;
+            this.activeAbortController = null;
+            await this.browserProfiles
+              .recordAuthOutcome(paths, prof.id, {
+                ok: false,
+                errorMessage: launchRes.errorMessage || errCode,
+              })
+              .catch(() => {});
+            await this.recordHistory(paths, failed);
+            return failed;
+          }
+        }
+
+        const oobMsg = prof
+          ? `${prof.engine.toUpperCase()} '${prof.displayName}' 창에 열린 Google OAuth에서 ${
+              session.expectedEmail || '대상 계정'
+            }을 승인한 뒤, 리디렉션된 URL 또는 인증 코드를 아래에 붙여넣어 주세요.`
+          : '열린 브라우저에서 Google 인증을 완료한 뒤 인증 코드를 입력해 주세요.';
+
+        session = await this.transitionFsm(
+          paths,
+          session,
+          'USER_ACTION_REQUIRED',
+          9,
+          '9단계: 사용자 인증 승인 및 콜백 코드 입력 대기',
+          oobMsg,
+          {
+            authActionRequired: true,
+            userActionKind: 'oob_code',
+            authInstructions: oobMsg,
+            oauthUrlPreview: safeUrlPreview,
+            autoFallbackToSemiAuto: true,
+            autoFallbackReason:
+              session.autoFallbackReason ||
+              'OOB 타겟 브라우저 모드: 리디렉션 코드 붙여넣기 1회 필요',
+            timeoutMs: this.timings.awaitingLoginMs,
+          },
+        );
+        await this.emitEventFn('account.user_action_required', oobMsg, {
+          accountId: session.targetAccountId,
+          browserProfileId: prof?.id ?? null,
+          kind: 'oob_code',
+        });
+
+        const oobAuthTask = oobHandle.done.then((res) =>
+          res.ok ? res : { err: new Error(res.error || 'OOB 인증 실패') },
+        );
+        this.activeAuthPromise = oobAuthTask;
+        void this.monitorUserLoginAndFinish(
+          paths,
+          session.id!,
+          oobAuthTask,
+          ac,
+          opts.forceManualLoginWait,
+          true,
+          () => browserClosedEarlyErr,
+        );
+        return session;
+      }
+
+      // Default Loopback Browser Orchestrator: activate exact Chrome/Edge profile window before `agy` invokes OS handler
+      session = await this.transitionFsm(
+        paths,
+        session,
+        'OPENING_BROWSER',
+        7,
+        '7단계: 대상 계정의 브라우저 프로필 창 활성화',
+        prof
+          ? `'${prof.displayName}'(${prof.detectedEmail || prof.profileDirectory}) 브라우저 프로필 창을 전면에 활성화합니다.`
+          : 'OS 기본 브라우저로 OAuth 인증 창 실행을 준비합니다.',
+      );
+
+      if (prof) {
+        const launchRes = await this.browserProfiles.launchBrowserProfile(prof, {
+          url: 'about:blank',
+          onProcessClose: (code, _sig, earlyHandoff) => {
+            if (!earlyHandoff && code !== null && code !== 0) {
+              browserClosedEarlyErr = `브라우저 창이 인증 완료 전에 비정상 종료(코드 ${code})되었습니다.`;
+            }
+          },
+        });
+        this.activeBrowserLaunch = launchRes;
+        if (!launchRes.ok) {
+          const errCode = launchRes.errorCode || 'BROWSER_LAUNCH_FAILED';
+          const failed = await this.transitionFsm(
+            paths,
+            session,
+            'RECOVERY_REQUIRED',
+            7,
+            '브라우저 프로필 실행 실패',
+            launchRes.errorMessage || '브라우저 실행 실패',
+            {
+              errorCode: errCode,
+              errorMessage: launchRes.errorMessage || errCode,
+              authActionRequired: true,
+              recoveryHint: 'Chrome/Edge 실행 경로와 프로필 존재 여부를 확인하세요.',
+            },
+          );
+          this.fsmLock = false;
+          this.activeAbortController = null;
+          await this.browserProfiles
+            .recordAuthOutcome(paths, prof.id, {
+              ok: false,
+              errorMessage: launchRes.errorMessage || errCode,
+            })
+            .catch(() => {});
+          await this.recordHistory(paths, failed);
+          return failed;
+        }
+      }
+
+      session = await this.transitionFsm(
+        paths,
+        session,
+        'REUSING_BROWSER_SESSION',
         8,
-        '8~9단계: Google 계정 선택 및 사용자 인증 대기',
-        authMsg,
+        '8단계: 기존 브라우저 Google 로그인 세션 활용 OAuth 요청',
+        prof
+          ? `활성화된 '${prof.displayName}' 세션에 공식 OAuth URL을 전달하고 기존 Google 로그인 상태를 활용합니다.`
+          : '기존 Google 로그인 세션으로 공식 OAuth 인증을 진행합니다.',
+      );
+
+      session = await this.transitionFsm(
+        paths,
+        session,
+        'AWAITING_AUTH_RESULT',
+        9,
+        '9단계: 공식 OAuth 인증 콜백 대기',
+        'Google OAuth 응답(무인 완료 또는 사용자 승인 대기)을 감지하고 있습니다.',
         {
-          authActionRequired: true,
-          authInstructions: authMsg,
-          terminalLoginCommand: isTerminal ? terminalCmd : null,
+          authActionRequired: false,
+          authInstructions: prof
+            ? `'${prof.displayName}' 브라우저 창에서 인증 진행 중입니다.`
+            : '브라우저에서 인증 진행 중입니다.',
           timeoutMs: this.timings.awaitingLoginMs,
         },
       );
 
-      // Launch official ACP `authenticate` asynchronously (for oauth-personal / oauth-business)
-      const authTask = !isTerminal
-        ? this.acp
-            .invokeAuthenticate(paths, authMethod, {
-              timeoutMs: this.timings.awaitingLoginMs,
-              signal: ac.signal,
-            })
-            .catch((err) => ({ err }))
-        : Promise.resolve(null);
+      const authTask = this.acp
+        .invokeAuthenticate(paths, authMethod, {
+          timeoutMs: this.timings.awaitingLoginMs,
+          signal: ac.signal,
+        })
+        .catch((err) => ({ err }));
 
       this.activeAuthPromise = authTask;
-
-      // Monitor authentication completion asynchronously so UI receives immediate status & transitions live
-      void this.monitorUserLoginAndFinish(paths, session.id!, authTask, ac, opts.forceManualLoginWait);
-
+      void this.monitorUserLoginAndFinish(
+        paths,
+        session.id!,
+        authTask,
+        ac,
+        opts.forceManualLoginWait,
+        true,
+        () => browserClosedEarlyErr,
+      );
       return session;
     } catch (err) {
       this.fsmLock = false;
       this.activeAbortController = null;
       const classified = classifyNetworkOrProcessError(err);
       if (loggedOutApplied) {
-        return this.transitionFsm(
+        const recov = await this.transitionFsm(
           paths,
           session,
           'RECOVERY_REQUIRED',
@@ -1362,6 +2002,8 @@ export class AccountManager {
             recoveryHint: '이미 로그아웃된 상태입니다. 로그인 재시도 또는 현재 세션 재확인을 진행하세요.',
           },
         );
+        await this.recordHistory(paths, recov);
+        return recov;
       }
       const nextState: AuthFsmState =
         classified.code === 'AUTH_TIMEOUT'
@@ -1369,7 +2011,7 @@ export class AccountManager {
           : classified.code === 'AUTH_CANCELLED'
             ? 'CANCELLED'
             : 'FAILED';
-      return this.transitionFsm(
+      const failed = await this.transitionFsm(
         paths,
         session,
         nextState,
@@ -1382,6 +2024,8 @@ export class AccountManager {
           authActionRequired: false,
         },
       );
+      await this.recordHistory(paths, failed);
+      return failed;
     }
   }
 
@@ -1391,8 +2035,20 @@ export class AccountManager {
     authTask: Promise<unknown>,
     ac: AbortController,
     forceManualWait = false,
+    isBrowserOrchestrator = false,
+    getBrowserErr?: () => string | null,
   ): Promise<void> {
-    const deadline = Date.now() + this.timings.awaitingLoginMs;
+    const startedAt = Date.now();
+    const deadline = startedAt + this.timings.awaitingLoginMs;
+    const waitStates = new Set<AuthFsmState>([
+      'AWAITING_USER_LOGIN',
+      'AWAITING_AUTH_RESULT',
+      'CONSENT_REQUIRED',
+      'USER_ACTION_REQUIRED',
+      'REAUTH_REQUIRED',
+    ]);
+    let escalatedToUserAction = false;
+
     try {
       const acpStatus: { finished: boolean; error: string | null } = {
         finished: false,
@@ -1412,19 +2068,42 @@ export class AccountManager {
           return;
         }
         const cur = await readJsonSession(paths);
-        if (cur.id !== sessionId || cur.state !== 'AWAITING_USER_LOGIN') {
+        if (cur.id !== sessionId || !waitStates.has(cur.state)) {
+          return;
+        }
+
+        const browserErr = getBrowserErr?.() ?? null;
+        if (browserErr) {
+          const recov = await this.transitionFsm(
+            paths,
+            cur,
+            'RECOVERY_REQUIRED',
+            cur.currentStep,
+            '브라우저 종료 감지 — 복구 필요',
+            browserErr,
+            {
+              errorCode: 'BROWSER_CLOSED',
+              errorMessage: browserErr,
+              authActionRequired: true,
+              recoveryHint: '브라우저 창을 다시 열어 로그인을 마무리하거나 인증을 재시도하세요.',
+            },
+          );
+          await this.browserProfiles
+            .recordAuthOutcome(paths, cur.browserProfileId, { ok: false, errorMessage: browserErr })
+            .catch(() => {});
+          await this.recordHistory(paths, recov);
           return;
         }
 
         if (acpStatus.error) {
           const authErr = acpStatus.error;
-          const lower = authErr.toLowerCase();
-          if (lower.includes('cancel') || lower.includes('abort')) {
-            await this.transitionFsm(
+          const classified = classifyNetworkOrProcessError(new Error(authErr));
+          if (classified.code === 'AUTH_CANCELLED') {
+            const cancelled = await this.transitionFsm(
               paths,
               cur,
               'CANCELLED',
-              8,
+              9,
               '사용자 인증 취소됨',
               'OAuth 로그인이 취소되었습니다.',
               {
@@ -1433,21 +2112,75 @@ export class AccountManager {
                 authActionRequired: false,
               },
             );
+            await this.recordHistory(paths, cancelled);
+          } else if (classified.code === 'AUTH_TIMEOUT') {
+            const timedOut = await this.transitionFsm(
+              paths,
+              cur,
+              'TIMEOUT',
+              9,
+              '사용자 로그인 대기 시간 초과',
+              '제한 시간 내에 Google 로그인이 완료되지 않았습니다.',
+              {
+                errorCode: 'AUTH_TIMEOUT',
+                errorMessage: authErr,
+                authActionRequired: true,
+                recoveryHint: '복구 메뉴에서 인증을 재시도하거나 로그인 후 재확인하세요.',
+              },
+            );
+            await this.browserProfiles
+              .recordAuthOutcome(paths, cur.browserProfileId, { ok: false, errorMessage: authErr })
+              .catch(() => {});
+            await this.recordHistory(paths, timedOut);
+          } else if (
+            isBrowserOrchestrator &&
+            (classified.code === 'CONSENT_REQUIRED' ||
+              classified.code === 'REAUTH_REQUIRED' ||
+              classified.code === 'OAUTH_ACCESS_DENIED')
+          ) {
+            const targetState: AuthFsmState =
+              classified.code === 'REAUTH_REQUIRED' ? 'REAUTH_REQUIRED' : 'CONSENT_REQUIRED';
+            const updated = await this.transitionFsm(
+              paths,
+              cur,
+              targetState,
+              9,
+              targetState === 'REAUTH_REQUIRED'
+                ? '9단계: 브라우저 재인증 필요 (REAUTH_REQUIRED)'
+                : '9단계: Google 권한 동의 거부/요구 (CONSENT_REQUIRED)',
+              authErr,
+              {
+                errorCode: classified.code,
+                errorMessage: authErr,
+                authActionRequired: true,
+                autoFallbackToSemiAuto: true,
+                autoFallbackReason: authErr,
+                recoveryHint: '브라우저 프로필에서 다시 Google 로그인/동의를 승인한 뒤 재시도하세요.',
+              },
+            );
+            await this.browserProfiles
+              .recordAuthOutcome(paths, cur.browserProfileId, { ok: false, errorMessage: authErr })
+              .catch(() => {});
+            await this.recordHistory(paths, updated);
           } else {
-            await this.transitionFsm(
+            const recov = await this.transitionFsm(
               paths,
               cur,
               'RECOVERY_REQUIRED',
-              8,
+              9,
               '인증 프로세스 오류 — 복구 필요',
               authErr,
               {
-                errorCode: classifyNetworkOrProcessError(new Error(authErr)).code,
+                errorCode: classified.code,
                 errorMessage: authErr,
                 authActionRequired: true,
                 recoveryHint: '다시 로그인하거나 수동 인증 완료 후 "현재 세션 재확인"을 실행하세요.',
               },
             );
+            await this.browserProfiles
+              .recordAuthOutcome(paths, cur.browserProfileId, { ok: false, errorMessage: authErr })
+              .catch(() => {});
+            await this.recordHistory(paths, recov);
           }
           return;
         }
@@ -1469,6 +2202,41 @@ export class AccountManager {
           }
         }
 
+        // In browser-auto mode: if OAuth did not auto-complete within consentWatchMs (e.g. prompt=consent, 2FA, CAPTCHA, expired login),
+        // seamlessly surface CONSENT_REQUIRED / USER_ACTION_REQUIRED while keeping loopback listener alive!
+        if (
+          isBrowserOrchestrator &&
+          !escalatedToUserAction &&
+          cur.state === 'AWAITING_AUTH_RESULT' &&
+          Date.now() - startedAt >= this.timings.consentWatchMs
+        ) {
+          escalatedToUserAction = true;
+          const profNote = cur.browserProfileName
+            ? `'${cur.browserProfileName}'`
+            : '브라우저';
+          const reasonMsg = `${profNote} 창에서 Google 동의(prompt=consent)·본인 확인(비밀번호/2단계 인증/CAPTCHA) 클릭을 기다리고 있습니다.`;
+          await this.transitionFsm(
+            paths,
+            cur,
+            'CONSENT_REQUIRED',
+            10,
+            '10단계: Google 동의/사용자 직접 조작 대기 (CONSENT_REQUIRED)',
+            reasonMsg,
+            {
+              authActionRequired: true,
+              userActionKind: 'consent',
+              authInstructions: `${profNote} 창에서 Google 계정의 '계속 / 허용' 버튼을 클릭하면 나머지 단계가 자동으로 완료됩니다.`,
+              autoFallbackToSemiAuto: true,
+              autoFallbackReason: 'agy.exe OAuth URL의 prompt=consent 정책 또는 Google 추가 본인 확인 대기',
+            },
+          );
+          await this.emitEventFn('account.user_action_required', reasonMsg, {
+            accountId: cur.targetAccountId,
+            browserProfileId: cur.browserProfileId ?? null,
+            kind: 'consent',
+          });
+        }
+
         await new Promise<void>((resolve) => {
           if (ac.signal.aborted) {
             resolve();
@@ -1488,14 +2256,14 @@ export class AccountManager {
 
       // Timed out awaiting user browser login
       const curAtTimeout = await readJsonSession(paths);
-      if (curAtTimeout.id === sessionId && curAtTimeout.state === 'AWAITING_USER_LOGIN') {
+      if (curAtTimeout.id === sessionId && waitStates.has(curAtTimeout.state)) {
         ac.abort();
-        await this.transitionFsm(
+        const timedOut = await this.transitionFsm(
           paths,
           curAtTimeout,
           'TIMEOUT',
-          9,
-          '9단계: 사용자 로그인 대기 시간 초과',
+          10,
+          '사용자 로그인 대기 시간 초과',
           '제한 시간 내에 Google 로그인이 완료되지 않았습니다.',
           {
             errorCode: 'AUTH_TIMEOUT',
@@ -1504,13 +2272,20 @@ export class AccountManager {
             recoveryHint: '복구 메뉴에서 인증을 재시도하거나 로그인 후 재확인하세요.',
           },
         );
+        await this.browserProfiles
+          .recordAuthOutcome(paths, curAtTimeout.browserProfileId, {
+            ok: false,
+            errorMessage: 'OAuth 제한 시간 초과',
+          })
+          .catch(() => {});
+        await this.recordHistory(paths, timedOut);
       }
     } catch (err) {
       if (!ac.signal.aborted) {
         const curErr = await readJsonSession(paths).catch(() => null);
-        if (curErr && curErr.id === sessionId && curErr.state === 'AWAITING_USER_LOGIN') {
+        if (curErr && curErr.id === sessionId && waitStates.has(curErr.state)) {
           const classified = classifyNetworkOrProcessError(err);
-          await this.transitionFsm(
+          const recov = await this.transitionFsm(
             paths,
             curErr,
             'RECOVERY_REQUIRED',
@@ -1523,20 +2298,31 @@ export class AccountManager {
               authActionRequired: true,
               recoveryHint: '현재 세션 재확인 또는 인증 재시도를 실행하세요.',
             },
-          ).catch(() => undefined);
+          ).catch(() => curErr);
+          await this.recordHistory(paths, recov).catch(() => {});
         }
       }
     } finally {
       if (this.activeAbortController === ac) {
         this.activeAbortController = null;
       }
+      if (this.activeOobHandle) {
+        this.activeOobHandle.kill();
+        this.activeOobHandle = null;
+      }
+      this.activeOAuthUrl = null;
       this.activeAuthPromise = null;
       this.fsmLock = false;
     }
   }
 
+  submitSwitchCode(codeOrUrl: string): boolean {
+    if (!this.activeOobHandle) return false;
+    return this.activeOobHandle.submitCode(codeOrUrl);
+  }
+
   /**
-   * Executes Steps 10-15 after user Google authentication finishes (called automatically or manually on recovery/verify).
+   * Executes verification, mismatch check, reconnect, data refresh, and completion after Google auth succeeds.
    */
   async completeLoginPostSteps(
     paths: AntigravityPaths,
@@ -1544,12 +2330,16 @@ export class AccountManager {
     _ac?: AbortController,
     acceptMismatch = false,
   ): Promise<AuthSwitchSession> {
+    const isBrowserOrch =
+      sessionInput.switchModeUsed === 'browser-auto' ||
+      sessionInput.switchModeUsed === 'browser-semi-auto';
+
     let session = await this.transitionFsm(
       paths,
       sessionInput,
       'VERIFYING_ACCOUNT',
-      10,
-      '10단계: 실제 활성 계정 검증',
+      isBrowserOrch ? 12 : 10,
+      isBrowserOrch ? '12단계: 실제 활성 계정 검증' : '10단계: 실제 활성 계정 검증',
       '인증 완료 후 실제 로그인된 계정 이메일과 권한 상태를 검증합니다.',
       { authActionRequired: false, timeoutMs: this.timings.verifyingMs },
     );
@@ -1561,15 +2351,13 @@ export class AccountManager {
     );
 
     if (!activeSession.lsConnected && !activeSession.hasValidAuth) {
-      // If LS is configured (`this.api.isConfigured()`), disconnect is a verifiable fault requiring recovery.
-      // Only fall back to CLI/ACP verification when LS is completely unconfigured (CLI-only host).
       const acpCap = !this.api.isConfigured() ? await this.acp.probeCapabilities(paths) : null;
       if (!acpCap?.acpSupported) {
-        return this.transitionFsm(
+        const recov = await this.transitionFsm(
           paths,
           session,
           'RECOVERY_REQUIRED',
-          10,
+          session.currentStep,
           '활성 계정 검증 실패 (런타임 미연결)',
           activeSession.error || 'Language Server 및 ACP에서 활성 세션을 확인할 수 없습니다.',
           {
@@ -1579,59 +2367,83 @@ export class AccountManager {
             recoveryHint: 'Antigravity 앱 또는 CLI 연결 후 "현재 세션 재확인"으로 복구하세요.',
           },
         );
+        await this.recordHistory(paths, recov);
+        return recov;
       }
     }
 
     if (activeSession.hasValidAuth === false) {
-      return this.transitionFsm(
+      const targetErrState: AuthFsmState = isBrowserOrch ? 'REAUTH_REQUIRED' : 'RECOVERY_REQUIRED';
+      const recov = await this.transitionFsm(
         paths,
         session,
-        'RECOVERY_REQUIRED',
-        10,
+        targetErrState,
+        session.currentStep,
         '인증이 완료되지 않았습니다',
         '런타임이 아직 미인증(hasValidAuth=false) 상태입니다.',
         {
-          errorCode: 'AUTH_EXPIRED',
+          errorCode: isBrowserOrch ? 'REAUTH_REQUIRED' : 'AUTH_EXPIRED',
           errorMessage: '유효한 인증 세션이 감지되지 않았습니다.',
           authActionRequired: true,
           recoveryHint: '로그인을 완료한 뒤 다시 확인하거나 재인증을 시작하세요.',
         },
       );
+      await this.recordHistory(paths, recov);
+      return recov;
     }
 
     const actualEmail = activeSession.email;
     session.actualVerifiedEmail = actualEmail;
 
-    // Account Mismatch Guard (Section 7)
+    // Account Mismatch Guard
     if (
       !acceptMismatch &&
       session.expectedEmail &&
       actualEmail &&
       session.expectedEmail.toLowerCase() !== actualEmail.toLowerCase()
     ) {
-      return this.transitionFsm(
+      const mismatchState: AuthFsmState = isBrowserOrch
+        ? 'ACCOUNT_MISMATCH'
+        : 'RECOVERY_REQUIRED';
+      const suggestedProf = await this.browserProfiles
+        .resolveProfileForAccount(paths, { expectedEmail: actualEmail })
+        .catch(() => null);
+      const mismatchHint = suggestedProf
+        ? `'${actualEmail}' 계정을 확정하거나(연결 프로필 '${suggestedProf.displayName}' 확인), 다시 '${session.expectedEmail}' 프로필 창에서 재인증하세요.`
+        : `'${actualEmail}' 계정을 그대로 사용하거나, 다시 로그아웃 후 '${session.expectedEmail}'로 로그인하세요.`;
+
+      const mismatchSession = await this.transitionFsm(
         paths,
         session,
-        'RECOVERY_REQUIRED',
-        10,
-        '10단계: 계정 불일치 감지 (ACCOUNT_MISMATCH)',
+        mismatchState,
+        session.currentStep,
+        '계정 불일치 감지 (ACCOUNT_MISMATCH)',
         `요청된 계정(${session.expectedEmail})이 아니라 '${actualEmail}' 계정으로 로그인되었습니다.`,
         {
           errorCode: 'ACCOUNT_MISMATCH',
           errorMessage: `계정 불일치: 기대 '${session.expectedEmail}' / 실제 '${actualEmail}'`,
+          userActionKind: 'mismatch',
           authActionRequired: true,
-          recoveryHint: `'${actualEmail}' 계정을 그대로 사용하거나, 다시 로그아웃 후 '${session.expectedEmail}'로 로그인하세요.`,
+          recoveryHint: mismatchHint,
         },
       );
+      await this.browserProfiles
+        .recordAuthOutcome(paths, session.browserProfileId, {
+          ok: false,
+          errorMessage: `기대 계정(${session.expectedEmail})과 다른 '${actualEmail}'로 인증됨`,
+        })
+        .catch(() => {});
+      await this.recordHistory(paths, mismatchSession);
+      return mismatchSession;
     }
 
-    // Steps 11-12: RECONNECTING (Gateway health & MCP connectivity)
+    // Reconnect Gateway & MCP
     session = await this.transitionFsm(
       paths,
       session,
       'RECONNECTING',
-      11,
-      '11~12단계: 런타임 · Gateway 연결 갱신 및 MCP 재검증',
+      isBrowserOrch ? 13 : 11,
+      isBrowserOrch ? '13~14단계: Gateway 재연결 및 MCP 상태 갱신' : '11~12단계: 런타임 · Gateway 연결 갱신 및 MCP 재검증',
       'Gateway 연결 상태와 MCP 서버 구성을 재검증합니다.',
       { timeoutMs: this.timings.reconnectingMs },
     );
@@ -1645,18 +2457,19 @@ export class AccountManager {
       'Gateway/MCP 재검증 시간 초과',
     );
 
-    // Steps 13-14: REFRESHING_USAGE (Fresh quota, models, conversations)
+    // Refresh models, quota, conversations
+    const refreshState: AuthFsmState = isBrowserOrch ? 'REFRESHING_DATA' : 'REFRESHING_USAGE';
     session = await this.transitionFsm(
       paths,
       session,
-      'REFRESHING_USAGE',
-      13,
-      '13~14단계: 모델 목록 · 사용량 · 대화 목록 즉시 재조회',
+      refreshState,
+      isBrowserOrch ? 15 : 13,
+      isBrowserOrch ? '15~16단계: 모델 · 사용량 · 대화 목록 갱신' : '13~14단계: 모델 목록 · 사용량 · 대화 목록 즉시 재조회',
       '전환된 계정의 모델 목록, 남은 할당량 및 대화 목록을 새로 불러옵니다.',
       { timeoutMs: this.timings.refreshingUsageMs },
     );
 
-    const [, convs] = await withTimeout(
+    const [{ activeAccountId: verifiedAccId }, convs] = await withTimeout(
       Promise.all([
         this.syncActiveAccountMetadata(paths, {
           refreshUsage: true,
@@ -1671,33 +2484,75 @@ export class AccountManager {
       '사용량 및 대화 목록 재조회 시간 초과',
     );
 
-    const completedMsg = `${actualEmail || activeAccountId || '계정'} 검증 완료 · 대화 ${
+    // Update linked browser profile lastAuthSuccessAt cleanly
+    if (session.browserProfileId) {
+      await this.browserProfiles
+        .recordAuthOutcome(paths, session.browserProfileId, {
+          ok: true,
+          verifiedEmail: actualEmail,
+        })
+        .catch(() => {});
+    }
+
+    const completedMsg = `${actualEmail || verifiedAccId || activeAccountId || '계정'} 검증 완료 · 대화 ${
       convs.conversations?.length ?? 0
     }건 동기화`;
 
     await this.emitEventFn('account.switched', `계정 전환 완료: ${completedMsg}`, {
       previousEmail: session.previousEmail,
       actualEmail,
-      activeAccountId,
+      activeAccountId: verifiedAccId ?? activeAccountId,
     });
     await this.emitEventFn('account.quota_updated', '전환 후 계정 사용량 즉시 갱신 완료', {
-      accountId: activeAccountId,
+      accountId: verifiedAccId ?? activeAccountId,
     });
 
-    return this.transitionFsm(
+    const completed = await this.transitionFsm(
       paths,
       session,
       'COMPLETED',
-      15,
-      '15단계: 전체 시스템 상태 동기화 완료',
+      isBrowserOrch ? 17 : 15,
+      isBrowserOrch ? '17단계: 계정 전환 및 전체 동기화 완료' : '15단계: 전체 시스템 상태 동기화 완료',
       completedMsg,
       {
         errorCode: 'NONE',
         errorMessage: null,
         recoveryHint: null,
+        userActionKind: null,
         authActionRequired: false,
       },
     );
+    await this.recordHistory(paths, completed);
+    return completed;
+  }
+
+  private async recordHistory(
+    paths: AntigravityPaths,
+    session: AuthSwitchSession,
+  ): Promise<void> {
+    if (!session.id || session.operation === 'none' || session.operation === 'logout') return;
+    const started = session.startedAt ? Date.parse(session.startedAt) : Date.now();
+    const completedAt = new Date().toISOString();
+    const durationMs = Math.max(0, Date.now() - (Number.isFinite(started) ? started : Date.now()));
+    const entry: BrowserSwitchHistoryEntry = {
+      id: session.id,
+      startedAt: session.startedAt || completedAt,
+      completedAt,
+      durationMs,
+      targetAccountId: session.targetAccountId,
+      targetEmail: session.expectedEmail,
+      actualEmail: session.actualVerifiedEmail,
+      browserProfileId: session.browserProfileId ?? null,
+      modeUsed: session.switchModeUsed || 'browser-semi-auto',
+      oauthFlow: session.oauthFlow || 'loopback',
+      userActionRequired: Boolean(session.autoFallbackToSemiAuto || session.userActionKind),
+      userActionReason: session.autoFallbackReason || session.authInstructions || null,
+      finalState: session.state,
+      ok: session.state === 'COMPLETED',
+      errorCode: session.errorCode,
+      errorMessage: session.errorMessage,
+    };
+    await appendSwitchHistoryStore(paths, entry).catch(() => {});
   }
 
   /**
@@ -1713,6 +2568,11 @@ export class AccountManager {
       clearTimeout(this.activeConfirmationTimer);
       this.activeConfirmationTimer = null;
     }
+    if (this.activeOobHandle) {
+      this.activeOobHandle.kill();
+      this.activeOobHandle = null;
+    }
+    this.activeOAuthUrl = null;
     if (this.activeAbortController) {
       this.activeAbortController.abort();
       this.activeAbortController = null;
@@ -1726,11 +2586,17 @@ export class AccountManager {
     const postLogoutStates: ReadonlySet<AuthFsmState> = new Set([
       'LOGGING_OUT',
       'STARTING_AUTH',
+      'STARTING_OAUTH',
+      'OPENING_BROWSER',
+      'REUSING_BROWSER_SESSION',
+      'AWAITING_AUTH_RESULT',
       'AWAITING_USER_LOGIN',
+      'USER_ACTION_REQUIRED',
+      'CONSENT_REQUIRED',
     ]);
     const wasLoggedOut = postLogoutStates.has(cur.state);
 
-    return this.transitionFsm(
+    const cancelled = await this.transitionFsm(
       paths,
       cur,
       'CANCELLED',
@@ -1748,10 +2614,12 @@ export class AccountManager {
         authActionRequired: false,
       },
     );
+    await this.recordHistory(paths, cancelled);
+    return cancelled;
   }
 
   /**
-   * Handles explicit recovery actions from RECOVERY_REQUIRED, TIMEOUT, FAILED, CANCELLED, or AWAITING_USER_LOGIN.
+   * Handles explicit recovery actions from RECOVERY_REQUIRED, ACCOUNT_MISMATCH, REAUTH_REQUIRED, CONSENT_REQUIRED, TIMEOUT, FAILED, CANCELLED.
    */
   async recoverSwitch(
     action: 'recheck' | 'accept_actual' | 'retry_auth' | 'reset',
@@ -1764,6 +2632,11 @@ export class AccountManager {
         this.activeAbortController.abort();
         this.activeAbortController = null;
       }
+      if (this.activeOobHandle) {
+        this.activeOobHandle.kill();
+        this.activeOobHandle = null;
+      }
+      this.activeOAuthUrl = null;
       if (this.activeConfirmationTimer) {
         clearTimeout(this.activeConfirmationTimer);
         this.activeConfirmationTimer = null;
@@ -1782,6 +2655,10 @@ export class AccountManager {
         this.activeAbortController.abort();
         this.activeAbortController = null;
       }
+      if (this.activeOobHandle) {
+        this.activeOobHandle.kill();
+        this.activeOobHandle = null;
+      }
       this.fsmLock = true;
       try {
         return await this.completeLoginPostSteps(
@@ -1796,9 +2673,21 @@ export class AccountManager {
     }
 
     if (action === 'retry_auth') {
+      if (this.activeAbortController) {
+        this.activeAbortController.abort();
+        this.activeAbortController = null;
+      }
+      if (this.activeOobHandle) {
+        this.activeOobHandle.kill();
+        this.activeOobHandle = null;
+      }
+      this.activeOAuthUrl = null;
+      this.fsmLock = false;
       const targetId = cur.targetAccountId ?? undefined;
       const method = cur.authMethod ?? 'oauth-personal';
       const expected = cur.expectedEmail ?? undefined;
+      const prevMode = cur.switchModeUsed ?? undefined;
+      const prevProf = cur.browserProfileId ?? undefined;
       const resetSession = createIdleSwitchSession();
       await writeSwitchSession(paths, resetSession);
       return this.startSwitch({
@@ -1806,6 +2695,8 @@ export class AccountManager {
         targetAccountId: targetId,
         authMethod: method,
         expectedEmail: expected,
+        switchMode: prevMode,
+        browserProfileId: prevProf,
         confirmed: true,
         ignoreConflicts: true,
       });
@@ -1878,11 +2769,52 @@ export class AccountManager {
       : { ready: true };
   }
 
+  async launchBrowserForTarget(input: {
+    accountId?: string;
+    browserProfileId?: string;
+    url?: string;
+  }): Promise<{ launched: boolean; profileId: string | null; message: string }> {
+    const paths = await this.getPathsFn();
+    const prof = await this.browserProfiles.resolveProfileForAccount(paths, {
+      browserProfileId: input.browserProfileId,
+      accountId: input.accountId,
+    });
+    if (!prof) {
+      return {
+        launched: false,
+        profileId: null,
+        message: '연결된 브라우저 프로필을 찾을 수 없습니다.',
+      };
+    }
+    const targetUrl =
+      input.url?.trim() || this.activeOAuthUrl || 'https://accounts.google.com';
+    const res = await this.browserProfiles.launchBrowserProfile(prof, {
+      url: targetUrl,
+    });
+    if (!res.ok) {
+      return {
+        launched: false,
+        profileId: prof.id,
+        message: res.errorMessage || res.errorCode || '브라우저 실행 실패',
+      };
+    }
+    return {
+      launched: true,
+      profileId: prof.id,
+      message: `${prof.engine.toUpperCase()} 프로필 '${prof.displayName}'을(를) 실행했습니다.`,
+    };
+  }
+
   async shutdown(): Promise<void> {
     if (this.activeConfirmationTimer) {
       clearTimeout(this.activeConfirmationTimer);
       this.activeConfirmationTimer = null;
     }
+    if (this.activeOobHandle) {
+      this.activeOobHandle.kill();
+      this.activeOobHandle = null;
+    }
+    this.activeOAuthUrl = null;
     if (this.activeAbortController) {
       this.activeAbortController.abort();
       this.activeAbortController = null;

@@ -40,8 +40,10 @@ const FAST_TIMINGS = {
   stoppingMs: 4000,
   logoutMs: 5000,
   startingAuthMs: 4000,
-  awaitingLoginMs: 5000,
+  awaitingLoginMs: 8000,
   loginPollMs: 35,
+  consentWatchMs: 5000,
+  oobWaitUrlMs: 4000,
   verifyingMs: 4000,
   reconnectingMs: 4000,
   refreshingUsageMs: 5000,
@@ -159,7 +161,34 @@ if (args[0] === 'usage' && args.includes('--json')) {
   process.exit(0);
 }
 
-if (args[0] === 'acp') {
+if (args[0] === 'acp' && args.includes('--login')) {
+  const st = readState();
+  if (st.oobFailEarly) {
+    process.stderr.write('OOB init failed\\n');
+    process.exit(1);
+  }
+  const oauthUrl = 'https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com&code_challenge=TESTCHALLENGE123&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=email&state=MOCKSTATE123';
+  process.stdout.write('Open this link in a browser to log in with Google:\\n' + oauthUrl + '\\nEnter verification code: ');
+  const rlLogin = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rlLogin.on('close', () => process.exit(0));
+  rlLogin.on('line', (codeLine) => {
+    const val = codeLine.trim();
+    if (!val) return;
+    const cur = readState();
+    if (val.includes('access_denied')) {
+      process.stderr.write('oauth access_denied by user\\n');
+      process.exit(1);
+    }
+    if (cur.switchToEmailOnAuth) {
+      cur.loggedInEmail = cur.switchToEmailOnAuth;
+      cur.displayName = cur.switchToEmailOnAuth.split('@')[0];
+      writeState(cur);
+    }
+    process.stdout.write('Successfully logged in.\\n');
+    rlLogin.close();
+    process.exit(0);
+  });
+} else if (args[0] === 'acp') {
   const geminiIdx = args.indexOf('--gemini-dir');
   const appIdx = args.indexOf('--app-data-dir');
   if (geminiIdx !== -1 && appIdx !== -1 && args[geminiIdx + 1] && args[appIdx + 1]) {
@@ -518,6 +547,11 @@ test('Account CRUD, 15-Step Switch Flow, Conflict Guard, Isolation, & E2E Gatewa
       ANTIGRAVITY_LS_ADDRESS: ls.address,
       ANTIGRAVITY_CSRF_TOKEN: ls.csrfToken,
       AGY_TEST_ISOLATED_KEY: 'secret-test-key-never-persisted',
+      AGY_CHROME_BIN: 'none',
+      AGY_EDGE_BIN: 'none',
+      AGY_CHROME_USER_DATA_DIR: path.join(env.root, 'no-chrome'),
+      AGY_EDGE_USER_DATA_DIR: path.join(env.root, 'no-edge'),
+      AGY_TEST_DEFAULT_PROGID: 'ChromeHTML',
     },
     async () => {
       const engine = new AgyControlEngine({
@@ -632,7 +666,10 @@ test('Account CRUD, 15-Step Switch Flow, Conflict Guard, Isolation, & E2E Gatewa
 
         const afterConfirm = await sdk.confirmAccountSwitch({ ignoreConflicts: true });
         assert.ok(
-          afterConfirm.state === 'AWAITING_USER_LOGIN' || afterConfirm.state === 'COMPLETED',
+          afterConfirm.state === 'AWAITING_AUTH_RESULT' ||
+            afterConfirm.state === 'AWAITING_USER_LOGIN' ||
+            afterConfirm.state === 'COMPLETED',
+          `Unexpected post-confirm state: ${afterConfirm.state}`,
         );
 
         const completedFsm = await waitForFsm(
@@ -641,19 +678,23 @@ test('Account CRUD, 15-Step Switch Flow, Conflict Guard, Isolation, & E2E Gatewa
         );
         assert.equal(completedFsm.state, 'COMPLETED', `Unexpected FSM failure: ${completedFsm.errorMessage}`);
         assert.equal(completedFsm.actualVerifiedEmail, 'bob@example.com');
-        // Verify all key 15-step transitions recorded in history
+        // Verify all key 17-step Browser Orchestrator transitions recorded in history
         const statesVisited = new Set(completedFsm.history.map((h) => h.toState));
         for (const reqState of [
           'CHECKING_SESSION',
+          'CHECKING_BROWSER_PROFILE',
+          'PREPARING_SWITCH',
           'AWAITING_CONFIRMATION',
           'SAVING_STATE',
           'STOPPING_AGENTS',
           'LOGGING_OUT',
-          'STARTING_AUTH',
-          'AWAITING_USER_LOGIN',
+          'STARTING_OAUTH',
+          'OPENING_BROWSER',
+          'REUSING_BROWSER_SESSION',
+          'AWAITING_AUTH_RESULT',
           'VERIFYING_ACCOUNT',
           'RECONNECTING',
-          'REFRESHING_USAGE',
+          'REFRESHING_DATA',
           'COMPLETED',
         ] as const) {
           assert.ok(statesVisited.has(reqState), `Expected transition to '${reqState}' in FSM history`);
@@ -696,6 +737,7 @@ test('Account CRUD, 15-Step Switch Flow, Conflict Guard, Isolation, & E2E Gatewa
       } finally {
         unsub();
         await gw.close();
+        await engine.shutdownAccounts();
       }
       } finally {
         // inner cleanup finished
@@ -733,6 +775,11 @@ test('Auth FSM Failure Modes: Mismatch Recovery, Timeout, Cancel, Network Discon
       AGY_MOCK_STATE_FILE: env.stateFile,
       ANTIGRAVITY_LS_ADDRESS: ls.address,
       ANTIGRAVITY_CSRF_TOKEN: ls.csrfToken,
+      AGY_CHROME_BIN: 'none',
+      AGY_EDGE_BIN: 'none',
+      AGY_CHROME_USER_DATA_DIR: path.join(env.root, 'no-chrome-fail'),
+      AGY_EDGE_USER_DATA_DIR: path.join(env.root, 'no-edge-fail'),
+      AGY_TEST_DEFAULT_PROGID: 'ChromeHTML',
     },
     async () => {
       const engine = new AgyControlEngine({
@@ -882,6 +929,420 @@ test('Auth FSM Failure Modes: Mismatch Recovery, Timeout, Cancel, Network Discon
       }
     },
   );
+  } finally {
+    await ls.close();
+    await fs.rm(env.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test('Browser-Linked OAuth Switching: Profile Detection, Loopback Pre-Focus, Consent Fallback, OOB Targeting, Error & Mismatch Recovery', async () => {
+  const env = await makeTempEnv();
+  const ls = await startMockLanguageServer(
+    {
+      email: 'alice@example.com',
+      displayName: 'Alice',
+      hasValidAuth: true,
+      runningConv: false,
+      disconnected: false,
+      userTierName: 'Google AI Pro',
+    },
+    env.stateFile,
+  );
+
+  // Create mock Chrome + Edge User Data (Local State only, zero cookies/secrets) and mock browser launcher scripts
+  const chromeUserDir = path.join(env.root, 'chrome-user-data');
+  const edgeUserDir = path.join(env.root, 'edge-user-data');
+  await fs.mkdir(path.join(chromeUserDir, 'Default'), { recursive: true });
+  await fs.mkdir(path.join(chromeUserDir, 'Profile 2'), { recursive: true });
+  await fs.mkdir(path.join(edgeUserDir, 'Default'), { recursive: true });
+
+  await fs.writeFile(
+    path.join(chromeUserDir, 'Local State'),
+    JSON.stringify({
+      profile: {
+        info_cache: {
+          Default: {
+            name: 'Alice Chrome',
+            user_name: 'alice@example.com',
+            gaia_name: 'Alice Example',
+            active_time: 1796400000,
+          },
+          'Profile 2': {
+            name: 'Bob Chrome',
+            user_name: 'bob@example.com',
+            gaia_name: 'Bob Example',
+            active_time: 1796400100,
+          },
+        },
+      },
+    }),
+    'utf8',
+  );
+  await fs.writeFile(
+    path.join(edgeUserDir, 'Local State'),
+    JSON.stringify({
+      profile: {
+        info_cache: {
+          Default: {
+            name: 'Carol Edge',
+            user_name: 'carol@example.com',
+            gaia_name: 'Carol Example',
+            active_time: 1796400200,
+          },
+        },
+      },
+    }),
+    'utf8',
+  );
+
+  const browserLaunchLog = path.join(env.root, 'browser-launches.jsonl');
+  const browserBehaviorFile = path.join(env.root, 'browser-behavior.json');
+  await fs.writeFile(browserBehaviorFile, JSON.stringify({ closeWithError: false }), 'utf8');
+
+  const createMockBrowserBin = async (name: string) => {
+    const scriptPath = path.join(env.root, `mock-${name}.mjs`);
+    await fs.writeFile(
+      scriptPath,
+      `
+import fs from 'node:fs';
+const logPath = ${JSON.stringify(browserLaunchLog)};
+const behaviorPath = ${JSON.stringify(browserBehaviorFile)};
+fs.appendFileSync(logPath, JSON.stringify({ browser: ${JSON.stringify(name)}, args: process.argv.slice(2), at: Date.now() }) + '\\n');
+let behavior = {};
+try { behavior = JSON.parse(fs.readFileSync(behaviorPath, 'utf8')); } catch {}
+if (behavior.closeWithError) {
+  setTimeout(() => process.exit(1), 450);
+} else if (behavior.keepAliveMs) {
+  setTimeout(() => process.exit(0), behavior.keepAliveMs);
+} else {
+  // Handoff quickly to running browser instance (code 0 < 2500ms)
+  setTimeout(() => process.exit(0), 60);
+}
+`,
+      'utf8',
+    );
+    return scriptPath;
+  };
+
+  const mockChromeBin = await createMockBrowserBin('chrome');
+  const mockEdgeBin = await createMockBrowserBin('edge');
+
+  try {
+    await withEnvOverrides(
+      {
+        ANTIGRAVITY_HOME: env.root,
+        ANTIGRAVITY_APP_DATA_DIR: env.paths.appDataDir,
+        PLUGIN_DATA: env.paths.pluginDataDir,
+        AGY_ACP_BIN: env.acpScriptPath,
+        AGY_CLI_BIN: env.acpScriptPath,
+        AGY_MOCK_STATE_FILE: env.stateFile,
+        ANTIGRAVITY_LS_ADDRESS: ls.address,
+        ANTIGRAVITY_CSRF_TOKEN: ls.csrfToken,
+        AGY_CHROME_BIN: mockChromeBin,
+        AGY_EDGE_BIN: mockEdgeBin,
+        AGY_CHROME_USER_DATA_DIR: chromeUserDir,
+        AGY_EDGE_USER_DATA_DIR: edgeUserDir,
+        AGY_TEST_DEFAULT_PROGID: 'ChromeHTML',
+      },
+      async () => {
+        const engine = new AgyControlEngine({
+          api: new AntigravityApiClient(ls.address, ls.csrfToken),
+          extraWorkspaceDirs: env.paths.workspaceDirs,
+          disableGatewayProxy: true,
+          accountTimings: {
+            ...FAST_TIMINGS,
+            consentWatchMs: 300,
+            oobWaitUrlMs: 4000,
+          },
+        });
+        const gw = await startGatewayServer({
+          host: '127.0.0.1',
+          port: 0,
+          engine,
+        });
+        const sdk = new AgyControlClient({ baseUrl: gw.baseUrl, token: gw.token });
+        const events: AgyEvent[] = [];
+        const unsub = sdk.subscribeEvents((ev) => events.push(ev));
+
+        try {
+          // 1. Scan Chrome + Edge profiles via Gateway & MCP without touching cookies/secrets
+          const scan = await sdk.scanBrowserProfiles();
+          assert.equal(scan.progId, 'ChromeHTML');
+          assert.equal(scan.browsers.length, 2);
+          assert.equal(scan.profiles.length, 3);
+          assert.equal(scan.oauthCapabilities.hardcodedPromptConsent, true);
+          assert.equal(scan.oauthCapabilities.supportsLoginHintInAgyCli, false);
+          assert.equal(scan.oauthCapabilities.oobUrlExtractionSupported, true);
+
+          const snapInit = await sdk.getAccountsSnapshot(true);
+          const alice = snapInit.accounts.find((a) => a.email === 'alice@example.com')!;
+          assert.ok(alice, 'Alice should be auto-synced from LS');
+
+          const bob = await sdk.addAccountProfile({
+            alias: 'Bob Chrome',
+            authMethod: 'oauth-personal',
+            expectedEmail: 'bob@example.com',
+            preferredSwitchMode: 'browser-auto',
+            linkedBrowserProfileId: 'chrome:Profile 2',
+          });
+          const carol = await sdk.addAccountProfile({
+            alias: 'Carol Edge',
+            authMethod: 'oauth-personal',
+            expectedEmail: 'carol@example.com',
+            preferredSwitchMode: 'browser-auto',
+            linkedBrowserProfileId: 'edge:Default',
+          });
+
+          // Manual browser profile register & delete
+          const manualBp = await sdk.registerBrowserProfile({
+            engine: 'other',
+            displayName: 'Custom Chromium',
+            profileDirectory: 'Profile 9',
+            detectedEmail: 'custom@example.com',
+          });
+          assert.equal(manualBp.id, 'other:Profile 9');
+          const delBp = await sdk.deleteBrowserProfile(manualBp.id);
+          assert.equal(delBp.deletedProfileId, manualBp.id);
+
+          // Test 6 preferred switch mode persistence + relink
+          await sdk.linkAccountBrowserProfile(bob.id, 'chrome:Profile 2', 'browser-auto');
+          const modes: Array<'browser-auto' | 'browser-semi-auto' | 'windows-worker' | 'remote-worker' | 'api-key' | 'adc'> = [
+            'browser-semi-auto',
+            'windows-worker',
+            'remote-worker',
+            'api-key',
+            'adc',
+            'browser-auto',
+          ];
+          for (const m of modes) {
+            const patched = await sdk.updateAccountAlias(bob.id, { preferredSwitchMode: m });
+            assert.equal(patched.preferredSwitchMode, m);
+          }
+
+          // Test direct CommandRouter `browser-profiles` command
+          const cmdRes = await executeCommand(gw.engine, 'browser-profiles', 'test');
+          assert.equal(cmdRes.ok, true);
+
+          // 2. Loopback Browser-Auto Switch (Alice -> Bob via chrome:Profile 2)
+          const stBob = JSON.parse(await fs.readFile(env.stateFile, 'utf8'));
+          stBob.switchToEmailOnAuth = 'bob@example.com';
+          stBob.quotaRemaining = 0.77;
+          stBob.acpAuthDelayMs = 60;
+          await fs.writeFile(env.stateFile, JSON.stringify(stBob), 'utf8');
+
+          const bobSwitch = await sdk.startAccountSwitch({
+            operation: 'switch',
+            targetAccountId: bob.id,
+            confirmed: true,
+          });
+          assert.equal(bobSwitch.switchModeUsed, 'browser-auto');
+          assert.equal(bobSwitch.oauthFlow, 'loopback');
+
+          const bobDone = await waitForFsm(
+            () => sdk.getAccountsSnapshot(false).then((s) => s.fsm),
+            (s) => s.state === 'COMPLETED' || s.state === 'RECOVERY_REQUIRED' || s.state === 'FAILED',
+          );
+          assert.equal(bobDone.state, 'COMPLETED', `Bob loopback switch failed: ${bobDone.errorMessage}`);
+          assert.equal(bobDone.actualVerifiedEmail, 'bob@example.com');
+
+          const launchLines = (await fs.readFile(browserLaunchLog, 'utf8'))
+            .trim()
+            .split(/\r?\n/)
+            .map((l) => JSON.parse(l) as { browser: string; args: string[] });
+          assert.ok(
+            launchLines.some(
+              (entry) =>
+                entry.browser === 'chrome' &&
+                entry.args.includes('--profile-directory=Profile 2'),
+            ),
+            'Loopback switch must pre-activate Chrome Profile 2',
+          );
+
+          const snapAfterBob = await sdk.getAccountsSnapshot(false);
+          const bobUpdated = snapAfterBob.accounts.find((a) => a.id === bob.id)!;
+          assert.ok(bobUpdated.lastAuthSuccessAt, 'lastAuthSuccessAt must be recorded on browser auth success');
+          assert.ok(
+            (snapAfterBob.switchHistory ?? []).some((h) => h.ok && h.actualEmail === 'bob@example.com'),
+            'Browser switch history must record successful Bob switch',
+          );
+
+          // 3. Auto-fallback to CONSENT_REQUIRED when OAuth awaits user click, then seamless completion
+          const stHangFirst = JSON.parse(await fs.readFile(env.stateFile, 'utf8'));
+          stHangFirst.acpAuthDelayMs = 'hang';
+          stHangFirst.switchToEmailOnAuth = 'alice@example.com';
+          await fs.writeFile(env.stateFile, JSON.stringify(stHangFirst), 'utf8');
+
+          await sdk.startAccountSwitch({
+            operation: 'switch',
+            targetAccountId: alice.id,
+            confirmed: true,
+          });
+          const consentFsm = await waitForFsm(
+            () => sdk.getAccountsSnapshot(false).then((s) => s.fsm),
+            (s) => s.state === 'CONSENT_REQUIRED',
+          );
+          assert.equal(consentFsm.state, 'CONSENT_REQUIRED');
+          assert.equal(consentFsm.autoFallbackToSemiAuto, true);
+          assert.ok(
+            events.some((e) => e.type === 'account.user_action_required'),
+            'Must broadcast account.user_action_required event on CONSENT_REQUIRED fallback',
+          );
+
+          // User clicks Continue in browser -> LS reports alice@example.com -> completes cleanly
+          const stAliceDone = JSON.parse(await fs.readFile(env.stateFile, 'utf8'));
+          stAliceDone.loggedInEmail = 'alice@example.com';
+          stAliceDone.displayName = 'Alice';
+          await fs.writeFile(env.stateFile, JSON.stringify(stAliceDone), 'utf8');
+
+          const aliceDone = await waitForFsm(
+            () => sdk.getAccountsSnapshot(false).then((s) => s.fsm),
+            (s) => s.state === 'COMPLETED' || s.state === 'FAILED',
+          );
+          assert.equal(aliceDone.state, 'COMPLETED');
+
+          // 4. OOB Target Browser Switching: Edge (`edge:Default`) when OS default is Chrome (`ChromeHTML`)
+          const stCarol = JSON.parse(await fs.readFile(env.stateFile, 'utf8'));
+          stCarol.switchToEmailOnAuth = 'carol@example.com';
+          stCarol.acpAuthDelayMs = 40;
+          await fs.writeFile(env.stateFile, JSON.stringify(stCarol), 'utf8');
+
+          const oobStart = await sdk.startAccountSwitch({
+            operation: 'switch',
+            targetAccountId: carol.id,
+            confirmed: true,
+          });
+          assert.equal(oobStart.oauthFlow, 'oob-login');
+          assert.equal(oobStart.state, 'USER_ACTION_REQUIRED');
+          assert.equal(oobStart.userActionKind, 'oob_code');
+          assert.ok(oobStart.oauthUrlPreview?.includes('prompt=consent'));
+
+          let launchesAfterOob: Array<{ browser: string; args: string[] }> = [];
+          const logDeadline = Date.now() + 3000;
+          while (Date.now() < logDeadline) {
+            launchesAfterOob = (await fs.readFile(browserLaunchLog, 'utf8').catch(() => ''))
+              .trim()
+              .split(/\r?\n/)
+              .filter(Boolean)
+              .map((l) => JSON.parse(l) as { browser: string; args: string[] });
+            if (launchesAfterOob.some((l) => l.browser === 'edge')) break;
+            await new Promise((r) => setTimeout(r, 40));
+          }
+          const edgeLaunch = launchesAfterOob.find((l) => l.browser === 'edge');
+          assert.ok(
+            edgeLaunch,
+            `OOB switch must launch Edge directly (prof=${oobStart.browserProfileId}/${oobStart.browserEngine}, launches=${JSON.stringify(launchesAfterOob)})`,
+          );
+          assert.ok(edgeLaunch.args.includes('--profile-directory=Default'));
+          const edgeUrl = edgeLaunch.args.find((a) => a.startsWith('https://accounts.google.com/'));
+          assert.ok(edgeUrl && edgeUrl.includes('prompt=consent') && edgeUrl.includes('code_challenge=TESTCHALLENGE123'), 'OAuth URL must never mutate security params');
+
+          const codeRes = await sdk.submitAccountSwitchCode('http://localhost:8085/?code=MOCK_AUTH_CODE_CAROL');
+          assert.equal(codeRes.accepted, true);
+
+          const carolDone = await waitForFsm(
+            () => sdk.getAccountsSnapshot(false).then((s) => s.fsm),
+            (s) => s.state === 'COMPLETED' || s.state === 'RECOVERY_REQUIRED' || s.state === 'FAILED',
+          );
+          assert.equal(carolDone.state, 'COMPLETED', `OOB Carol switch failed: ${carolDone.errorMessage}`);
+          assert.equal(carolDone.actualVerifiedEmail, 'carol@example.com');
+
+          // 5. Failure Modes: BROWSER_CLOSED -> recovery reset, OAUTH_ACCESS_DENIED, ACCOUNT_MISMATCH, PROFILE_MISSING
+          // 5a. BROWSER_CLOSED during OOB
+          await fs.writeFile(browserBehaviorFile, JSON.stringify({ closeWithError: true }), 'utf8');
+          await sdk.startAccountSwitch({
+            operation: 'switch',
+            targetAccountId: carol.id,
+            confirmed: true,
+          });
+          const closedFsm = await waitForFsm(
+            () => sdk.getAccountsSnapshot(false).then((s) => s.fsm),
+            (s) => s.state === 'RECOVERY_REQUIRED',
+          );
+          assert.equal(closedFsm.errorCode, 'BROWSER_CLOSED');
+          await sdk.recoverAccountSwitch('reset');
+          await fs.writeFile(browserBehaviorFile, JSON.stringify({ closeWithError: false }), 'utf8');
+
+          // 5b. OAUTH_ACCESS_DENIED during OOB
+          await sdk.startAccountSwitch({
+            operation: 'switch',
+            targetAccountId: carol.id,
+            confirmed: true,
+          });
+          await sdk.submitAccountSwitchCode('error=access_denied');
+          const deniedFsm = await waitForFsm(
+            () => sdk.getAccountsSnapshot(false).then((s) => s.fsm),
+            (s) => s.state === 'CONSENT_REQUIRED' || s.state === 'RECOVERY_REQUIRED',
+          );
+          assert.equal(deniedFsm.errorCode, 'OAUTH_ACCESS_DENIED');
+          await sdk.recoverAccountSwitch('reset');
+
+          // 5c. ACCOUNT_MISMATCH -> accept_actual recovery
+          const stMismatch = JSON.parse(await fs.readFile(env.stateFile, 'utf8'));
+          stMismatch.switchToEmailOnAuth = 'wrong-person@example.com';
+          stMismatch.acpAuthDelayMs = 40;
+          await fs.writeFile(env.stateFile, JSON.stringify(stMismatch), 'utf8');
+
+          await sdk.startAccountSwitch({
+            operation: 'switch',
+            targetAccountId: bob.id,
+            confirmed: true,
+          });
+          const mismatchFsm = await waitForFsm(
+            () => sdk.getAccountsSnapshot(false).then((s) => s.fsm),
+            (s) => s.state === 'ACCOUNT_MISMATCH' || s.state === 'RECOVERY_REQUIRED',
+          );
+          assert.equal(mismatchFsm.state, 'ACCOUNT_MISMATCH');
+          assert.equal(mismatchFsm.errorCode, 'ACCOUNT_MISMATCH');
+          assert.equal(mismatchFsm.actualVerifiedEmail, 'wrong-person@example.com');
+          const accepted = await sdk.recoverAccountSwitch('accept_actual');
+          assert.equal(accepted.state, 'COMPLETED');
+
+          // 5d. PROFILE_MISSING when linked folder deleted (pre-logout validation -> FAILED)
+          await fs.rm(path.join(chromeUserDir, 'Profile 2'), { recursive: true, force: true });
+          const missingRes = await sdk.startAccountSwitch({
+            operation: 'switch',
+            targetAccountId: bob.id,
+            confirmed: true,
+          });
+          assert.equal(missingRes.state, 'FAILED');
+          assert.equal(missingRes.errorCode, 'PROFILE_MISSING');
+          await sdk.recoverAccountSwitch('reset');
+
+          // 6. Gateway & Browser Restart Persistence check (profiles, switch mode, lastAuthSuccessAt, switchHistory)
+          unsub();
+          await gw.close();
+          await engine.shutdownAccounts();
+
+          const rebootEngine = new AgyControlEngine({
+            api: new AntigravityApiClient(ls.address, ls.csrfToken),
+            extraWorkspaceDirs: env.paths.workspaceDirs,
+            disableGatewayProxy: true,
+            accountTimings: FAST_TIMINGS,
+          });
+          const rebootGw = await startGatewayServer({ host: '127.0.0.1', port: 0, engine: rebootEngine });
+          try {
+            const rebootSdk = new AgyControlClient({ baseUrl: rebootGw.baseUrl, token: rebootGw.token });
+            const rebootSnap = await rebootSdk.getAccountsSnapshot(false);
+            assert.equal(rebootSnap.fsm.state, 'IDLE');
+            assert.ok((rebootSnap.switchHistory?.length ?? 0) >= 4, 'Switch history must persist across Gateway restart');
+            const bobPersist = rebootSnap.accounts.find((a) => a.id === bob.id)!;
+            assert.equal(bobPersist.preferredSwitchMode, 'browser-auto');
+            assert.ok(bobPersist.lastAuthSuccessAt, 'lastAuthSuccessAt must persist across Gateway restart');
+            assert.ok(
+              (rebootSnap.browserProfiles ?? []).some((p) => p.id === 'edge:Default'),
+              'Browser profiles must persist across Gateway restart',
+            );
+          } finally {
+            await rebootGw.close();
+            await rebootEngine.shutdownAccounts();
+          }
+        } finally {
+          unsub();
+          await gw.close().catch(() => undefined);
+          await engine.shutdownAccounts();
+        }
+      },
+    );
   } finally {
     await ls.close();
     await fs.rm(env.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

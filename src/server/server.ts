@@ -66,7 +66,7 @@ export function createAgyControlServer(options?: {
   const server = new McpServer(
     {
       name: 'agy-control',
-      version: '1.2.0',
+      version: '1.3.0',
     },
     {
       capabilities: {
@@ -1219,10 +1219,19 @@ export function createAgyControlServer(options?: {
     'terminal-login',
   ]);
 
+  const switchModeSchema = z.enum([
+    'browser-auto',
+    'browser-semi-auto',
+    'windows-worker',
+    'remote-worker',
+    'api-key',
+    'adc',
+  ]);
+
   server.registerTool(
     'app_add_account',
     {
-      description: 'Register an Antigravity account profile (OAuth shared-keyring or env-isolated API/ADC profile)',
+      description: 'Register an Antigravity account profile (Browser-linked OAuth, Worker, or env-isolated API/ADC profile)',
       inputSchema: z.object({
         alias: z.string(),
         authMethod: authMethodSchema,
@@ -1232,6 +1241,9 @@ export function createAgyControlServer(options?: {
         gcpLocation: z.string().optional(),
         workspaceDir: z.string().optional(),
         isolateStorage: z.boolean().optional(),
+        preferredSwitchMode: switchModeSchema.optional(),
+        linkedBrowserProfileId: z.string().nullable().optional(),
+        linkedWorkerId: z.string().nullable().optional(),
       }),
       _meta: APP_ONLY,
     },
@@ -1248,13 +1260,17 @@ export function createAgyControlServer(options?: {
   server.registerTool(
     'app_update_account',
     {
-      description: 'Update account profile alias or non-secret env metadata',
+      description: 'Update account profile alias, preferred switch mode, browser link, or non-secret env metadata',
       inputSchema: z.object({
         accountId: z.string(),
         alias: z.string().optional(),
         envVarRef: z.string().optional(),
         gcpProject: z.string().optional(),
         gcpLocation: z.string().optional(),
+        preferredSwitchMode: switchModeSchema.optional(),
+        linkedBrowserProfileId: z.string().nullable().optional(),
+        linkedWorkerId: z.string().nullable().optional(),
+        expectedEmail: z.string().nullable().optional(),
       }),
       _meta: APP_ONLY,
     },
@@ -1263,6 +1279,113 @@ export function createAgyControlServer(options?: {
         const { accountId, ...patch } = args;
         const updated = await engine.updateAccountAlias(accountId, patch);
         return jsonResult(`Updated account '${updated.alias}'`, updated);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_scan_browser_profiles',
+    {
+      description: 'Detect installed Chrome/Edge binaries, OS default browser, and Google-signed-in browser profiles (non-secret metadata only)',
+      inputSchema: z.object({}),
+      _meta: APP_ONLY,
+    },
+    async () => {
+      try {
+        const res = await engine.scanBrowserProfiles();
+        return jsonResult(`Detected ${res.profiles.length} browser profiles across ${res.browsers.length} browsers`, res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_link_account_browser_profile',
+    {
+      description: 'Link or unlink an account profile to a specific Chrome/Edge profile and optionally set its preferred switch mode',
+      inputSchema: z.object({
+        accountId: z.string(),
+        browserProfileId: z.string().nullable(),
+        preferredSwitchMode: switchModeSchema.optional(),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const res = await engine.linkAccountBrowserProfile(
+          args.accountId,
+          args.browserProfileId,
+          args.preferredSwitchMode,
+        );
+        return jsonResult(`Linked account ${res.accountId} -> browser ${res.browserProfileId ?? 'none'}`, res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_register_browser_profile',
+    {
+      description: 'Manually register a Chrome/Edge profile for Browser-Linked account switching (non-secret path/metadata only)',
+      inputSchema: z.object({
+        engine: z.enum(['chrome', 'edge', 'other']),
+        displayName: z.string(),
+        profileDirectory: z.string(),
+        userDataDir: z.string().optional(),
+        executablePath: z.string().optional(),
+        detectedEmail: z.string().optional(),
+        linkedAccountId: z.string().optional(),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const res = await engine.registerBrowserProfile(args);
+        return jsonResult(`Registered browser profile ${res.displayName} (${res.profileDirectory})`, res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_delete_browser_profile',
+    {
+      description: 'Delete a saved browser profile registration and unlink associated accounts',
+      inputSchema: z.object({
+        profileId: z.string(),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const res = await engine.deleteBrowserProfile(args.profileId);
+        return jsonResult(`Deleted browser profile ${res.deletedProfileId}`, res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_launch_account_browser_profile',
+    {
+      description: 'Launch Chrome/Edge using a specific account or browser profile (--profile-directory)',
+      inputSchema: z.object({
+        accountId: z.string().optional(),
+        browserProfileId: z.string().optional(),
+        url: z.string().optional(),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const res = await engine.launchAccountBrowserProfile(args);
+        return jsonResult(res.message, res);
       } catch (err) {
         return errorResult(err);
       }
@@ -1306,7 +1429,7 @@ export function createAgyControlServer(options?: {
   server.registerTool(
     'app_switch_account',
     {
-      description: 'Start the 15-step / 16-state official Antigravity account switch, reauth, or logout workflow',
+      description: 'Start the 17-step / 21-state official Antigravity account switch workflow (Browser-linked OAuth, Worker, or isolated env)',
       inputSchema: z.object({
         operation: z.enum(['switch', 'reauth', 'logout', 'add_oauth']).optional(),
         targetAccountId: z.string().optional(),
@@ -1315,13 +1438,34 @@ export function createAgyControlServer(options?: {
         confirmed: z.boolean().optional(),
         ignoreConflicts: z.boolean().optional(),
         forceManualLoginWait: z.boolean().optional(),
+        switchMode: switchModeSchema.optional(),
+        browserProfileId: z.string().nullable().optional(),
+        useOobTargetBrowser: z.boolean().optional(),
+        requireLinkedBrowserProfile: z.boolean().optional(),
       }),
       _meta: APP_ONLY,
     },
     async (args) => {
       try {
         const session = await engine.startAccountSwitch(args);
-        return jsonResult(`Switch FSM -> ${session.state} (step ${session.currentStep}/15)`, session);
+        return jsonResult(`Switch FSM -> ${session.state} (step ${session.currentStep}/${session.totalSteps})`, session);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_submit_account_switch_code',
+    {
+      description: 'Submit OAuth authorization code or callback URL when OOB browser login is waiting in USER_ACTION_REQUIRED state',
+      inputSchema: z.object({ input: z.string() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const res = await engine.submitAccountSwitchCode(args.input);
+        return jsonResult('Submitted OOB OAuth code cleanly', res);
       } catch (err) {
         return errorResult(err);
       }

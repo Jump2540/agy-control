@@ -393,6 +393,52 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     }),
   );
 
+  app.get(
+    '/api/v1/accounts/browser-profiles',
+    wrap(async (_req, res) => {
+      const snap = await engine.getAccountsSnapshot(false);
+      res.json({
+        installedBrowsers: snap.installedBrowsers ?? [],
+        profiles: snap.browserProfiles ?? [],
+        oauthCapabilities: snap.oauthCapabilities ?? null,
+        history: snap.switchHistory ?? [],
+      });
+    }),
+  );
+
+  app.post(
+    '/api/v1/accounts/browser-profiles/scan',
+    requireCoordinator,
+    wrap(async (_req, res) => {
+      res.json(await engine.scanBrowserProfiles());
+    }),
+  );
+
+  app.post(
+    '/api/v1/accounts/browser-profiles',
+    requireCoordinator,
+    wrap(async (req, res) => {
+      const created = await engine.registerBrowserProfile({
+        engine: req.body?.engine || 'chrome',
+        displayName: String(req.body?.displayName ?? ''),
+        profileDirectory: String(req.body?.profileDirectory ?? ''),
+        userDataDir: req.body?.userDataDir,
+        executablePath: req.body?.executablePath,
+        detectedEmail: req.body?.detectedEmail,
+        linkedAccountId: req.body?.linkedAccountId,
+      });
+      res.status(201).json(created);
+    }),
+  );
+
+  app.delete(
+    '/api/v1/accounts/browser-profiles/:profileId',
+    requireCoordinator,
+    wrap(async (req, res) => {
+      res.json(await engine.deleteBrowserProfile(paramStr(req.params.profileId)));
+    }),
+  );
+
   app.post(
     '/api/v1/accounts',
     wrap(async (req, res) => {
@@ -405,6 +451,9 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
         gcpLocation: req.body?.gcpLocation,
         workspaceDir: req.body?.workspaceDir,
         isolateStorage: Boolean(req.body?.isolateStorage),
+        preferredSwitchMode: req.body?.preferredSwitchMode,
+        linkedBrowserProfileId: req.body?.linkedBrowserProfileId,
+        linkedWorkerId: req.body?.linkedWorkerId,
       });
       res.status(201).json(created);
     }),
@@ -419,6 +468,41 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
           envVarRef: req.body?.envVarRef,
           gcpProject: req.body?.gcpProject,
           gcpLocation: req.body?.gcpLocation,
+          preferredSwitchMode: req.body?.preferredSwitchMode,
+          linkedBrowserProfileId: req.body?.linkedBrowserProfileId,
+          linkedWorkerId: req.body?.linkedWorkerId,
+          expectedEmail: req.body?.expectedEmail,
+        }),
+      );
+    }),
+  );
+
+  app.post(
+    '/api/v1/accounts/:id/link-browser',
+    requireCoordinator,
+    wrap(async (req, res) => {
+      res.json(
+        await engine.linkAccountBrowserProfile(
+          paramStr(req.params.id),
+          req.body?.browserProfileId ?? null,
+          req.body?.preferredSwitchMode,
+        ),
+      );
+    }),
+  );
+
+  app.post(
+    '/api/v1/accounts/:id/launch-browser',
+    requireCoordinator,
+    wrap(async (req, res) => {
+      res.json(
+        await engine.launchAccountBrowserProfile({
+          accountId: paramStr(req.params.id),
+          browserProfileId:
+            typeof req.body?.browserProfileId === 'string'
+              ? req.body.browserProfileId
+              : undefined,
+          url: typeof req.body?.url === 'string' ? req.body.url : undefined,
         }),
       );
     }),
@@ -443,8 +527,25 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
           confirmed: req.body?.confirmed,
           ignoreConflicts: req.body?.ignoreConflicts,
           forceManualLoginWait: req.body?.forceManualLoginWait,
+          switchMode: req.body?.switchMode,
+          browserProfileId: req.body?.browserProfileId,
+          useOobTargetBrowser: req.body?.useOobTargetBrowser,
+          requireLinkedBrowserProfile: req.body?.requireLinkedBrowserProfile,
         }),
       );
+    }),
+  );
+
+  app.post(
+    '/api/v1/accounts/switch/submit-code',
+    requireCoordinator,
+    wrap(async (req, res) => {
+      const input = String(req.body?.input ?? '');
+      if (!input.trim()) {
+        res.status(400).json({ error: 'input is required' });
+        return;
+      }
+      res.json(await engine.submitAccountSwitchCode(input));
     }),
   );
 

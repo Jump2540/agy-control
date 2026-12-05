@@ -96,6 +96,7 @@ import {
 } from '../server/services/worker-lifecycle.js';
 import { RuntimeRouter } from './runtime-router.js';
 import type {
+  AccountPreferredSwitchMode,
   AccountProfile,
   AccountQuotaData,
   AccountsSystemSnapshot,
@@ -104,12 +105,16 @@ import type {
   AuthMethodId,
   AuthSwitchSession,
   AutoSwitchExecutionReport,
+  BrowserEngineType,
+  BrowserOAuthCapabilityReport,
+  BrowserProfileRecord,
   CommandExecutionResult,
   ConversationItem,
   ConversationListResult,
   ConversationTranscriptResult,
   CustomizationsInventory,
   HostProvisioningDiagnostics,
+  InstalledBrowserBinary,
   IntegrationsData,
   IsolatedRuntimeStatus,
   ManagedWorkerRecord,
@@ -208,6 +213,34 @@ export class AgyControlEngine {
           this.localGetUsageMetrics(range, opts),
         listModels: async () => listAgyModels(await this.getPaths()),
       },
+    });
+    this.accountManager.setWorkerSwitchHandler(async (acc) => {
+      const snap = await this.runtimeBroker.getSnapshot(false);
+      const rt = snap.runtimes.find(
+        (r) =>
+          (acc.linkedWorkerId && r.workerId === acc.linkedWorkerId) ||
+          r.accountId === acc.id ||
+          (acc.email && r.verifiedEmail?.toLowerCase() === acc.email.toLowerCase()),
+      );
+      if (!rt) {
+        return {
+          id: `wrk-miss-${Date.now().toString(36)}`,
+          startedAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+          durationMs: 0,
+          ok: false,
+          previousRuntimeId: snap.activeRuntimeId,
+          targetRuntimeId: acc.linkedWorkerId || acc.id,
+          previousEmail: null,
+          targetEmail: acc.email,
+          reauthRequired: false,
+          preservedRunningConversations: 0,
+          errorCode: 'WORKER_NOT_LINKED',
+          errorMessage: `계정 '${acc.alias}'에 연결된 독립 Worker 런타임이 등록되어 있지 않습니다.`,
+          steps: [],
+        };
+      }
+      return this.runtimeRouter.switchActiveRuntime(rt.runtimeId);
     });
   }
 
@@ -1439,6 +1472,9 @@ export class AgyControlEngine {
     gcpLocation?: string;
     workspaceDir?: string;
     isolateStorage?: boolean;
+    preferredSwitchMode?: AccountPreferredSwitchMode;
+    linkedBrowserProfileId?: string | null;
+    linkedWorkerId?: string | null;
   }): Promise<AccountProfile> {
     const paths = await this.getPaths();
     if (!this.api.isConfigured() && this.canProxyGateway()) {
@@ -1460,6 +1496,10 @@ export class AgyControlEngine {
       envVarRef?: string;
       gcpProject?: string;
       gcpLocation?: string;
+      preferredSwitchMode?: AccountPreferredSwitchMode;
+      linkedBrowserProfileId?: string | null;
+      linkedWorkerId?: string | null;
+      expectedEmail?: string | null;
     },
   ): Promise<AccountProfile> {
     const paths = await this.getPaths();
@@ -1498,6 +1538,10 @@ export class AgyControlEngine {
     confirmed?: boolean;
     ignoreConflicts?: boolean;
     forceManualLoginWait?: boolean;
+    switchMode?: AccountPreferredSwitchMode;
+    browserProfileId?: string | null;
+    useOobTargetBrowser?: boolean;
+    requireLinkedBrowserProfile?: boolean;
   }): Promise<AuthSwitchSession> {
     const paths = await this.getPaths();
     if (!this.api.isConfigured() && this.canProxyGateway()) {
@@ -1511,6 +1555,139 @@ export class AgyControlEngine {
       if (proxied) return proxied;
     }
     return this.accountManager.startSwitch(input);
+  }
+
+  async submitAccountSwitchCode(input: string): Promise<{ accepted: boolean }> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<{ accepted: boolean }>(
+        paths,
+        'POST',
+        '/api/v1/accounts/switch/submit-code',
+        { input },
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    const accepted = this.accountManager.submitSwitchCode(input);
+    if (!accepted) {
+      throw new Error('현재 코드 입력을 대기 중인 OOB 브라우저 인증 세션이 없습니다.');
+    }
+    return { accepted: true };
+  }
+
+  async scanBrowserProfiles(): Promise<{
+    progId: string | null;
+    browsers: InstalledBrowserBinary[];
+    profiles: BrowserProfileRecord[];
+    oauthCapabilities: BrowserOAuthCapabilityReport;
+  }> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<{
+        progId: string | null;
+        browsers: InstalledBrowserBinary[];
+        profiles: BrowserProfileRecord[];
+        oauthCapabilities: BrowserOAuthCapabilityReport;
+      }>(paths, 'POST', '/api/v1/accounts/browser-profiles/scan', {}).catch(() => null);
+      if (proxied) return proxied;
+    }
+    const [scan, caps] = await Promise.all([
+      this.accountManager.browserProfiles.scanAndSyncProfiles(paths),
+      this.accountManager.getCapabilities(false),
+    ]);
+    const oauthCapabilities =
+      await this.accountManager.browserProfiles.getOAuthCapabilities(caps.agyVersion);
+    return { ...scan, oauthCapabilities };
+  }
+
+  async registerBrowserProfile(input: {
+    engine: BrowserEngineType;
+    displayName: string;
+    profileDirectory: string;
+    userDataDir?: string;
+    executablePath?: string;
+    detectedEmail?: string;
+    linkedAccountId?: string;
+  }): Promise<BrowserProfileRecord> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<BrowserProfileRecord>(
+        paths,
+        'POST',
+        '/api/v1/accounts/browser-profiles',
+        input,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.accountManager.browserProfiles.registerProfile(input);
+  }
+
+  async deleteBrowserProfile(
+    profileId: string,
+  ): Promise<{ deletedProfileId: string }> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<{ deletedProfileId: string }>(
+        paths,
+        'DELETE',
+        `/api/v1/accounts/browser-profiles/${encodeURIComponent(profileId)}`,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.accountManager.browserProfiles.deleteProfile(profileId);
+  }
+
+  async linkAccountBrowserProfile(
+    accountId: string,
+    browserProfileId: string | null,
+    preferredSwitchMode?: AccountPreferredSwitchMode,
+  ): Promise<{ accountId: string; browserProfileId: string | null }> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<{
+        accountId: string;
+        browserProfileId: string | null;
+      }>(
+        paths,
+        'POST',
+        `/api/v1/accounts/${encodeURIComponent(accountId)}/link-browser`,
+        { browserProfileId, preferredSwitchMode },
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    if (preferredSwitchMode) {
+      await this.accountManager.updateAccountAlias(accountId, {
+        preferredSwitchMode,
+        linkedBrowserProfileId: browserProfileId,
+      });
+      return { accountId, browserProfileId };
+    }
+    return this.accountManager.browserProfiles.linkAccountToProfile(
+      accountId,
+      browserProfileId,
+    );
+  }
+
+  async launchAccountBrowserProfile(input: {
+    accountId?: string;
+    browserProfileId?: string;
+    url?: string;
+  }): Promise<{ launched: boolean; profileId: string | null; message: string }> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway() && input.accountId) {
+      const proxied = await tryProxyGateway<{
+        launched: boolean;
+        profileId: string | null;
+        message: string;
+      }>(
+        paths,
+        'POST',
+        `/api/v1/accounts/${encodeURIComponent(input.accountId)}/launch-browser`,
+        { browserProfileId: input.browserProfileId, url: input.url },
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return this.accountManager.launchBrowserForTarget(input);
   }
 
   async confirmAccountSwitch(options?: {

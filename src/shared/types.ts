@@ -460,6 +460,8 @@ export type AgyEventType =
   | 'account.auth_state'
   | 'account.logout'
   | 'account.quota_updated'
+  | 'account.browser_profile_updated'
+  | 'account.user_action_required'
   | 'runtime.registered'
   | 'runtime.switched'
   | 'runtime.status'
@@ -558,20 +560,39 @@ export type AuthMethodId =
 export type AuthFsmState =
   | 'IDLE'
   | 'CHECKING_SESSION'
+  | 'CHECKING_BROWSER_PROFILE'
+  | 'PREPARING_SWITCH'
   | 'AWAITING_CONFIRMATION'
   | 'SAVING_STATE'
   | 'STOPPING_AGENTS'
   | 'LOGGING_OUT'
+  | 'STARTING_OAUTH'
   | 'STARTING_AUTH'
+  | 'OPENING_BROWSER'
+  | 'REUSING_BROWSER_SESSION'
+  | 'AWAITING_AUTH_RESULT'
   | 'AWAITING_USER_LOGIN'
+  | 'USER_ACTION_REQUIRED'
+  | 'REAUTH_REQUIRED'
+  | 'CONSENT_REQUIRED'
   | 'VERIFYING_ACCOUNT'
+  | 'ACCOUNT_MISMATCH'
   | 'RECONNECTING'
+  | 'REFRESHING_DATA'
   | 'REFRESHING_USAGE'
   | 'COMPLETED'
   | 'CANCELLED'
   | 'TIMEOUT'
   | 'FAILED'
   | 'RECOVERY_REQUIRED';
+
+export type AccountPreferredSwitchMode =
+  | 'browser-auto'
+  | 'browser-semi-auto'
+  | 'windows-worker'
+  | 'remote-worker'
+  | 'api-key'
+  | 'adc';
 
 export type AccountIndependenceLevel =
   | 'storage-only-shared-auth'
@@ -597,7 +618,15 @@ export type AuthSwitchErrorCode =
   | 'NETWORK_ERROR'
   | 'PROCESS_CRASH'
   | 'LS_DISCONNECTED'
-  | 'UNSUPPORTED_OPERATION';
+  | 'UNSUPPORTED_OPERATION'
+  | 'BROWSER_NOT_FOUND'
+  | 'PROFILE_MISSING'
+  | 'BROWSER_LAUNCH_FAILED'
+  | 'BROWSER_CLOSED'
+  | 'CONSENT_REQUIRED'
+  | 'REAUTH_REQUIRED'
+  | 'USER_ACTION_REQUIRED'
+  | 'OAUTH_ACCESS_DENIED';
 
 export interface ModelQuotaSnapshot {
   modelId: string;
@@ -648,6 +677,13 @@ export interface AccountProfile {
   lastLoginAt: string | null;
   lastUsedAt: string | null;
   lastVerifiedAt: string | null;
+  lastAuthSuccessAt?: string | null;
+  preferredSwitchMode?: AccountPreferredSwitchMode;
+  linkedBrowserProfileId?: string | null;
+  linkedWorkerId?: string | null;
+  browserSessionState?: 'active_session' | 'reauth_needed' | 'unmapped' | 'unknown';
+  browserAutoSwitchSupported?: boolean;
+  browserAutoSwitchNote?: string | null;
   quotaSnapshot: AccountQuotaData | null;
   modelQuotas: ModelQuotaSnapshot[];
   usageHistory: AccountUsageHistoryEntry[];
@@ -703,6 +739,8 @@ export interface AuthSwitchSession {
   id: string | null;
   operation: 'switch' | 'reauth' | 'logout' | 'add_oauth' | 'none';
   mode: 'automatic' | 'semi-automatic' | 'manual';
+  switchModeUsed?: AccountPreferredSwitchMode | null;
+  oauthFlow?: 'loopback' | 'oob-login' | 'isolated-env' | 'worker' | 'manual' | null;
   state: AuthFsmState;
   currentStep: number;
   totalSteps: number;
@@ -712,11 +750,18 @@ export interface AuthSwitchSession {
   previousAccountId: string | null;
   previousEmail: string | null;
   authMethod: AuthMethodId | null;
+  browserProfileId?: string | null;
+  browserProfileName?: string | null;
+  browserEngine?: BrowserEngineType | null;
+  oauthUrlPreview?: string | null;
   conflicts: SwitchConflictReport | null;
   savedStateSnapshotId: string | null;
   authActionRequired: boolean;
+  userActionKind?: 'consent' | 'reauth' | '2fa_or_captcha' | 'oob_code' | 'mismatch' | null;
   authInstructions: string | null;
   terminalLoginCommand: string | null;
+  autoFallbackToSemiAuto?: boolean;
+  autoFallbackReason?: string | null;
   actualVerifiedEmail: string | null;
   errorCode: AuthSwitchErrorCode;
   errorMessage: string | null;
@@ -727,6 +772,75 @@ export interface AuthSwitchSession {
   timeoutMs: number;
   retryCount: number;
   history: AuthSwitchTransition[];
+}
+
+export type BrowserEngineType = 'chrome' | 'edge' | 'other';
+
+export interface InstalledBrowserBinary {
+  engine: BrowserEngineType;
+  displayName: string;
+  executablePath: string;
+  userDataDir: string;
+  isOsDefaultHttpsHandler: boolean;
+  exists: boolean;
+}
+
+export interface BrowserProfileRecord {
+  id: string;
+  engine: BrowserEngineType;
+  displayName: string;
+  profileDirectory: string;
+  userDataDir: string;
+  executablePath: string | null;
+  detectedEmail: string | null;
+  gaiaName: string | null;
+  hostedDomain: string | null;
+  isDefaultOsBrowserProfile: boolean;
+  profileExists: boolean;
+  lastActiveAt: string | null;
+  lastAuthSuccessAt: string | null;
+  lastAuthError: string | null;
+  linkedAccountId: string | null;
+  source: 'auto-detected' | 'manual';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BrowserOAuthCapabilityReport {
+  checkedAt: string;
+  agyVersion: string | null;
+  oauthEndpoint: string;
+  clientIdPersonal: string | null;
+  clientIdBusiness: string | null;
+  hardcodedPromptConsent: boolean;
+  supportsLoginHintInAgyCli: boolean;
+  supportsPromptNoneInAgyCli: boolean;
+  loopbackLaunchMechanism: string;
+  oobUrlExtractionSupported: boolean;
+  osDefaultHttpsProgId: string | null;
+  canZeroClickCompletePersonalOAuth: boolean;
+  technicalFinding: string;
+  autoSwitchConditions: string[];
+  manualInteractionConditions: string[];
+}
+
+export interface BrowserSwitchHistoryEntry {
+  id: string;
+  startedAt: string;
+  completedAt: string;
+  durationMs: number;
+  targetAccountId: string | null;
+  targetEmail: string | null;
+  actualEmail: string | null;
+  browserProfileId: string | null;
+  modeUsed: AccountPreferredSwitchMode;
+  oauthFlow: 'loopback' | 'oob-login' | 'worker' | 'isolated-env' | 'manual';
+  userActionRequired: boolean;
+  userActionReason: string | null;
+  finalState: AuthFsmState;
+  ok: boolean;
+  errorCode: AuthSwitchErrorCode | string;
+  errorMessage: string | null;
 }
 
 export interface IsolatedRuntimeStatus {
@@ -770,6 +884,10 @@ export interface AccountsSystemSnapshot {
   fsm: AuthSwitchSession;
   capabilities: InterfaceCapabilitiesSnapshot;
   isolatedRuntimes: IsolatedRuntimeStatus[];
+  installedBrowsers?: InstalledBrowserBinary[];
+  browserProfiles?: BrowserProfileRecord[];
+  oauthCapabilities?: BrowserOAuthCapabilityReport;
+  switchHistory?: BrowserSwitchHistoryEntry[];
 }
 
 // --- Multi-Runtime Broker, Peer Workers & Automatic Runtime Router Types ---

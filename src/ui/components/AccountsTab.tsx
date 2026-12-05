@@ -5,11 +5,16 @@ import {
   Clock,
   Cpu,
   Edit3,
+  ExternalLink,
+  Globe,
+  History,
   KeyRound,
+  Link2,
   LogOut,
   Play,
   Plus,
   RefreshCw,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Square,
@@ -25,19 +30,34 @@ import {
 } from '../../shared/quota-utils.js';
 import type {
   AccountIndependenceLevel,
+  AccountPreferredSwitchMode,
   AccountProfile,
   AccountsSystemSnapshot,
   AuthFsmState,
   AuthMethodId,
   AuthSwitchSession,
+  BrowserEngineType,
   ManagedWorkerRecord,
   RuntimeBrokerSnapshot,
   WorkerLifecycleSnapshot,
 } from '../../shared/types.js';
 import {
   type AppOrBridge,
+  addAccountProfile,
   callTool,
+  cancelAccountSwitch,
+  confirmAccountSwitch,
+  deleteBrowserProfile,
   formatRelativeTime,
+  launchAccountBrowserProfile,
+  linkAccountBrowserProfile,
+  recoverAccountSwitch,
+  registerBrowserProfile,
+  scanBrowserProfiles,
+  startAccountSwitch,
+  submitAccountSwitchCode,
+  updateAccountAlias,
+  verifyAccountSession,
 } from '../api.js';
 import { AccountWizardModal } from './AccountWizardModal.js';
 import { RuntimeBrokerSection } from './RuntimeBrokerSection.js';
@@ -46,14 +66,25 @@ import { Modal } from './UiPrimitives.js';
 const ALL_FSM_STATES: AuthFsmState[] = [
   'IDLE',
   'CHECKING_SESSION',
+  'CHECKING_BROWSER_PROFILE',
+  'PREPARING_SWITCH',
   'AWAITING_CONFIRMATION',
   'SAVING_STATE',
   'STOPPING_AGENTS',
   'LOGGING_OUT',
+  'STARTING_OAUTH',
   'STARTING_AUTH',
+  'OPENING_BROWSER',
+  'REUSING_BROWSER_SESSION',
+  'AWAITING_AUTH_RESULT',
   'AWAITING_USER_LOGIN',
+  'USER_ACTION_REQUIRED',
+  'REAUTH_REQUIRED',
+  'CONSENT_REQUIRED',
   'VERIFYING_ACCOUNT',
+  'ACCOUNT_MISMATCH',
   'RECONNECTING',
+  'REFRESHING_DATA',
   'REFRESHING_USAGE',
   'COMPLETED',
   'CANCELLED',
@@ -64,16 +95,57 @@ const ALL_FSM_STATES: AuthFsmState[] = [
 
 const TRANSIENT_STATES = new Set<AuthFsmState>([
   'CHECKING_SESSION',
+  'CHECKING_BROWSER_PROFILE',
+  'PREPARING_SWITCH',
   'AWAITING_CONFIRMATION',
   'SAVING_STATE',
   'STOPPING_AGENTS',
   'LOGGING_OUT',
+  'STARTING_OAUTH',
   'STARTING_AUTH',
+  'OPENING_BROWSER',
+  'REUSING_BROWSER_SESSION',
+  'AWAITING_AUTH_RESULT',
   'AWAITING_USER_LOGIN',
+  'USER_ACTION_REQUIRED',
+  'CONSENT_REQUIRED',
   'VERIFYING_ACCOUNT',
   'RECONNECTING',
+  'REFRESHING_DATA',
   'REFRESHING_USAGE',
 ]);
+
+function switchModeLabel(mode?: AccountPreferredSwitchMode | null): string {
+  switch (mode) {
+    case 'browser-auto':
+      return '브라우저 자동 (프로필 지정)';
+    case 'browser-semi-auto':
+      return '브라우저 반자동 (선택·로그인)';
+    case 'windows-worker':
+      return '독립 Windows Worker (무개입)';
+    case 'remote-worker':
+      return '원격·VM Worker (무개입)';
+    case 'api-key':
+      return 'Gemini API Key (독립 프로세스)';
+    case 'adc':
+      return 'Vertex / ADC (독립 프로세스)';
+    default:
+      return '브라우저 반자동 (기본)';
+  }
+}
+
+function browserSessionBadge(state?: AccountProfile['browserSessionState']) {
+  if (state === 'active_session') {
+    return <span className="pill pill-success">브라우저 세션 확인</span>;
+  }
+  if (state === 'reauth_needed') {
+    return <span className="pill pill-danger">재인증 필요</span>;
+  }
+  if (state === 'unmapped') {
+    return <span className="pill pill-warning">브라우저 미연결</span>;
+  }
+  return <span className="pill">브라우저 상태 미확인</span>;
+}
 
 function formatTimestampOrUnverified(iso: string | null): string {
   if (!iso) return '미확인';
@@ -117,13 +189,17 @@ function fsmBadgeClass(state: AuthFsmState): string {
   if (
     state === 'FAILED' ||
     state === 'RECOVERY_REQUIRED' ||
-    state === 'TIMEOUT'
+    state === 'TIMEOUT' ||
+    state === 'ACCOUNT_MISMATCH' ||
+    state === 'REAUTH_REQUIRED'
   ) {
     return 'pill-danger';
   }
   if (
     state === 'AWAITING_CONFIRMATION' ||
     state === 'AWAITING_USER_LOGIN' ||
+    state === 'USER_ACTION_REQUIRED' ||
+    state === 'CONSENT_REQUIRED' ||
     state === 'CANCELLED'
   ) {
     return 'pill-warning';
@@ -164,6 +240,8 @@ export function AccountsTab({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [showFsmDetails, setShowFsmDetails] = useState(false);
+  const [browserAddOpen, setBrowserAddOpen] = useState(false);
+  const [oobCodeDraft, setOobCodeDraft] = useState('');
 
   // Add account modal fields
   const [newAlias, setNewAlias] = useState('');
@@ -172,18 +250,33 @@ export function AccountsTab({
   const [newEnvVarRef, setNewEnvVarRef] = useState('GEMINI_API_KEY');
   const [newWorkspaceDir, setNewWorkspaceDir] = useState('');
   const [newIsolateStorage, setNewIsolateStorage] = useState(true);
+  const [newSwitchMode, setNewSwitchMode] =
+    useState<AccountPreferredSwitchMode>('browser-auto');
+  const [newLinkedBrowserProfileId, setNewLinkedBrowserProfileId] = useState('');
+
+  // Manual browser profile modal fields
+  const [bpEngine, setBpEngine] = useState<BrowserEngineType>('chrome');
+  const [bpDisplayName, setBpDisplayName] = useState('');
+  const [bpProfileDir, setBpProfileDir] = useState('Profile 1');
+  const [bpUserDataDir, setBpUserDataDir] = useState('');
+  const [bpExecPath, setBpExecPath] = useState('');
+  const [bpDetectedEmail, setBpDetectedEmail] = useState('');
 
   const fsm = snapshot?.fsm ?? null;
   const activeSession = snapshot?.activeSession ?? null;
   const accounts = snapshot?.accounts ?? [];
   const capabilities = snapshot?.capabilities ?? null;
   const isolatedRuntimes = snapshot?.isolatedRuntimes ?? [];
+  const installedBrowsers = snapshot?.installedBrowsers ?? [];
+  const browserProfiles = snapshot?.browserProfiles ?? [];
+  const oauthCapabilities = snapshot?.oauthCapabilities ?? null;
+  const switchHistory = snapshot?.switchHistory ?? [];
 
   // Poll FSM snapshot automatically while in a transient state
   useEffect(() => {
     if (!fsm || !TRANSIENT_STATES.has(fsm.state)) return;
     const timer = setInterval(() => {
-      void onRefreshSnapshot(true);
+      void onRefreshSnapshot(false);
     }, 1500);
     return () => clearInterval(timer);
   }, [fsm?.state, fsm?.updatedAt, onRefreshSnapshot]);
@@ -201,9 +294,7 @@ export function AccountsTab({
 
   async function handleVerifySessionAndUsage() {
     await runAction('verify', async () => {
-      await callTool<AccountsSystemSnapshot>(app, 'app_verify_account_session', {
-        refreshUsage: true,
-      });
+      await verifyAccountSession(app, true);
       await onAfterAccountMutation();
       onToast('success', '현재 활성 계정 세션과 실시간 할당량을 재검증했습니다.');
     });
@@ -216,7 +307,7 @@ export function AccountsTab({
       return;
     }
     await runAction('add', async () => {
-      await callTool<AccountProfile>(app, 'app_add_account', {
+      await addAccountProfile(app, {
         alias: newAlias.trim(),
         authMethod: newAuthMethod,
         expectedEmail: newExpectedEmail.trim() || undefined,
@@ -226,11 +317,14 @@ export function AccountsTab({
             : undefined,
         workspaceDir: newWorkspaceDir.trim() || undefined,
         isolateStorage: newIsolateStorage,
+        preferredSwitchMode: newSwitchMode,
+        linkedBrowserProfileId: newLinkedBrowserProfileId || null,
       });
       setAddOpen(false);
       setNewAlias('');
       setNewExpectedEmail('');
       setNewWorkspaceDir('');
+      setNewLinkedBrowserProfileId('');
       await onRefreshSnapshot(true);
       onToast('success', '새 계정 프로필을 등록했습니다.');
     });
@@ -239,7 +333,7 @@ export function AccountsTab({
   async function handleSaveAlias(accountId: string) {
     if (!aliasDraft.trim()) return;
     await runAction(`alias-${accountId}`, async () => {
-      await callTool<AccountProfile>(app, 'app_update_account', {
+      await updateAccountAlias(app, {
         accountId,
         alias: aliasDraft.trim(),
       });
@@ -263,27 +357,39 @@ export function AccountsTab({
     acc?: AccountProfile,
   ) {
     await runAction(`switch-${operation}-${acc?.id ?? 'global'}`, async () => {
-      const next = await callTool<AuthSwitchSession>(app, 'app_switch_account', {
+      const next = await startAccountSwitch(app, {
         operation,
         targetAccountId: acc?.id,
         authMethod: acc?.authMethod ?? 'oauth-personal',
         expectedEmail: acc?.email ?? undefined,
+        switchMode: acc?.preferredSwitchMode,
+        browserProfileId: acc?.linkedBrowserProfileId ?? undefined,
       });
       await onRefreshSnapshot(false);
       if (next.state === 'AWAITING_CONFIRMATION') {
         onToast('info', '실행 중인 작업 또는 로그아웃 확인이 필요합니다.');
-      } else if (next.state === 'AWAITING_USER_LOGIN') {
-        onToast('info', '공식 로그인 절차가 시작되었습니다. Google 계정을 선택해 주세요.');
+      } else if (
+        next.state === 'AWAITING_USER_LOGIN' ||
+        next.state === 'CONSENT_REQUIRED' ||
+        next.state === 'USER_ACTION_REQUIRED'
+      ) {
+        onToast(
+          'info',
+          next.authInstructions ||
+            '브라우저에서 대상 Google 계정 확인 및 동의/로그인을 완료해 주세요.',
+        );
       } else if (next.state === 'COMPLETED') {
-        onToast('success', '계정 인증 상태 동기화를 완료했습니다.');
+        onToast('success', '계정 전환 및 상태 동기화를 완료했습니다.');
         await onAfterAccountMutation();
+      } else if (next.state === 'FAILED' || next.state === 'RECOVERY_REQUIRED') {
+        onToast('error', next.errorMessage || '계정 전환 중 오류가 발생했습니다.');
       }
     });
   }
 
   async function handleConfirmSwitch(ignoreConflicts = false) {
     await runAction('confirm', async () => {
-      await callTool<AuthSwitchSession>(app, 'app_confirm_account_switch', {
+      await confirmAccountSwitch(app, {
         sessionId: fsm?.id ?? undefined,
         ignoreConflicts,
       });
@@ -293,9 +399,7 @@ export function AccountsTab({
 
   async function handleCancelSwitch() {
     await runAction('cancel', async () => {
-      await callTool<AuthSwitchSession>(app, 'app_cancel_account_switch', {
-        sessionId: fsm?.id ?? undefined,
-      });
+      await cancelAccountSwitch(app, fsm?.id ?? undefined);
       await onRefreshSnapshot(false);
       onToast('info', '계정 전환 작업을 취소했습니다.');
     });
@@ -305,13 +409,101 @@ export function AccountsTab({
     action: 'recheck' | 'accept_actual' | 'retry_auth' | 'reset',
   ) {
     await runAction(`recover-${action}`, async () => {
-      const res = await callTool<AuthSwitchSession>(app, 'app_recover_account_switch', {
-        action,
-      });
+      const res = await recoverAccountSwitch(app, action);
       await onAfterAccountMutation();
       if (res.state === 'COMPLETED' || res.state === 'IDLE') {
         onToast('success', '계정 상태 복구가 완료되었습니다.');
       }
+    });
+  }
+
+  async function handleScanBrowsers() {
+    await runAction('scan-browsers', async () => {
+      const res = await scanBrowserProfiles(app);
+      await onRefreshSnapshot(false);
+      onToast(
+        'success',
+        `브라우저 ${res.browsers.length}개 · 프로필 ${res.profiles.length}개를 감지했습니다.`,
+      );
+    });
+  }
+
+  async function handleRegisterBrowserProfile(e: React.FormEvent) {
+    e.preventDefault();
+    if (!bpDisplayName.trim() || !bpProfileDir.trim()) {
+      onToast('error', '표시 이름과 프로필 디렉터리(예: Default, Profile 2)를 입력하세요.');
+      return;
+    }
+    await runAction('reg-browser', async () => {
+      await registerBrowserProfile(app, {
+        engine: bpEngine,
+        displayName: bpDisplayName.trim(),
+        profileDirectory: bpProfileDir.trim(),
+        userDataDir: bpUserDataDir.trim() || undefined,
+        executablePath: bpExecPath.trim() || undefined,
+        detectedEmail: bpDetectedEmail.trim() || undefined,
+      });
+      setBrowserAddOpen(false);
+      setBpDisplayName('');
+      setBpDetectedEmail('');
+      await onRefreshSnapshot(false);
+      onToast('success', '브라우저 프로필을 수동 등록했습니다.');
+    });
+  }
+
+  async function handleDeleteBrowserProfile(profileId: string) {
+    await runAction(`del-browser-${profileId}`, async () => {
+      await deleteBrowserProfile(app, profileId);
+      await onRefreshSnapshot(false);
+      onToast('info', '브라우저 프로필 등록을 제거했습니다.');
+    });
+  }
+
+  async function handleLinkBrowserAndMode(
+    accountId: string,
+    browserProfileId: string | null,
+    preferredSwitchMode?: AccountPreferredSwitchMode,
+  ) {
+    await runAction(`link-browser-${accountId}`, async () => {
+      await linkAccountBrowserProfile(app, {
+        accountId,
+        browserProfileId,
+        preferredSwitchMode,
+      });
+      await onRefreshSnapshot(false);
+      onToast('success', '계정의 브라우저 프로필 연결을 저장했습니다.');
+    });
+  }
+
+  async function handleChangeSwitchMode(
+    accountId: string,
+    preferredSwitchMode: AccountPreferredSwitchMode,
+  ) {
+    await runAction(`mode-${accountId}`, async () => {
+      await updateAccountAlias(app, {
+        accountId,
+        preferredSwitchMode,
+      });
+      await onRefreshSnapshot(false);
+      onToast('success', `전환 모드를 '${switchModeLabel(preferredSwitchMode)}'로 변경했습니다.`);
+    });
+  }
+
+  async function handleLaunchBrowser(accountId?: string, browserProfileId?: string) {
+    await runAction(`launch-browser-${accountId ?? browserProfileId ?? 'target'}`, async () => {
+      const res = await launchAccountBrowserProfile(app, { accountId, browserProfileId });
+      onToast(res.launched ? 'success' : 'error', res.message);
+    });
+  }
+
+  async function handleSubmitOobCode(e: React.FormEvent) {
+    e.preventDefault();
+    if (!oobCodeDraft.trim()) return;
+    await runAction('submit-oob-code', async () => {
+      await submitAccountSwitchCode(app, oobCodeDraft.trim());
+      setOobCodeDraft('');
+      await onRefreshSnapshot(false);
+      onToast('success', '인증 코드/콜백 URL을 전달했습니다. 인증 검증을 기다립니다...');
     });
   }
 
@@ -352,7 +544,7 @@ export function AccountsTab({
         <div>
           <h1 className="page-title">계정 관리 &amp; 전환 시스템</h1>
           <p className="page-subtitle">
-            Runtime Broker 다중 독립 런타임 무중단 자동 전환(12단계)과 동일 OS 호스트 반자동 OAuth 전환(15단계)을 함께 관리합니다.
+            Runtime Broker 다중 독립 런타임(12단계 무개입 전환)과 Chrome/Edge 브라우저 프로필 연동 OAuth 오케스트레이터(17단계 · 27상태)를 함께 관리합니다.
           </p>
         </div>
         <div className="row account-header-actions">
@@ -470,7 +662,7 @@ export function AccountsTab({
 
         <div className="notice" style={{ marginTop: 10, fontSize: 12 }}>
           <div>
-            <strong>인증 공유 범위 안내:</strong> Antigravity App · CLI · IDE · SDK는 OS 자격 증명 저장소(Keyring)를 통해 <strong>단일 OAuth 세션</strong>을 공유합니다. 다른 Google 계정으로 전환할 때는 공식 로그아웃 후 브라우저에서 새 계정을 직접 선택해야 하며, 환경 변수 기반(<span className="mono">gemini-api-key</span>) 프로필만 완전 독립 프로세스로 동시 실행할 수 있습니다.
+            <strong>인증 공유 및 브라우저 연동 안내:</strong> Antigravity App · CLI · IDE · SDK는 OS 자격 증명 저장소(Keyring)를 통해 <strong>단일 OAuth 세션</strong>을 공유합니다. Chrome/Edge 프로필을 계정에 연결하면 대상 프로필 창을 자동 지정하여 계정 선택 단계를 최소화하며, 공식 <span className="mono">agy.exe</span> 제약(<span className="mono">prompt=consent</span> 고정)으로 동의/재인증이 필요할 때는 즉시 <span className="mono">CONSENT_REQUIRED / USER_ACTION_REQUIRED</span> 상태로 전환되어 안내합니다. 완전 무개입 전환은 <strong>Worker · API Key · ADC</strong>에서 지원됩니다.
           </div>
         </div>
 
@@ -496,7 +688,7 @@ export function AccountsTab({
         </div>
       </div>
 
-      {/* 16-State / 15-Step Switch FSM Card */}
+      {/* 27-State / 17-Step Browser & Worker Orchestrator FSM Card */}
       {fsm && (fsm.state !== 'IDLE' || showFsmDetails) && (
         <div className="card account-fsm-card">
           <div className="item-title-row" style={{ marginBottom: 8 }}>
@@ -505,12 +697,18 @@ export function AccountsTab({
                 size={15}
                 className={TRANSIENT_STATES.has(fsm.state) ? 'spin-icon' : undefined}
               />
-              <strong>계정 전환 상태 머신 (16상태 · 15단계)</strong>
+              <strong>계정 전환 오케스트레이터 (27상태 · 17단계)</strong>
               <span className={`pill ${fsmBadgeClass(fsm.state)}`}>
                 {fsm.state}
               </span>
               {fsm.operation !== 'none' && (
                 <span className="pill">{fsm.mode}</span>
+              )}
+              {fsm.switchModeUsed && (
+                <span className="pill mono">{fsm.switchModeUsed}</span>
+              )}
+              {fsm.oauthFlow && (
+                <span className="pill mono">{fsm.oauthFlow}</span>
               )}
             </div>
             <div className="row">
@@ -530,10 +728,15 @@ export function AccountsTab({
           <div className="progress-track" style={{ marginBottom: 8 }}>
             <div
               className={`progress-fill ${
-                fsm.state === 'FAILED' || fsm.state === 'RECOVERY_REQUIRED'
+                fsm.state === 'FAILED' ||
+                fsm.state === 'RECOVERY_REQUIRED' ||
+                fsm.state === 'ACCOUNT_MISMATCH' ||
+                fsm.state === 'REAUTH_REQUIRED'
                   ? 'danger'
                   : fsm.state === 'AWAITING_USER_LOGIN' ||
-                      fsm.state === 'AWAITING_CONFIRMATION'
+                      fsm.state === 'AWAITING_CONFIRMATION' ||
+                      fsm.state === 'CONSENT_REQUIRED' ||
+                      fsm.state === 'USER_ACTION_REQUIRED'
                     ? 'warn'
                     : ''
               }`}
@@ -546,7 +749,22 @@ export function AccountsTab({
             {fsm.expectedEmail && (
               <span className="muted"> · 목표: {fsm.expectedEmail}</span>
             )}
+            {fsm.browserProfileName && (
+              <span className="muted">
+                {' '}
+                · 브라우저: {fsm.browserEngine ?? 'chrome'} / {fsm.browserProfileName}
+              </span>
+            )}
           </div>
+
+          {fsm.autoFallbackToSemiAuto && fsm.autoFallbackReason && (
+            <div className="notice" style={{ marginBottom: 8, fontSize: 12 }}>
+              <AlertTriangle size={14} />
+              <span>
+                <strong>반자동 폴백:</strong> {fsm.autoFallbackReason}
+              </span>
+            </div>
+          )}
 
           {/* Interactive AWAITING_CONFIRMATION */}
           {fsm.state === 'AWAITING_CONFIRMATION' && (
@@ -592,23 +810,76 @@ export function AccountsTab({
             </div>
           )}
 
-          {/* Interactive AWAITING_USER_LOGIN */}
-          {fsm.state === 'AWAITING_USER_LOGIN' && (
+          {/* Interactive AWAITING_USER_LOGIN / CONSENT_REQUIRED / USER_ACTION_REQUIRED / REAUTH_REQUIRED */}
+          {(fsm.state === 'AWAITING_USER_LOGIN' ||
+            fsm.state === 'CONSENT_REQUIRED' ||
+            fsm.state === 'USER_ACTION_REQUIRED' ||
+            fsm.state === 'REAUTH_REQUIRED') && (
             <div className="notice warning" style={{ marginBottom: 10 }}>
               <div style={{ width: '100%' }}>
                 <div style={{ fontWeight: 600, marginBottom: 4 }}>
-                  사용자 직접 Google 로그인 대기 중 (자동 완료 감지 활성)
+                  {fsm.state === 'CONSENT_REQUIRED'
+                    ? 'Google 1회 동의(Continue) 클릭 대기 중'
+                    : fsm.state === 'REAUTH_REQUIRED'
+                      ? 'Google 재인증(비밀번호 / 2단계 인증) 필요'
+                      : fsm.userActionKind === 'oob_code'
+                        ? 'OOB 인증 코드 또는 리다이렉트 콜백 URL 입력 대기 중'
+                        : '사용자 브라우저 인증 대기 중 (자동 완료 감지 활성)'}
                 </div>
                 <div style={{ fontSize: 12.5, marginBottom: 8 }}>
                   {fsm.authInstructions ||
-                    '브라우저 또는 Antigravity 로그인 창에서 원하는 Google 계정을 선택하고 인증을 완료하세요.'}
+                    '지정된 브라우저 프로필 창에서 대상 Google 계정 확인 및 동의(Continue)를 완료하세요.'}
                 </div>
+                {fsm.oauthUrlPreview && (
+                  <div className="account-cmd-box mono" style={{ marginBottom: 8 }}>
+                    OAuth URL: {fsm.oauthUrlPreview}
+                  </div>
+                )}
                 {fsm.terminalLoginCommand && (
-                  <div className="account-cmd-box mono">
+                  <div className="account-cmd-box mono" style={{ marginBottom: 8 }}>
                     {fsm.terminalLoginCommand}
                   </div>
                 )}
-                <div className="row" style={{ marginTop: 8 }}>
+                {fsm.oauthFlow === 'oob-login' && (
+                  <form
+                    className="row"
+                    style={{ marginBottom: 8, gap: 6, flexWrap: 'wrap' }}
+                    onSubmit={handleSubmitOobCode}
+                  >
+                    <input
+                      className="input mono"
+                      style={{ flex: '1 1 220px', minWidth: 0 }}
+                      placeholder="브라우저 콜백 URL 또는 인증 코드 붙여넣기"
+                      value={oobCodeDraft}
+                      onChange={(e) => setOobCodeDraft(e.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      className="btn btn-sm btn-primary"
+                      disabled={Boolean(busyAction) || !oobCodeDraft.trim()}
+                    >
+                      <Send size={12} />
+                      코드 전달
+                    </button>
+                  </form>
+                )}
+                <div className="row" style={{ marginTop: 8, flexWrap: 'wrap', gap: 6 }}>
+                  {(fsm.browserProfileId || fsm.targetAccountId) && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={Boolean(busyAction)}
+                      onClick={() =>
+                        void handleLaunchBrowser(
+                          fsm.targetAccountId ?? undefined,
+                          fsm.browserProfileId ?? undefined,
+                        )
+                      }
+                    >
+                      <ExternalLink size={13} />
+                      대상 브라우저 열기
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-sm btn-primary"
@@ -616,7 +887,7 @@ export function AccountsTab({
                     onClick={() => void handleVerifySessionAndUsage()}
                   >
                     <RefreshCw size={13} />
-                    로그인 완료 후 지금 검증
+                    동의·로그인 완료 후 지금 검증
                   </button>
                   <button
                     type="button"
@@ -634,6 +905,7 @@ export function AccountsTab({
 
           {/* Error / Mismatch / Recovery Panel */}
           {(fsm.state === 'RECOVERY_REQUIRED' ||
+            fsm.state === 'ACCOUNT_MISMATCH' ||
             fsm.state === 'FAILED' ||
             fsm.state === 'TIMEOUT') && (
             <div className="notice danger" style={{ marginBottom: 10 }}>
@@ -746,7 +1018,7 @@ export function AccountsTab({
             className="btn btn-sm btn-ghost"
             onClick={() => setShowFsmDetails(true)}
           >
-            전환 상태 머신(16상태) &amp; 이력 보기
+            전환 상태 머신(27상태 · 17단계) &amp; 이력 보기
           </button>
         </div>
       )}
@@ -825,10 +1097,33 @@ export function AccountsTab({
                       )}
                       {isActive && <span className="pill pill-success">활성 계정</span>}
                       <span className="pill mono">{acc.authMethod}</span>
+                      {acc.preferredSwitchMode && (
+                        <span className="pill pill-info">
+                          {acc.preferredSwitchMode}
+                        </span>
+                      )}
+                      {browserSessionBadge(acc.browserSessionState)}
+                      {acc.browserAutoSwitchSupported ? (
+                        <span className="pill pill-success">브라우저 프로필 준비</span>
+                      ) : null}
                       {renderIndependenceBadge(acc.independenceLevel)}
                     </div>
 
-                    <div className="row">
+                    <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                      {acc.linkedBrowserProfileId && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={Boolean(busyAction)}
+                          title="연결된 Chrome/Edge 프로필 창 열기"
+                          onClick={() =>
+                            void handleLaunchBrowser(acc.id, acc.linkedBrowserProfileId ?? undefined)
+                          }
+                        >
+                          <ExternalLink size={12} />
+                          브라우저 열기
+                        </button>
+                      )}
                       {isIsolatedApi ? (
                         runningRt?.status === 'running' ? (
                           <button
@@ -911,10 +1206,73 @@ export function AccountsTab({
                       <span>{formatTimestampOrUnverified(acc.lastLoginAt)}</span>
                     </div>
                     <div>
-                      <span className="muted">마지막 사용/검증: </span>
-                      <span>{formatTimestampOrUnverified(acc.lastVerifiedAt ?? acc.lastUsedAt)}</span>
+                      <span className="muted">마지막 인증 성공: </span>
+                      <span>
+                        {formatTimestampOrUnverified(
+                          acc.lastAuthSuccessAt ?? acc.lastVerifiedAt ?? acc.lastUsedAt,
+                        )}
+                      </span>
                     </div>
                   </div>
+
+                  {/* Per-Account Preferred Switch Mode & Browser Profile Selector */}
+                  <div className="account-binding-row">
+                    <div className="account-binding-field">
+                      <label className="muted" style={{ fontSize: 11 }}>
+                        선호 전환 방식
+                      </label>
+                      <select
+                        className="select select-sm"
+                        value={acc.preferredSwitchMode ?? 'browser-semi-auto'}
+                        disabled={Boolean(busyAction)}
+                        onChange={(e) =>
+                          void handleChangeSwitchMode(
+                            acc.id,
+                            e.target.value as AccountPreferredSwitchMode,
+                          )
+                        }
+                      >
+                        <option value="browser-auto">브라우저 자동 (연동 프로필)</option>
+                        <option value="browser-semi-auto">브라우저 반자동 (선택/로그인)</option>
+                        <option value="windows-worker">독립 Windows Worker</option>
+                        <option value="remote-worker">원격/VM Worker</option>
+                        <option value="api-key">Gemini API Key</option>
+                        <option value="adc">Vertex / ADC</option>
+                      </select>
+                    </div>
+                    <div className="account-binding-field">
+                      <label className="muted" style={{ fontSize: 11 }}>
+                        연결 Chrome / Edge 프로필
+                      </label>
+                      <select
+                        className="select select-sm"
+                        value={acc.linkedBrowserProfileId ?? ''}
+                        disabled={Boolean(busyAction)}
+                        onChange={(e) =>
+                          void handleLinkBrowserAndMode(
+                            acc.id,
+                            e.target.value ? e.target.value : null,
+                            e.target.value ? 'browser-auto' : undefined,
+                          )
+                        }
+                      >
+                        <option value="">미연결 (수동 브라우저 선택)</option>
+                        {browserProfiles.map((bp) => (
+                          <option key={bp.id} value={bp.id}>
+                            [{bp.engine}] {bp.displayName} (
+                            {bp.detectedEmail ?? bp.profileDirectory})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {acc.browserAutoSwitchNote && (
+                    <div className="muted" style={{ fontSize: 11.5 }}>
+                      <Link2 size={11} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                      {acc.browserAutoSwitchNote}
+                    </div>
+                  )}
 
                   {/* Isolated Storage / Env Info */}
                   {(acc.envVarRef || acc.isolatedPaths) && (
@@ -1025,13 +1383,172 @@ export function AccountsTab({
         )}
       </div>
 
-      {/* Capabilities Investigation Matrix */}
+      {/* Browser Profile Manager Card */}
+      <div className="card">
+        <div className="item-title-row" style={{ marginBottom: 10 }}>
+          <div className="row">
+            <Globe size={16} />
+            <strong>브라우저 프로필 관리자 (Chrome / Edge 연동 · {browserProfiles.length})</strong>
+          </div>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={Boolean(busyAction)}
+              onClick={() => void handleScanBrowsers()}
+            >
+              <RefreshCw size={12} />
+              프로필 스캔
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={Boolean(busyAction)}
+              onClick={() => setBrowserAddOpen(true)}
+            >
+              <Plus size={12} />
+              수동 등록
+            </button>
+          </div>
+        </div>
+
+        <div className="row" style={{ marginBottom: 10, gap: 6, flexWrap: 'wrap' }}>
+          {installedBrowsers.length === 0 ? (
+            <span className="muted" style={{ fontSize: 12 }}>
+              감지된 Chrome/Edge 실행 파일 정보가 없습니다. &quot;프로필 스캔&quot;을 실행하세요.
+            </span>
+          ) : (
+            installedBrowsers.map((b) => (
+              <span
+                key={`${b.engine}-${b.executablePath}`}
+                className={`pill ${b.exists ? 'pill-info' : 'pill-danger'}`}
+                title={b.executablePath}
+              >
+                {b.displayName} {b.isOsDefaultHttpsHandler ? '· OS 기본 브라우저' : ''}
+              </span>
+            ))
+          )}
+        </div>
+
+        <div className="notice" style={{ fontSize: 11.5, marginBottom: 10 }}>
+          <span>
+            Chrome/Edge <span className="mono">Local State</span>의 비비밀 메타데이터(프로필 이름·표시 이메일)만 읽어 계정과 연결하며, 쿠키·비밀번호·토큰은 절대 추출하지 않습니다.
+          </span>
+        </div>
+
+        {browserProfiles.length === 0 ? (
+          <div className="empty-state">
+            등록된 브라우저 프로필이 없습니다. &quot;프로필 스캔&quot;을 눌러 Chrome/Edge 프로필을 불러오세요.
+          </div>
+        ) : (
+          <div className="browser-profile-grid">
+            {browserProfiles.map((bp) => {
+              const linkedAcc = accounts.find((a) => a.id === bp.linkedAccountId);
+              return (
+                <div key={bp.id} className="browser-profile-item">
+                  <div className="item-title-row" style={{ marginBottom: 4 }}>
+                    <div className="row" style={{ gap: 6, minWidth: 0 }}>
+                      <span className="pill mono">{bp.engine}</span>
+                      <strong style={{ fontSize: 12.5 }}>{bp.displayName}</strong>
+                      {bp.isDefaultOsBrowserProfile && (
+                        <span className="pill pill-info">기본 핸들러</span>
+                      )}
+                      {!bp.profileExists && (
+                        <span className="pill pill-danger">경로 없음</span>
+                      )}
+                    </div>
+                    <div className="row" style={{ gap: 4 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={Boolean(busyAction) || !bp.profileExists}
+                        onClick={() => void handleLaunchBrowser(undefined, bp.id)}
+                      >
+                        <ExternalLink size={11} />
+                        열기
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="등록 제거"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => void handleDeleteBrowserProfile(bp.id)}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="muted mono" style={{ fontSize: 11 }}>
+                    디렉터리: {bp.profileDirectory} · 이메일: {bp.detectedEmail ?? '미감지'}
+                  </div>
+                  <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
+                    연결 계정: <strong>{linkedAcc ? linkedAcc.alias : '미연결'}</strong> · 최근 성공:{' '}
+                    {formatTimestampOrUnverified(bp.lastAuthSuccessAt)}
+                  </div>
+                  {bp.lastAuthError && (
+                    <div style={{ fontSize: 11, color: 'var(--fg-danger)', marginTop: 2 }}>
+                      최근 오류: {bp.lastAuthError}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Browser Switch History */}
+      {switchHistory.length > 0 && (
+        <div className="card">
+          <div className="item-title-row" style={{ marginBottom: 10 }}>
+            <div className="row">
+              <History size={16} />
+              <strong>계정 전환 실행 이력 ({switchHistory.length})</strong>
+            </div>
+            <span className="muted" style={{ fontSize: 11.5 }}>
+              모드 · OAuth 경로 · 사용자 개입 여부 · 소요 시간 기록
+            </span>
+          </div>
+          <div className="list-stack" style={{ gap: 6 }}>
+            {switchHistory.slice(0, 8).map((entry) => (
+              <div key={entry.id} className="list-item" style={{ padding: '8px 10px' }}>
+                <div className="item-title-row">
+                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                    <span className={`pill ${entry.ok ? 'pill-success' : 'pill-danger'}`}>
+                      {entry.ok ? '성공' : entry.errorCode}
+                    </span>
+                    <span className="mono" style={{ fontSize: 12 }}>
+                      {entry.targetEmail ?? entry.targetAccountId ?? '미지정'} →{' '}
+                      {entry.actualEmail ?? '미확인'}
+                    </span>
+                    <span className="pill mono">{entry.modeUsed}</span>
+                    <span className="pill">{entry.oauthFlow}</span>
+                    {entry.userActionRequired && (
+                      <span className="pill pill-warning">사용자 인증/동의 포함</span>
+                    )}
+                  </div>
+                  <span className="muted mono" style={{ fontSize: 11 }}>
+                    {entry.durationMs}ms · {formatRelativeTime(entry.completedAt)}
+                  </span>
+                </div>
+                {(entry.userActionReason || entry.errorMessage) && (
+                  <div className="muted" style={{ fontSize: 11.5, marginTop: 4 }}>
+                    {entry.errorMessage ?? entry.userActionReason}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Capabilities Investigation Matrix & OAuth Technical Boundary */}
       {capabilities && (
         <div className="card">
           <div className="item-title-row" style={{ marginBottom: 10 }}>
             <div className="row">
               <Cpu size={16} />
-              <strong>공식 인터페이스 &amp; 프로필 독립성 검증 결과</strong>
+              <strong>공식 인터페이스 · OAuth 경계 &amp; 프로필 독립성 검증 결과</strong>
             </div>
             <span className="muted mono" style={{ fontSize: 11 }}>
               CLI {capabilities.agyVersion ?? '미확인'} · ACP{' '}
@@ -1039,7 +1556,7 @@ export function AccountsTab({
             </span>
           </div>
 
-          <div className="row" style={{ marginBottom: 10 }}>
+          <div className="row" style={{ marginBottom: 10, flexWrap: 'wrap', gap: 6 }}>
             <span
               className={`pill ${
                 capabilities.acpAuthLogout ? 'pill-success' : 'pill-warning'
@@ -1072,7 +1589,57 @@ export function AccountsTab({
             <span className="pill pill-warning">
               OAuth 키링 공유: {capabilities.keyringSharedAcrossProfiles ? '예 (공식 구조)' : '아니오'}
             </span>
+            {oauthCapabilities && (
+              <>
+                <span className="pill pill-info">
+                  OOB URL 추출: {oauthCapabilities.oobUrlExtractionSupported ? '검증됨' : '미지원'}
+                </span>
+                <span className="pill pill-warning">
+                  agy prompt=consent 고정: {oauthCapabilities.hardcodedPromptConsent ? '예' : '아니오'}
+                </span>
+                <span className="pill pill-warning">
+                  agy login_hint/prompt=none:{' '}
+                  {oauthCapabilities.supportsLoginHintInAgyCli ||
+                  oauthCapabilities.supportsPromptNoneInAgyCli
+                    ? '지원'
+                    : '미지원'}
+                </span>
+              </>
+            )}
           </div>
+
+          {oauthCapabilities && (
+            <div className="list-stack" style={{ gap: 8, marginBottom: 10, fontSize: 12 }}>
+              <div className="notice" style={{ fontSize: 12 }}>
+                <span>
+                  <strong>실증 요약 ({oauthCapabilities.osDefaultHttpsProgId ?? 'Windows HTTPS'}):</strong>{' '}
+                  {oauthCapabilities.technicalFinding}
+                </span>
+              </div>
+              <div className="oauth-boundary-grid">
+                <div className="oauth-boundary-box">
+                  <strong style={{ fontSize: 12, color: 'var(--fg-success)' }}>
+                    자동 전환 충족 조건
+                  </strong>
+                  <ul className="oauth-boundary-list">
+                    {oauthCapabilities.autoSwitchConditions.map((c, idx) => (
+                      <li key={idx}>{c}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="oauth-boundary-box">
+                  <strong style={{ fontSize: 12, color: 'var(--fg-warning)' }}>
+                    사용자 직접 인증이 필요한 조건
+                  </strong>
+                  <ul className="oauth-boundary-list">
+                    {oauthCapabilities.manualInteractionConditions.map((c, idx) => (
+                      <li key={idx}>{c}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </div>
+          )}
 
           {capabilities.unsupportedCapabilities.length > 0 && (
             <div className="list-stack" style={{ gap: 4, fontSize: 12 }}>
@@ -1155,6 +1722,40 @@ export function AccountsTab({
               />
             </div>
 
+            <div className="field">
+              <label className="label">선호 전환 방식</label>
+              <select
+                className="select"
+                value={newSwitchMode}
+                onChange={(e) => setNewSwitchMode(e.target.value as AccountPreferredSwitchMode)}
+              >
+                <option value="browser-auto">브라우저 연동 자동 (Chrome/Edge 프로필 지정)</option>
+                <option value="browser-semi-auto">브라우저 반자동 (선택 · 로그인 대기)</option>
+                <option value="windows-worker">독립 Windows Worker (무개입 전환)</option>
+                <option value="remote-worker">원격 · VM Worker (무개입 전환)</option>
+                <option value="api-key">Gemini API Key (완전 독립 프로세스)</option>
+                <option value="adc">Vertex / ADC (완전 독립 프로세스)</option>
+              </select>
+            </div>
+
+            {newAuthMethod !== 'gemini-api-key' && (
+              <div className="field">
+                <label className="label">연결할 브라우저 프로필 (선택)</label>
+                <select
+                  className="select"
+                  value={newLinkedBrowserProfileId}
+                  onChange={(e) => setNewLinkedBrowserProfileId(e.target.value)}
+                >
+                  <option value="">미연결</option>
+                  {browserProfiles.map((bp) => (
+                    <option key={bp.id} value={bp.id}>
+                      [{bp.engine}] {bp.displayName} ({bp.detectedEmail ?? bp.profileDirectory})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <label className="row" style={{ fontSize: 13, alignItems: 'flex-start', flexWrap: 'nowrap', gap: 8, cursor: 'pointer' }}>
               <input
                 type="checkbox"
@@ -1179,6 +1780,94 @@ export function AccountsTab({
                 disabled={Boolean(busyAction)}
               >
                 프로필 등록
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Manual Browser Profile Registration Modal */}
+      {browserAddOpen && (
+        <Modal
+          open={browserAddOpen}
+          title="Chrome / Edge 브라우저 프로필 수동 등록"
+          onClose={() => setBrowserAddOpen(false)}
+        >
+          <form className="list-stack" style={{ gap: 12 }} onSubmit={handleRegisterBrowserProfile}>
+            <div className="field">
+              <label className="label">브라우저 엔진</label>
+              <select
+                className="select"
+                value={bpEngine}
+                onChange={(e) => setBpEngine(e.target.value as BrowserEngineType)}
+              >
+                <option value="chrome">Google Chrome</option>
+                <option value="edge">Microsoft Edge</option>
+                <option value="other">기타 Chromium 계열</option>
+              </select>
+            </div>
+            <div className="field">
+              <label className="label">프로필 표시 이름</label>
+              <input
+                className="input"
+                placeholder="예: Chrome Work / 보조 계정"
+                value={bpDisplayName}
+                onChange={(e) => setBpDisplayName(e.target.value)}
+                required
+              />
+            </div>
+            <div className="field">
+              <label className="label">프로필 디렉터리 (--profile-directory)</label>
+              <input
+                className="input mono"
+                placeholder="Default 또는 Profile 2"
+                value={bpProfileDir}
+                onChange={(e) => setBpProfileDir(e.target.value)}
+                required
+              />
+            </div>
+            <div className="field">
+              <label className="label">감지/예상 Google 이메일 (선택)</label>
+              <input
+                className="input"
+                type="email"
+                placeholder="account@gmail.com"
+                value={bpDetectedEmail}
+                onChange={(e) => setBpDetectedEmail(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label className="label">User Data 디렉터리 (선택 · 비우면 기본 경로)</label>
+              <input
+                className="input mono"
+                placeholder="C:\Users\...\Google\Chrome\User Data"
+                value={bpUserDataDir}
+                onChange={(e) => setBpUserDataDir(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label className="label">브라우저 실행 파일 경로 (선택)</label>
+              <input
+                className="input mono"
+                placeholder="C:\Program Files\Google\Chrome\Application\chrome.exe"
+                value={bpExecPath}
+                onChange={(e) => setBpExecPath(e.target.value)}
+              />
+            </div>
+            <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setBrowserAddOpen(false)}
+              >
+                취소
+              </button>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={Boolean(busyAction)}
+              >
+                브라우저 프로필 등록
               </button>
             </div>
           </form>

@@ -58,6 +58,12 @@ interface JsonRpcResponse {
   params?: unknown;
 }
 
+export interface OobLoginHandle {
+  submitCode: (input: string) => boolean;
+  kill: () => void;
+  done: Promise<{ ok: boolean; error?: string }>;
+}
+
 export class AcpRpcError extends Error {
   readonly code: number;
   readonly data?: unknown;
@@ -333,7 +339,7 @@ export class AcpClientService {
         {
           protocolVersion: 1,
           clientCapabilities: { auth: { terminal: true }, terminal: true },
-          clientInfo: { name: 'agy-control-account-manager', version: '1.2.0' },
+          clientInfo: { name: 'agy-control-account-manager', version: '1.3.0' },
         },
         options?.timeoutMs ?? 15_000,
       );
@@ -352,7 +358,7 @@ export class AcpClientService {
     error?: string;
   }> {
     try {
-      const { conn, init } = await this.openConnection(paths, { timeoutMs: 8000 });
+      const { conn, init } = await this.openConnection(paths, { timeoutMs: 30_000 });
       try {
         return {
           acpSupported: true,
@@ -407,7 +413,7 @@ export class AcpClientService {
       geminiDir: options?.geminiDir,
       appDataDir: options?.appDataDir,
       extraEnv: options?.extraEnv,
-      timeoutMs: 12_000,
+      timeoutMs: options?.timeoutMs ? Math.min(options.timeoutMs, 30_000) : 30_000,
     });
 
     const onAbort = () => conn.close();
@@ -448,13 +454,13 @@ export class AcpClientService {
     try {
       const { conn } = await this.openConnection(paths, {
         ...options,
-        timeoutMs: 10_000,
+        timeoutMs: 30_000,
       });
       try {
         const res = await conn.request<AcpSessionNewResult>(
           'session/new',
           { cwd: options?.cwd || os.tmpdir(), mcpServers: [] },
-          15_000,
+          30_000,
         );
         const models = (res.models?.availableModels ?? [])
           .map((m) => m.modelId || m.name || '')
@@ -696,5 +702,104 @@ export class AcpClientService {
       out.push({ ...rec.status });
     }
     return out;
+  }
+
+  /**
+   * Spawns official `agy acp --login` in OOB mode (using SSH_CONNECTION/ANTIGRAVITY_REMOTE_OOB_AUTH),
+   * extracts the unmodified Google OAuth authorization URL printed by `agy`, and accepts the auth code/callback URL on stdin.
+   */
+  async startOobLogin(
+    paths: AntigravityPaths,
+    options?: {
+      signal?: AbortSignal;
+      onAuthUrl?: (url: string) => void;
+      onOutputLine?: (line: string) => void;
+    },
+  ): Promise<OobLoginHandle> {
+    const cliBin = await resolveAgyCliBinary(paths);
+    const { command, prefixArgs } = resolveAcpCommandSpec(cliBin);
+    if (!command) {
+      throw new Error('Antigravity CLI (agy) 바이너리를 찾을 수 없어 OOB OAuth를 시작할 수 없습니다.');
+    }
+
+    const args = [...prefixArgs, 'acp', '--login'];
+    const child = spawn(command, args, {
+      cwd: os.tmpdir(),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        SSH_CONNECTION: '127.0.0.1 12345 127.0.0.1 22',
+        ANTIGRAVITY_REMOTE_OOB_AUTH: '1',
+      },
+    });
+
+    let capturedUrl: string | null = null;
+    let lastErrorLine: string | null = null;
+
+    const handleData = (raw: Buffer) => {
+      const text = raw.toString('utf8');
+      for (const line of text.split(/\r?\n/)) {
+        const clean = line.trim();
+        if (!clean) continue;
+        options?.onOutputLine?.(clean);
+        const match = clean.match(/https:\/\/accounts\.google\.com\/[^\s"'<>]+/i);
+        if (match && !capturedUrl) {
+          capturedUrl = match[0];
+          options?.onAuthUrl?.(capturedUrl);
+        }
+        if (/failed|error|denied|invalid/i.test(clean)) {
+          lastErrorLine = clean;
+        }
+      }
+    };
+
+    child.stdout.on('data', handleData);
+    child.stderr.on('data', handleData);
+
+    const onAbort = () => {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+    };
+    options?.signal?.addEventListener('abort', onAbort, { once: true });
+
+    const done = new Promise<{ ok: boolean; error?: string }>((resolve) => {
+      child.once('error', (err) => {
+        options?.signal?.removeEventListener('abort', onAbort);
+        resolve({ ok: false, error: err.message });
+      });
+      child.once('exit', (code, signal) => {
+        options?.signal?.removeEventListener('abort', onAbort);
+        if (options?.signal?.aborted) {
+          resolve({ ok: false, error: '인증이 취소되었습니다 (aborted).' });
+        } else if (code === 0) {
+          resolve({ ok: true });
+        } else {
+          resolve({
+            ok: false,
+            error: lastErrorLine || `agy acp --login 종료 코드 ${String(code ?? signal)}`,
+          });
+        }
+      });
+    });
+
+    return {
+      submitCode: (input: string) => {
+        if (!child.stdin || child.killed || child.exitCode !== null) return false;
+        child.stdin.write(`${input.trim()}\n`);
+        return true;
+      },
+      kill: () => {
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+      },
+      done,
+    };
   }
 }

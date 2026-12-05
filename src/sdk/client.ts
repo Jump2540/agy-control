@@ -1,4 +1,5 @@
 import type {
+  AccountPreferredSwitchMode,
   AccountProfile,
   AccountQuotaData,
   AccountsSystemSnapshot,
@@ -6,12 +7,17 @@ import type {
   AuthMethodId,
   AuthSwitchSession,
   AutoSwitchExecutionReport,
+  BrowserEngineType,
+  BrowserOAuthCapabilityReport,
+  BrowserProfileRecord,
+  BrowserSwitchHistoryEntry,
   CommandExecutionResult,
   ConversationItem,
   ConversationListResult,
   ConversationTranscriptResult,
   CustomizationsInventory,
   HostProvisioningDiagnostics,
+  InstalledBrowserBinary,
   IntegrationsData,
   IsolatedRuntimeStatus,
   ManagedWorkerRecord,
@@ -295,13 +301,25 @@ export class AgyControlClient {
     gcpLocation?: string;
     workspaceDir?: string;
     isolateStorage?: boolean;
+    preferredSwitchMode?: AccountPreferredSwitchMode;
+    linkedBrowserProfileId?: string | null;
+    linkedWorkerId?: string | null;
   }): Promise<AccountProfile> {
     return this.request('POST', '/api/v1/accounts', input);
   }
 
   updateAccountAlias(
     accountId: string,
-    patch: { alias?: string; envVarRef?: string; gcpProject?: string; gcpLocation?: string },
+    patch: {
+      alias?: string;
+      envVarRef?: string;
+      gcpProject?: string;
+      gcpLocation?: string;
+      preferredSwitchMode?: AccountPreferredSwitchMode;
+      linkedBrowserProfileId?: string | null;
+      linkedWorkerId?: string | null;
+      expectedEmail?: string | null;
+    },
   ): Promise<AccountProfile> {
     return this.request('PATCH', `/api/v1/accounts/${encodeURIComponent(accountId)}`, patch);
   }
@@ -318,8 +336,76 @@ export class AgyControlClient {
     confirmed?: boolean;
     ignoreConflicts?: boolean;
     forceManualLoginWait?: boolean;
+    switchMode?: AccountPreferredSwitchMode;
+    browserProfileId?: string | null;
+    useOobTargetBrowser?: boolean;
+    requireLinkedBrowserProfile?: boolean;
   }): Promise<AuthSwitchSession> {
     return this.request('POST', '/api/v1/accounts/switch', input);
+  }
+
+  submitAccountSwitchCode(input: string): Promise<{ accepted: boolean }> {
+    return this.request('POST', '/api/v1/accounts/switch/submit-code', { input });
+  }
+
+  getBrowserProfiles(): Promise<{
+    installedBrowsers: InstalledBrowserBinary[];
+    profiles: BrowserProfileRecord[];
+    oauthCapabilities: BrowserOAuthCapabilityReport | null;
+    history: BrowserSwitchHistoryEntry[];
+  }> {
+    return this.request('GET', '/api/v1/accounts/browser-profiles');
+  }
+
+  scanBrowserProfiles(): Promise<{
+    progId: string | null;
+    browsers: InstalledBrowserBinary[];
+    profiles: BrowserProfileRecord[];
+    oauthCapabilities: BrowserOAuthCapabilityReport;
+  }> {
+    return this.request('POST', '/api/v1/accounts/browser-profiles/scan', {});
+  }
+
+  registerBrowserProfile(input: {
+    engine: BrowserEngineType;
+    displayName: string;
+    profileDirectory: string;
+    userDataDir?: string;
+    executablePath?: string;
+    detectedEmail?: string;
+    linkedAccountId?: string;
+  }): Promise<BrowserProfileRecord> {
+    return this.request('POST', '/api/v1/accounts/browser-profiles', input);
+  }
+
+  deleteBrowserProfile(profileId: string): Promise<{ deletedProfileId: string }> {
+    return this.request(
+      'DELETE',
+      `/api/v1/accounts/browser-profiles/${encodeURIComponent(profileId)}`,
+    );
+  }
+
+  linkAccountBrowserProfile(
+    accountId: string,
+    browserProfileId: string | null,
+    preferredSwitchMode?: AccountPreferredSwitchMode,
+  ): Promise<{ accountId: string; browserProfileId: string | null }> {
+    return this.request(
+      'POST',
+      `/api/v1/accounts/${encodeURIComponent(accountId)}/link-browser`,
+      { browserProfileId, preferredSwitchMode },
+    );
+  }
+
+  launchAccountBrowserProfile(
+    accountId: string,
+    opts?: { browserProfileId?: string; url?: string },
+  ): Promise<{ launched: boolean; profileId: string | null; message: string }> {
+    return this.request(
+      'POST',
+      `/api/v1/accounts/${encodeURIComponent(accountId)}/launch-browser`,
+      opts ?? {},
+    );
   }
 
   confirmAccountSwitch(options?: {

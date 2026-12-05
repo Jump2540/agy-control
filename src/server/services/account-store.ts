@@ -6,6 +6,8 @@ import type {
   AccountUsageHistoryEntry,
   AuthFsmState,
   AuthSwitchSession,
+  BrowserProfileRecord,
+  BrowserSwitchHistoryEntry,
   ModelQuotaSnapshot,
   AccountQuotaData,
 } from '../../shared/types.js';
@@ -19,14 +21,23 @@ import {
 
 export const TRANSIENT_FSM_STATES: ReadonlySet<AuthFsmState> = new Set([
   'CHECKING_SESSION',
+  'CHECKING_BROWSER_PROFILE',
+  'PREPARING_SWITCH',
   'AWAITING_CONFIRMATION',
   'SAVING_STATE',
   'STOPPING_AGENTS',
   'LOGGING_OUT',
+  'STARTING_OAUTH',
   'STARTING_AUTH',
+  'OPENING_BROWSER',
+  'REUSING_BROWSER_SESSION',
+  'AWAITING_AUTH_RESULT',
   'AWAITING_USER_LOGIN',
+  'USER_ACTION_REQUIRED',
+  'CONSENT_REQUIRED',
   'VERIFYING_ACCOUNT',
   'RECONNECTING',
+  'REFRESHING_DATA',
   'REFRESHING_USAGE',
 ]);
 
@@ -75,20 +86,29 @@ export function createIdleSwitchSession(): AuthSwitchSession {
     id: null,
     operation: 'none',
     mode: 'semi-automatic',
+    switchModeUsed: null,
+    oauthFlow: null,
     state: 'IDLE',
     currentStep: 0,
-    totalSteps: 15,
+    totalSteps: 17,
     stepLabel: '대기 중',
     targetAccountId: null,
     expectedEmail: null,
     previousAccountId: null,
     previousEmail: null,
     authMethod: null,
+    browserProfileId: null,
+    browserProfileName: null,
+    browserEngine: null,
+    oauthUrlPreview: null,
     conflicts: null,
     savedStateSnapshotId: null,
     authActionRequired: false,
+    userActionKind: null,
     authInstructions: null,
     terminalLoginCommand: null,
+    autoFallbackToSemiAuto: false,
+    autoFallbackReason: null,
     actualVerifiedEmail: null,
     errorCode: 'NONE',
     errorMessage: null,
@@ -112,6 +132,14 @@ function registryFilePath(paths: AntigravityPaths): string {
 
 function fsmFilePath(paths: AntigravityPaths): string {
   return path.join(accountsRootDir(paths), 'switch-fsm.json');
+}
+
+function browserProfilesFilePath(paths: AntigravityPaths): string {
+  return path.join(accountsRootDir(paths), 'browser-profiles.json');
+}
+
+function switchHistoryFilePath(paths: AntigravityPaths): string {
+  return path.join(accountsRootDir(paths), 'browser-switch-history.json');
 }
 
 function snapshotFilePath(paths: AntigravityPaths, accountId: string): string {
@@ -326,4 +354,41 @@ export async function recoverInterruptedSwitchSessionOnBoot(
   };
   await writeSwitchSession(paths, recovered);
   return recovered;
+}
+
+export async function readBrowserProfilesStore(
+  paths: AntigravityPaths,
+): Promise<BrowserProfileRecord[]> {
+  const raw = await readJsonFile<{ profiles?: BrowserProfileRecord[] }>(
+    browserProfilesFilePath(paths),
+    { profiles: [] },
+  );
+  return Array.isArray(raw.profiles) ? raw.profiles : [];
+}
+
+export async function writeBrowserProfilesStore(
+  paths: AntigravityPaths,
+  profiles: BrowserProfileRecord[],
+): Promise<void> {
+  await writeJsonAtomic(browserProfilesFilePath(paths), { profiles });
+}
+
+export async function readSwitchHistoryStore(
+  paths: AntigravityPaths,
+): Promise<BrowserSwitchHistoryEntry[]> {
+  const raw = await readJsonFile<{ history?: BrowserSwitchHistoryEntry[] }>(
+    switchHistoryFilePath(paths),
+    { history: [] },
+  );
+  return Array.isArray(raw.history) ? raw.history : [];
+}
+
+export async function appendSwitchHistoryStore(
+  paths: AntigravityPaths,
+  entry: BrowserSwitchHistoryEntry,
+): Promise<BrowserSwitchHistoryEntry[]> {
+  const existing = await readSwitchHistoryStore(paths);
+  const next = [entry, ...existing].slice(0, 100);
+  await writeJsonAtomic(switchHistoryFilePath(paths), { history: next });
+  return next;
 }

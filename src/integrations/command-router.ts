@@ -26,7 +26,11 @@ export const AVAILABLE_COMMANDS = [
   },
   {
     command: 'accounts',
-    description: '현재 활성 계정 및 저장된 프로필·전환 상태(FSM) 요약 조회',
+    description: '현재 활성 계정 및 저장된 프로필·브라우저 연동·전환 상태(FSM) 요약 조회',
+  },
+  {
+    command: 'browser-profiles',
+    description: '감지된 Chrome/Edge 프로필, OS 기본 브라우저, OAuth 자동화 조건 조회',
   },
   {
     command: 'runtimes',
@@ -666,7 +670,7 @@ export async function executeCommand(
     if (fsm.errorMessage) {
       fields.push({ name: '오류/사유', value: fsm.errorMessage, inline: false });
     }
-    const summary = `FSM: ${fsm.state} · 단계 ${fsm.currentStep}/15 (${fsm.stepLabel})`;
+    const summary = `FSM: ${fsm.state} · 단계 ${fsm.currentStep}/${fsm.totalSteps} (${fsm.stepLabel})`;
     return {
       ok: fsm.state !== 'FAILED' && fsm.state !== 'RECOVERY_REQUIRED',
       command: 'switch-status',
@@ -675,6 +679,25 @@ export async function executeCommand(
       fields,
       discordEmbed: makeEmbed('계정 전환 상태 머신(FSM)', summary, 0x6366f1, fields),
       data: fsm,
+    };
+  }
+
+  if (cmd === 'browser-profiles' || cmd === 'browsers') {
+    const scan = await engine.scanBrowserProfiles();
+    const fields: CommandField[] = scan.profiles.slice(0, 8).map((p) => ({
+      name: `${p.engine.toUpperCase()} · ${p.displayName} (${p.profileDirectory})`,
+      value: `${p.detectedEmail ?? '미확인'} · 존재=${p.profileExists ? '예' : '아니오'} · OS기본=${p.isDefaultOsBrowserProfile ? '예' : '아니오'}`,
+      inline: false,
+    }));
+    const summary = `브라우저 ${scan.browsers.length}개 · 프로필 ${scan.profiles.length}개 · OS HTTPS=${scan.oauthCapabilities.osDefaultHttpsProgId ?? '미확인'} · prompt=consent=${scan.oauthCapabilities.hardcodedPromptConsent}`;
+    return {
+      ok: true,
+      command: 'browser-profiles',
+      title: '브라우저 프로필 연동 & OAuth 조사 결과',
+      summary,
+      fields,
+      discordEmbed: makeEmbed('브라우저 프로필 연동 & OAuth 조사 결과', summary, 0x10b981, fields),
+      data: scan,
     };
   }
 

@@ -1,4 +1,15 @@
 import type { App } from '@modelcontextprotocol/ext-apps/react-with-deps';
+import type {
+  AccountPreferredSwitchMode,
+  AccountProfile,
+  AccountsSystemSnapshot,
+  AuthMethodId,
+  AuthSwitchSession,
+  BrowserEngineType,
+  BrowserOAuthCapabilityReport,
+  BrowserProfileRecord,
+  InstalledBrowserBinary,
+} from '../shared/types.js';
 
 export interface FilePreviewPayload {
   filePath: string;
@@ -268,4 +279,157 @@ export function formatRelativeTime(iso: string): string {
   const diffDay = Math.round(diffHr / 24);
   if (diffDay < 30) return `${diffDay}일 전`;
   return new Date(ts).toLocaleDateString('ko-KR');
+}
+
+export async function verifyAccountSession(
+  app: AppOrBridge,
+  refreshUsage = true,
+): Promise<AccountsSystemSnapshot> {
+  return callTool<AccountsSystemSnapshot>(app, 'app_verify_account_session', {
+    refreshUsage,
+  });
+}
+
+export async function addAccountProfile(
+  app: AppOrBridge,
+  input: {
+    alias: string;
+    authMethod: AuthMethodId;
+    expectedEmail?: string;
+    envVarRef?: string;
+    gcpProject?: string;
+    gcpLocation?: string;
+    workspaceDir?: string;
+    isolateStorage?: boolean;
+    preferredSwitchMode?: AccountPreferredSwitchMode;
+    linkedBrowserProfileId?: string | null;
+    linkedWorkerId?: string | null;
+  },
+): Promise<AccountProfile> {
+  return callTool<AccountProfile>(app, 'app_add_account', input);
+}
+
+export async function updateAccountAlias(
+  app: AppOrBridge,
+  input: {
+    accountId: string;
+    alias?: string;
+    envVarRef?: string;
+    gcpProject?: string;
+    gcpLocation?: string;
+    preferredSwitchMode?: AccountPreferredSwitchMode;
+    linkedBrowserProfileId?: string | null;
+    linkedWorkerId?: string | null;
+    expectedEmail?: string | null;
+  },
+): Promise<AccountProfile> {
+  return callTool<AccountProfile>(app, 'app_update_account', input);
+}
+
+export async function startAccountSwitch(
+  app: AppOrBridge,
+  input: {
+    operation?: 'switch' | 'reauth' | 'logout' | 'add_oauth';
+    targetAccountId?: string;
+    authMethod?: AuthMethodId;
+    expectedEmail?: string;
+    confirmed?: boolean;
+    ignoreConflicts?: boolean;
+    forceManualLoginWait?: boolean;
+    switchMode?: AccountPreferredSwitchMode;
+    browserProfileId?: string | null;
+    useOobTargetBrowser?: boolean;
+    requireLinkedBrowserProfile?: boolean;
+  },
+): Promise<AuthSwitchSession> {
+  return callTool<AuthSwitchSession>(app, 'app_switch_account', input);
+}
+
+export async function confirmAccountSwitch(
+  app: AppOrBridge,
+  options?: {
+    sessionId?: string;
+    ignoreConflicts?: boolean;
+    forceManualLoginWait?: boolean;
+  },
+): Promise<AuthSwitchSession> {
+  return callTool<AuthSwitchSession>(app, 'app_confirm_account_switch', options ?? {});
+}
+
+export async function cancelAccountSwitch(
+  app: AppOrBridge,
+  sessionId?: string,
+): Promise<AuthSwitchSession> {
+  return callTool<AuthSwitchSession>(app, 'app_cancel_account_switch', { sessionId });
+}
+
+export async function recoverAccountSwitch(
+  app: AppOrBridge,
+  action: 'recheck' | 'accept_actual' | 'retry_auth' | 'reset',
+): Promise<AuthSwitchSession> {
+  return callTool<AuthSwitchSession>(app, 'app_recover_account_switch', { action });
+}
+
+export async function scanBrowserProfiles(app: AppOrBridge): Promise<{
+  progId: string | null;
+  browsers: InstalledBrowserBinary[];
+  profiles: BrowserProfileRecord[];
+  oauthCapabilities: BrowserOAuthCapabilityReport;
+}> {
+  return callTool(app, 'app_scan_browser_profiles', {});
+}
+
+export async function registerBrowserProfile(
+  app: AppOrBridge,
+  input: {
+    engine: BrowserEngineType;
+    displayName: string;
+    profileDirectory: string;
+    userDataDir?: string;
+    executablePath?: string;
+    detectedEmail?: string;
+    linkedAccountId?: string;
+  },
+): Promise<BrowserProfileRecord> {
+  return callTool<BrowserProfileRecord>(app, 'app_register_browser_profile', input);
+}
+
+export async function deleteBrowserProfile(
+  app: AppOrBridge,
+  profileId: string,
+): Promise<{ deletedProfileId: string }> {
+  return callTool<{ deletedProfileId: string }>(app, 'app_delete_browser_profile', {
+    profileId,
+  });
+}
+
+export async function linkAccountBrowserProfile(
+  app: AppOrBridge,
+  input: {
+    accountId: string;
+    browserProfileId: string | null;
+    preferredSwitchMode?: AccountPreferredSwitchMode;
+  },
+): Promise<{ accountId: string; browserProfileId: string | null }> {
+  return callTool(app, 'app_link_account_browser_profile', input);
+}
+
+export async function launchAccountBrowserProfile(
+  app: AppOrBridge,
+  input: {
+    accountId?: string;
+    browserProfileId?: string;
+    url?: string;
+  },
+): Promise<{ launched: boolean; profileId: string | null; message: string }> {
+  return callTool(app, 'app_launch_account_browser_profile', input);
+}
+
+export async function submitAccountSwitchCode(
+  app: AppOrBridge,
+  input: string,
+): Promise<{ accepted: boolean }> {
+  return callTool<{ accepted: boolean }>(app, 'app_submit_account_switch_code', {
+    input,
+  });
 }

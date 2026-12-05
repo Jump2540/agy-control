@@ -271,7 +271,7 @@ async function execAgyCli(
 }
 
 async function runDefaultCliUsage(binPath: string): Promise<string> {
-  return execAgyCli(binPath, ['usage', '--json'], 15_000, 1024 * 1024);
+  return execAgyCli(binPath, ['usage', '--json'], 45_000, 1024 * 1024);
 }
 
 /**
@@ -449,7 +449,7 @@ export async function listAgyModels(paths: AntigravityPaths): Promise<string[]> 
   const cliPath = await resolveAgyCliBinary(paths);
   if (!cliPath) return [];
   try {
-    const stdout = await execAgyCli(cliPath, ['models'], 20_000, 512 * 1024);
+    const stdout = await execAgyCli(cliPath, ['models'], 45_000, 512 * 1024);
     return parseAgyModelsOutput(stdout);
   } catch {
     return [];
@@ -476,7 +476,7 @@ export async function listAgyCliConversations(
     const stdout = await execAgyCli(
       cliPath,
       ['conversations', 'list'],
-      10_000,
+      30_000,
       512 * 1024,
     );
     const results: CliSavedConversationEntry[] = [];
