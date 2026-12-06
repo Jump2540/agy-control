@@ -30,7 +30,7 @@ import {
   sendChatMessage,
 } from '../api.js';
 import { triggerHaptic } from '../feedback.js';
-import { Modal, SegmentedControl, ToggleSwitch } from './UiPrimitives.js';
+import { IndexBadge, Modal, SegmentedControl, TecoPageHeader, ToggleSwitch } from './UiPrimitives.js';
 import { ConversationChatView } from './ConversationChatView.js';
 import {
   ProgressPinContextMenu,
@@ -351,34 +351,33 @@ export function ConversationsTab({
 
   return (
     <div className="list-stack" style={{ gap: 12 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <h1 className="page-title">대화 목록</h1>
-          <p className="page-subtitle">
-            실행 중인 에이전트 상태 확인 및 대화 전환
-          </p>
-        </div>
-        <div className="row">
-          {data?.viaGateway && (
-            <span className="pill pill-info">Gateway</span>
-          )}
-          <button
-            className="btn btn-sm"
-            onClick={() => onReload(includeArchived)}
-            disabled={loading}
-          >
-            <RefreshCw size={13} className={loading ? 'spin' : undefined} />
-            새로고침
-          </button>
-          <button
-            className="btn btn-primary btn-sm"
-            onClick={() => setCreateOpen(true)}
-            disabled={!data?.lsConnected && !canMessage}
-          >
-            <Plus size={13} />새 대화
-          </button>
-        </div>
-      </div>
+      <TecoPageHeader
+        kicker="WORK QUEUE · THREADS"
+        title="대화 목록"
+        subtitle="실행 중인 에이전트 상태 확인 및 대화 전환"
+        actions={
+          <>
+            {data?.viaGateway && (
+              <span className="pill pill-info">Gateway</span>
+            )}
+            <button
+              className="btn btn-sm"
+              onClick={() => onReload(includeArchived)}
+              disabled={loading}
+            >
+              <RefreshCw size={13} className={loading ? 'spin' : undefined} />
+              새로고침
+            </button>
+            <button
+              className="btn btn-primary btn-sm"
+              onClick={() => setCreateOpen(true)}
+              disabled={!data?.lsConnected && !canMessage}
+            >
+              <Plus size={13} />새 대화
+            </button>
+          </>
+        }
+      />
 
       {data && !data.lsConnected && (
         <div className="list-stack" style={{ gap: 10 }}>
@@ -549,7 +548,7 @@ export function ConversationsTab({
             <div className="empty-state">조건에 맞는 대화가 없습니다.</div>
           ) : (
             <div className="list-stack" style={{ gap: 9 }}>
-              {filtered.map((conv) => {
+              {filtered.map((conv, idx) => {
                 const isRunning = conv.runState === 'RUN_STATE_RUNNING';
                 const displayTitle = conv.title || conv.summary || conv.id;
                 return (
@@ -569,10 +568,7 @@ export function ConversationsTab({
                         }
                       }}
                     >
-                      <span
-                        className={`conv-status-dot ${isRunning ? 'running' : ''}`}
-                        title={isRunning ? '실행 중' : '대기'}
-                      />
+                      <IndexBadge index={idx + 1} active={isRunning} />
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
                           <span className="item-title line-clamp-1" style={{ fontSize: 14 }}>

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertCircle, Check, CheckCircle2, ChevronDown, Copy, Info, X } from 'lucide-react';
 import { AGY_CONTROL_ARCH_PATH_32 } from '../../shared/brand.js';
 import { triggerHaptic } from '../feedback.js';
@@ -21,6 +22,50 @@ export function BrandGlyph({
     >
       <path d={AGY_CONTROL_ARCH_PATH_32} />
     </svg>
+  );
+}
+
+/**
+ * Editorial monochrome header shared across all screens, matching TECO APK hierarchy.
+ */
+export function TecoPageHeader({
+  kicker,
+  title,
+  subtitle,
+  actions,
+}: {
+  kicker: string;
+  title: string;
+  subtitle?: string;
+  actions?: React.ReactNode;
+}) {
+  return (
+    <div className="page-header" style={{ marginBottom: 0 }}>
+      <div className="teco-header-copy">
+        <div className="teco-kicker">{kicker}</div>
+        <h1 className="page-title">{title}</h1>
+        {subtitle && <p className="page-subtitle">{subtitle}</p>}
+      </div>
+      {actions && <div className="row teco-header-actions">{actions}</div>}
+    </div>
+  );
+}
+
+/**
+ * Zero-padded monospace index square (01, 02, ...) mirroring TECO session/task rows.
+ */
+export function IndexBadge({
+  index,
+  active,
+}: {
+  index: number;
+  active?: boolean;
+}) {
+  const label = String(index).padStart(2, '0');
+  return (
+    <span className={`teco-idx-badge mono ${active ? 'is-active' : ''}`} aria-hidden="true">
+      {label}
+    </span>
   );
 }
 
@@ -136,8 +181,8 @@ export function Modal({
     };
   }, [open, onClose]);
 
-  if (!open) return null;
-  return (
+  if (!open || typeof document === 'undefined') return null;
+  return createPortal(
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
       <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
         <div className="modal-sheet-handle" aria-hidden="true" />
@@ -149,7 +194,8 @@ export function Modal({
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

@@ -12,7 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { ProjectsAndSettingsData } from '../../shared/types.js';
-import { CopyField, InfoDisclosure } from './UiPrimitives.js';
+import { CopyField, InfoDisclosure, TecoPageHeader } from './UiPrimitives.js';
 
 function humanizePolicyValue(raw: string | null | undefined): {
   text: string;
@@ -53,18 +53,17 @@ export function ProjectsSettingsTab({
 
   return (
     <div className="list-stack" style={{ gap: 14 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <h1 className="page-title">프로젝트 &amp; 보안 설정</h1>
-          <p className="page-subtitle">
-            등록된 워크스페이스 폴더 및 글로벌 실행 정책
-          </p>
-        </div>
-        <button className="btn btn-sm" onClick={onReload} disabled={loading}>
-          <RefreshCw size={13} className={loading ? 'spin' : undefined} />
-          새로고침
-        </button>
-      </div>
+      <TecoPageHeader
+        kicker="WORKSPACE · SECURITY POLICY"
+        title="프로젝트 & 보안 설정"
+        subtitle="등록된 워크스페이스 폴더 및 글로벌 실행 정책"
+        actions={
+          <button className="btn btn-sm" onClick={onReload} disabled={loading}>
+            <RefreshCw size={13} className={loading ? 'spin' : undefined} />
+            새로고침
+          </button>
+        }
+      />
 
       {/* Global Settings (Visual Policy Bento Tiles) */}
       <div className="card">

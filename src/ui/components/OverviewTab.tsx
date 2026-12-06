@@ -6,6 +6,7 @@ import {
   Bell,
   Bot,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   FolderGit2,
   Gauge,
@@ -34,7 +35,12 @@ import type { AppNotificationPermission } from '../notifications.js';
 import { formatBytes } from '../api.js';
 import { triggerHaptic } from '../feedback.js';
 import { LiveTaskCard } from './LiveTaskCard.js';
-import { AccountAvatar, BrandGlyph, CopyField } from './UiPrimitives.js';
+import {
+  AccountAvatar,
+  BrandGlyph,
+  CopyField,
+  IndexBadge,
+} from './UiPrimitives.js';
 
 export function OverviewTab({
   overview,
@@ -155,6 +161,53 @@ export function OverviewTab({
     ? quota.groups.flatMap((g) => g.buckets).slice(0, 2)
     : [];
 
+  const runningCount =
+    counts?.conversationsRunning ??
+    mergedConversations.filter((c) => c.runState === 'RUN_STATE_RUNNING')
+      .length;
+  const activeConvsCount =
+    counts?.conversationsActive ?? mergedConversations.length;
+  const queuedTotal = mergedConversations.reduce(
+    (sum, c) => sum + (c.queuedCount ?? 0),
+    0,
+  );
+  const skillsRulesTotal = (counts?.skills ?? 0) + (counts?.rules ?? 0);
+  const automationsTotal = counts?.automations ?? 0;
+
+  const activeLiveSteps = activeTaskConv?.liveTask?.steps ?? [];
+  const activeLiveDone = activeLiveSteps.filter(
+    (s) => s.status === 'done',
+  ).length;
+  const activeLivePct =
+    activeLiveSteps.length > 0
+      ? Math.round((activeLiveDone / activeLiveSteps.length) * 100)
+      : null;
+
+  const heroPrimaryBucket = primaryBuckets[0];
+  const heroHeadline = activeTaskConv
+    ? '에이전트 실행 중'
+    : '제어 · 대기 중';
+  const heroDesc = activeTaskConv
+    ? activeTaskConv.liveTask?.focus ||
+      activeTaskConv.title ||
+      activeTaskConv.summary ||
+      '실시간 작업을 수행하고 있습니다.'
+    : 'Antigravity 게이트웨이 동기화 및 병렬 에이전트 대기 중입니다.';
+  const heroMetricLabel = activeTaskConv
+    ? activeLiveSteps.length > 0
+      ? `실시간 진행률 · ${activeLiveDone}/${activeLiveSteps.length} 단계`
+      : '실행 상태 · LIVE'
+    : heroPrimaryBucket
+      ? `${formatQuotaWindowLabel(heroPrimaryBucket)} 한도 · ${formatQuotaCountdown(heroPrimaryBucket.resetTime)}`
+      : '활성 대화 · 워크스페이스';
+  const heroMetricValue = activeTaskConv
+    ? activeLivePct !== null
+      ? `${activeLivePct}%`
+      : 'RUN'
+    : heroPrimaryBucket
+      ? `${Math.round(heroPrimaryBucket.remainingPercent)}%`
+      : `${activeConvsCount}건`;
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const text = prompt.trim();
@@ -172,121 +225,94 @@ export function OverviewTab({
   return (
     <div className="chatgpt-home-shell">
       <div className="chatgpt-home-center">
-        <div className="chatgpt-emblem" aria-hidden="true">
-          <BrandGlyph size={24} />
-        </div>
-
-        <h1 className="chatgpt-greeting-title">무엇을 도와드릴까요?</h1>
-
-        {/* Clean Classic ChatGPT Suggestion Chips */}
-        <div className="chatgpt-chips">
+        {/* Compact TECO Brand Strip */}
+        <div className="teco-home-top">
+          <div className="row" style={{ gap: 10, flexWrap: 'nowrap', minWidth: 0 }}>
+            <div className="chatgpt-emblem" aria-hidden="true">
+              <BrandGlyph size={18} />
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <div className="teco-kicker">
+                ANTIGRAVITY ENGINE · {env?.lsConnected ? 'LIVE' : 'STANDBY'}
+              </div>
+              <h1 className="chatgpt-greeting-title">무엇을 도와드릴까요?</h1>
+            </div>
+          </div>
           <button
             type="button"
-            className="chatgpt-chip"
-            onClick={() => onNavigate('usage')}
+            className="btn btn-sm teco-home-refresh-btn"
+            onClick={onRefresh}
+            disabled={loading}
+            aria-label="상태 새로고침"
           >
-            <Gauge size={14} style={{ color: 'var(--fg-success)' }} />
-            계정별 잔여량 · 전환
-          </button>
-          <button
-            type="button"
-            className="chatgpt-chip"
-            onClick={() => onNavigate('conversations')}
-          >
-            <MessageSquare size={14} style={{ color: 'var(--fg-info)' }} />
-            최근 대화
-          </button>
-          <button
-            type="button"
-            className="chatgpt-chip"
-            onClick={() => onNavigate('accounts')}
-          >
-            <ArrowRightLeft size={14} style={{ color: 'var(--fg-info)' }} />
-            Chrome 계정 전환
-          </button>
-          <button
-            type="button"
-            className="chatgpt-chip"
-            onClick={() => onNavigate('orchestration')}
-          >
-            <Bot size={14} style={{ color: 'var(--fg-warning)' }} />
-            자동화 · 에이전트
-          </button>
-          <button
-            type="button"
-            className="chatgpt-chip"
-            onClick={() => onNavigate('integrations')}
-          >
-            <Wrench size={14} />
-            연동 · 업데이트
+            <RefreshCw size={13} className={loading ? 'spin' : undefined} />
+            <span>새로고침</span>
           </button>
         </div>
 
-        {/* Clean Single-Row Active Account & Quota Status Bar */}
-        <div className="chatgpt-status-strip">
+        {/* TECO Signature High-Contrast Inverted Focal Execution Card */}
+        <section className="teco-hero-card" aria-label="핵심 제어 상태">
+          <div className="teco-hero-head">
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div className="teco-hero-title">{heroHeadline}</div>
+              <div className="teco-hero-desc line-clamp-1">{heroDesc}</div>
+            </div>
+            <div className="teco-hero-tag-col">
+              <span className="teco-hero-code mono">
+                {activeTaskConv ? '01 / ACTIVE' : '02 / READY'}
+              </span>
+              <button
+                type="button"
+                className="teco-hero-pill-btn"
+                onClick={() =>
+                  activeTaskConv
+                    ? onOpenConversation?.(activeTaskConv)
+                    : onNavigate('usage')
+                }
+              >
+                <span>{activeTaskConv ? '대화 보기' : '잔여량 보기'}</span>
+                <ChevronRight size={12} />
+              </button>
+            </div>
+          </div>
+
+          <div className="teco-hero-metric-row">
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div className="teco-hero-metric-lbl line-clamp-1">
+                {heroMetricLabel}
+              </div>
+              <div className="teco-hero-metric-val mono">{heroMetricValue}</div>
+            </div>
+            <button
+              type="button"
+              className="teco-hero-util-btn"
+              onClick={() => onNavigate('accounts')}
+              title="Chrome 계정 전환"
+            >
+              <ArrowRightLeft size={14} />
+              <span>계정 전환</span>
+            </button>
+          </div>
+
           <button
             type="button"
-            className={`pill mono ${
-              authExpired ? 'pill-danger' : hasAuth ? 'pill-success' : 'pill-warning'
-            }`}
-            style={{ cursor: 'pointer', maxWidth: '100%', padding: '3px 10px 3px 5px' }}
-            onClick={() => onNavigate('accounts')}
-            title="Chrome 반자동 계정 전환 열기"
+            className="teco-hero-cta"
+            onClick={() => {
+              if (activeTaskConv) {
+                onOpenConversation?.(activeTaskConv);
+              } else {
+                textareaRef.current?.focus();
+              }
+            }}
           >
-            <AccountAvatar
-              name={activeEmail || 'AG'}
-              size={18}
-            />
-            <span className="nav-title-ellipsis">
-              {activeEmail ?? '계정 미연결'}
+            <span>
+              {activeTaskConv
+                ? '진행 중인 대화 열기'
+                : '새 에이전트 작업 입력 · 시작'}
             </span>
+            <ChevronRight size={14} />
           </button>
-
-          {primaryBuckets.map((b) => (
-            <button
-              key={b.id}
-              type="button"
-              className="pill pill-info mono"
-              style={{ cursor: 'pointer' }}
-              onClick={() => onNavigate('usage')}
-              title={`${formatQuotaWindowLabel(b)} ${b.remainingPercent}% (${formatQuotaCountdown(b.resetTime)})`}
-            >
-              {formatQuotaWindowLabel(b)} {Math.round(b.remainingPercent)}% ·{' '}
-              {formatQuotaCountdown(b.resetTime).replace(/\s*후\s*리셋$/, '')}
-            </button>
-          ))}
-
-          {(counts || mergedConversations.length > 0) && (
-            <button
-              type="button"
-              className="pill"
-              style={{ cursor: 'pointer' }}
-              onClick={() => onNavigate('conversations')}
-            >
-              대화 {counts?.conversationsActive ?? mergedConversations.length} (실행{' '}
-              {counts?.conversationsRunning ??
-                mergedConversations.filter(
-                  (c) => c.runState === 'RUN_STATE_RUNNING',
-                ).length}
-              )
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="pill"
-            style={{ cursor: 'pointer' }}
-            onClick={() => setShowSystemDetails((s) => !s)}
-          >
-            <Activity size={11} />
-            시스템 요약
-            {showSystemDetails ? (
-              <ChevronUp size={11} />
-            ) : (
-              <ChevronDown size={11} />
-            )}
-          </button>
-        </div>
+        </section>
 
         {/* Opt-in App Notifications Banner when OS permission hasn't been granted yet */}
         {notifPermission === 'default' &&
@@ -322,15 +348,18 @@ export function OverviewTab({
             </div>
           )}
 
-        {/* Active Live Task Progress Card on Home (click to jump into chat) */}
+        {/* Active Live Task Progress Card on Home (long-press pins to Android status bar) */}
         {activeTaskConv?.liveTask && (
           <div
             className="home-live-task-wrap clickable"
             onClick={() => onOpenConversation?.(activeTaskConv)}
             title="클릭하여 진행 중인 대화로 이동"
           >
-            <div className="muted" style={{ fontSize: 11, marginBottom: 4, paddingLeft: 4 }}>
-              진행 중 · {activeTaskConv.title || activeTaskConv.summary || activeTaskConv.id.slice(0, 8)}
+            <div className="teco-sub-caption">
+              진행 중 ·{' '}
+              {activeTaskConv.title ||
+                activeTaskConv.summary ||
+                activeTaskConv.id.slice(0, 8)}
             </div>
             <LiveTaskCard
               liveTask={activeTaskConv.liveTask}
@@ -343,7 +372,8 @@ export function OverviewTab({
                         conversationId: activeTaskConv.id,
                         title: activeTaskConv.title || activeTaskConv.summary,
                         liveTask: activeTaskConv.liveTask!,
-                        isRunning: activeTaskConv.runState === 'RUN_STATE_RUNNING',
+                        isRunning:
+                          activeTaskConv.runState === 'RUN_STATE_RUNNING',
                       })
                   : undefined
               }
@@ -351,7 +381,159 @@ export function OverviewTab({
           </div>
         )}
 
-        {/* Quick-Resume Strip for Active / Recent Conversations */}
+        {/* TECO Unified Hairline Operational Matrix Card */}
+        <section className="teco-spec-card" aria-label="운영 구성 요약">
+          <div className="teco-spec-head">
+            <strong>운영 구성</strong>
+            <span className="muted">현재 게이트웨이 기준</span>
+          </div>
+
+          <div className="teco-spec-row">
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div className="teco-spec-title">실행 대상</div>
+              <div className="teco-spec-sub">
+                전체 대화 {activeConvsCount}건 · 대기열 {queuedTotal}건
+              </div>
+            </div>
+            <div className="teco-spec-right">
+              <button
+                type="button"
+                className="teco-spec-link mono"
+                onClick={() => onNavigate('conversations')}
+              >
+                {activeConvsCount}건 <ChevronRight size={13} />
+              </button>
+              <div className="seg-control seg-sm">
+                <button
+                  type="button"
+                  className="seg-btn active"
+                  onClick={() => onNavigate('conversations')}
+                >
+                  대화
+                </button>
+                <button
+                  type="button"
+                  className="seg-btn"
+                  onClick={() => onNavigate('orchestration')}
+                >
+                  자동화
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="teco-spec-row is-col">
+            <div className="teco-spec-row-top">
+              <span className="teco-spec-title">워크스페이스 · 리소스 상태</span>
+              <button
+                type="button"
+                className="teco-spec-link mono"
+                onClick={() => setShowSystemDetails((s) => !s)}
+              >
+                {counts?.projects ?? 0} 프로젝트 <ChevronRight size={13} />
+              </button>
+            </div>
+            <div className="teco-seg-bar" aria-hidden="true">
+              <span
+                className="seg-a"
+                style={{ flexGrow: Math.max(0.4, runningCount) }}
+              />
+              <span
+                className="seg-b"
+                style={{ flexGrow: Math.max(0.4, activeConvsCount) }}
+              />
+              <span
+                className="seg-c"
+                style={{ flexGrow: Math.max(0.4, skillsRulesTotal) }}
+              />
+              <span
+                className="seg-d"
+                style={{ flexGrow: Math.max(0.4, automationsTotal) }}
+              />
+            </div>
+            <div className="teco-legend-grid">
+              <div className="teco-legend-cell">
+                <span className="teco-dot is-1" /> 실행 {runningCount}
+              </div>
+              <div className="teco-legend-cell">
+                <span className="teco-dot is-2" /> 대화 {activeConvsCount}
+              </div>
+              <div className="teco-legend-cell">
+                <span className="teco-dot is-3" /> 스킬 {skillsRulesTotal}
+              </div>
+              <div className="teco-legend-cell">
+                <span className="teco-dot is-4" /> 자동화 {automationsTotal}
+              </div>
+            </div>
+          </div>
+
+          <div className="teco-spec-row">
+            <div className="chatgpt-status-strip">
+              <button
+                type="button"
+                className={`pill mono ${
+                  authExpired
+                    ? 'pill-danger'
+                    : hasAuth
+                      ? 'pill-success'
+                      : 'pill-warning'
+                }`}
+                style={{
+                  cursor: 'pointer',
+                  maxWidth: '100%',
+                  padding: '3px 10px 3px 5px',
+                }}
+                onClick={() => onNavigate('accounts')}
+                title="Chrome 반자동 계정 전환 열기"
+              >
+                <AccountAvatar name={activeEmail || 'AG'} size={18} />
+                <span className="nav-title-ellipsis">
+                  {activeEmail ?? '계정 미연결'}
+                </span>
+              </button>
+
+              {primaryBuckets.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  className="pill pill-info mono"
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => onNavigate('usage')}
+                  title={`${formatQuotaWindowLabel(b)} ${b.remainingPercent}% (${formatQuotaCountdown(b.resetTime)})`}
+                >
+                  {formatQuotaWindowLabel(b)} {Math.round(b.remainingPercent)}% ·{' '}
+                  {formatQuotaCountdown(b.resetTime).replace(/\s*후\s*리셋$/, '')}
+                </button>
+              ))}
+
+              <button
+                type="button"
+                className="pill"
+                style={{ cursor: 'pointer' }}
+                onClick={() => onNavigate('conversations')}
+              >
+                대화 {activeConvsCount} (실행 {runningCount})
+              </button>
+
+              <button
+                type="button"
+                className="pill"
+                style={{ cursor: 'pointer' }}
+                onClick={() => setShowSystemDetails((s) => !s)}
+              >
+                <Activity size={11} />
+                시스템 요약
+                {showSystemDetails ? (
+                  <ChevronUp size={11} />
+                ) : (
+                  <ChevronDown size={11} />
+                )}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Quick-Resume Hairline Table for Active / Recent Conversations */}
         {mergedConversations.length > 0 && (
           <div className="v6-home-recent">
             <div className="v6-home-recent-head">
@@ -361,7 +543,7 @@ export function OverviewTab({
                 className="v6-home-recent-all"
                 onClick={() => onNavigate('conversations')}
               >
-                전체 보기
+                전체 보기 <ChevronRight size={12} />
               </button>
             </div>
             <div className="v6-home-recent-list">
@@ -380,18 +562,16 @@ export function OverviewTab({
                   return (b.updateTime || '').localeCompare(a.updateTime || '');
                 })
                 .slice(0, 3)
-                .map((conv) => (
+                .map((conv, idx) => (
                   <button
                     key={conv.id}
                     type="button"
                     className="v6-home-recent-row"
                     onClick={() => onOpenConversation?.(conv)}
                   >
-                    <span
-                      className={`v6-home-recent-dot ${
-                        conv.runState === 'RUN_STATE_RUNNING' ? 'is-running' : ''
-                      }`}
-                      aria-hidden="true"
+                    <IndexBadge
+                      index={idx + 1}
+                      active={conv.runState === 'RUN_STATE_RUNNING'}
                     />
                     <span className="v6-home-recent-title">
                       {conv.title || conv.summary || `${conv.id.slice(0, 10)}…`}
@@ -409,11 +589,58 @@ export function OverviewTab({
                         </span>
                       )}
                     </span>
+                    <ChevronRight size={13} className="muted" style={{ flexShrink: 0 }} />
                   </button>
                 ))}
             </div>
           </div>
         )}
+
+        {/* Quick Navigation Chips Strip (TECO Outlined Launch Bar) */}
+        <div className="teco-quick-strip">
+          <div className="chatgpt-chips">
+            <button
+              type="button"
+              className="chatgpt-chip"
+              onClick={() => onNavigate('usage')}
+            >
+              <Gauge size={13} />
+              계정별 잔여량 · 전환
+            </button>
+            <button
+              type="button"
+              className="chatgpt-chip"
+              onClick={() => onNavigate('conversations')}
+            >
+              <MessageSquare size={13} />
+              최근 대화
+            </button>
+            <button
+              type="button"
+              className="chatgpt-chip"
+              onClick={() => onNavigate('accounts')}
+            >
+              <ArrowRightLeft size={13} />
+              Chrome 계정 전환
+            </button>
+            <button
+              type="button"
+              className="chatgpt-chip"
+              onClick={() => onNavigate('orchestration')}
+            >
+              <Bot size={13} />
+              자동화 · 에이전트
+            </button>
+            <button
+              type="button"
+              className="chatgpt-chip"
+              onClick={() => onNavigate('integrations')}
+            >
+              <Wrench size={13} />
+              연동 · 업데이트
+            </button>
+          </div>
+        </div>
 
         {/* Collapsible System Telemetry */}
         {showSystemDetails && overview && (

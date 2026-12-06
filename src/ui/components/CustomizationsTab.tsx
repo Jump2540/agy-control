@@ -336,7 +336,8 @@ export function CustomizationsTab({
   return (
     <div className="list-stack" style={{ gap: 12 }}>
       <div className="page-header" style={{ marginBottom: 0 }}>
-        <div>
+        <div className="teco-header-copy">
+          <div className="teco-kicker">EXTENSIONS · CAPABILITIES</div>
           <h1 className="page-title">스킬 · 규칙 · MCP</h1>
           <p className="page-subtitle">
             Skills · Rules(24 KB) · Plugins · Hooks · MCP 서버 관리

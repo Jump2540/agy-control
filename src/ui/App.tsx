@@ -7,6 +7,7 @@ import {
   ClipboardPaste,
   Download,
   FolderGit2,
+  Gauge,
   KeyRound,
   Loader2,
   LogOut,
@@ -17,11 +18,13 @@ import {
   Radio,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   SquarePen,
   Sun,
   Users,
   Wifi,
   WifiOff,
+  Wrench,
 } from 'lucide-react';
 import {
   useApp,
@@ -1458,6 +1461,19 @@ function DashboardWorkspace({
     isRunning?: boolean;
   } | null>(null);
   const mainScrollRef = useRef<HTMLDivElement | null>(null);
+  const [bootSplash, setBootSplash] = useState<'show' | 'leaving' | 'gone'>(() =>
+    standalone ? 'show' : 'gone',
+  );
+
+  useEffect(() => {
+    if (!standalone) return;
+    const t1 = window.setTimeout(() => setBootSplash('leaving'), 260);
+    const t2 = window.setTimeout(() => setBootSplash('gone'), 540);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [standalone]);
   const lastProgressSigRef = useRef<Map<string, string>>(new Map());
   const seenNotifIdsRef = useRef<Set<string>>(
     new Set(notifFeed.map((it) => it.id)),
@@ -2991,6 +3007,18 @@ function DashboardWorkspace({
                 );
               })()}
 
+              {onToggleTheme && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={onToggleTheme}
+                  title={theme === 'dark' ? '라이트 테마로 전환' : '다크 테마로 전환'}
+                  aria-label="테마 전환"
+                >
+                  {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+                </button>
+              )}
+
               <button
                 type="button"
                 className="icon-btn v6-bell-btn"
@@ -3291,7 +3319,76 @@ function DashboardWorkspace({
           )}
           </TabErrorBoundary>
         </div>
+
+        {/* TECO Native Mobile Bottom Navigation Bar (hidden on desktop and inside chat room) */}
+        {!isChatRoomOpen && (
+          <nav className="teco-bnav" aria-label="하단 내비게이션">
+            {(
+              [
+                { id: 'overview', label: '홈', icon: BrandGlyph },
+                {
+                  id: 'conversations',
+                  label: '대화',
+                  icon: MessageSquare,
+                  dot: (counts?.conversationsRunning ?? 0) > 0,
+                },
+                { id: 'usage', label: '잔여량', icon: Gauge },
+                { id: 'accounts', label: '계정', icon: Users },
+                { id: 'customizations', label: '스킬', icon: Wrench },
+                {
+                  id: 'integrations',
+                  label: '설정',
+                  icon: SlidersHorizontal,
+                  dot: Boolean(updateResult?.updateAvailable),
+                },
+              ] as Array<{
+                id: TabId;
+                label: string;
+                icon: React.ComponentType<{ size?: number }>;
+                dot?: boolean;
+              }>
+            ).map((item) => {
+              const Icon = item.icon;
+              const isActive =
+                activeTab === item.id ||
+                (item.id === 'customizations' && activeTab === 'orchestration') ||
+                (item.id === 'integrations' && activeTab === 'projects');
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`teco-bnav-item ${isActive ? 'active' : ''}`}
+                  onClick={() => navigateToTab(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                >
+                  <span className="teco-bnav-pill">
+                    <Icon size={18} />
+                    {item.dot && <span className="teco-bnav-dot" aria-hidden="true" />}
+                  </span>
+                  <span className="teco-bnav-lbl">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        )}
       </div>
+
+      {/* Non-Blocking TECO Command Boot Splash (standalone launch reveal) */}
+      {bootSplash !== 'gone' && (
+        <div
+          className={`teco-splash ${bootSplash === 'leaving' ? 'is-leaving' : ''}`}
+          aria-hidden="true"
+        >
+          <div className="teco-splash-emblem">
+            <BrandGlyph size={28} />
+          </div>
+          <div className="teco-splash-logo">AGY CONTROL</div>
+          <div className="teco-splash-sub">ANTIGRAVITY ORCHESTRATION</div>
+          <div className="teco-splash-track">
+            <div className="teco-splash-bar" />
+          </div>
+        </div>
+      )}
 
       {/* Floating Heads-Up In-App Notification Banners */}
       <InAppBannerStack

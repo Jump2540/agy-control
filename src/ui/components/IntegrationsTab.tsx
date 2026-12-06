@@ -48,7 +48,7 @@ import {
   isNativeAndroidNotifications,
   openOsNotificationSettings,
 } from '../notifications.js';
-import { CopyField, Modal, ToggleSwitch } from './UiPrimitives.js';
+import { CopyField, Modal, TecoPageHeader, ToggleSwitch } from './UiPrimitives.js';
 
 export function IntegrationsTab({
   app,
@@ -303,18 +303,17 @@ const unsubscribe = agy.subscribeEvents((ev) => {
 
   return (
     <div className="list-stack" style={{ gap: 14 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <h1 className="page-title">연동 · 앱 업데이트</h1>
-          <p className="page-subtitle">
-            Android APK 자동 업데이트 · API 게이트웨이 · Discord 웹훅
-          </p>
-        </div>
-        <button className="btn btn-sm" onClick={onReload} disabled={loading}>
-          <RefreshCw size={13} className={loading ? 'spin' : undefined} />
-          새로고침
-        </button>
-      </div>
+      <TecoPageHeader
+        kicker="SYSTEM · NOTIFICATIONS · APK"
+        title="연동 · 앱 업데이트"
+        subtitle="Android APK 자동 업데이트 · API 게이트웨이 · Discord 웹훅"
+        actions={
+          <button className="btn btn-sm" onClick={onReload} disabled={loading}>
+            <RefreshCw size={13} className={loading ? 'spin' : undefined} />
+            새로고침
+          </button>
+        }
+      />
 
       {/* Mobile & Web App Notifications Card */}
       {notifPrefs && onUpdateNotifPrefs && (

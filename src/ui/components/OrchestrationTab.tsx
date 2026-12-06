@@ -252,7 +252,8 @@ export function OrchestrationTab({
   return (
     <div className="list-stack" style={{ gap: 12 }}>
       <div className="page-header" style={{ marginBottom: 0 }}>
-        <div>
+        <div className="teco-header-copy">
+          <div className="teco-kicker">SWARM · AUTOMATIONS</div>
           <h1 className="page-title">자동화 · 에이전트</h1>
           <p className="page-subtitle">
             Sidecar 스케줄 · 병렬 배치 템플릿 · 서브에이전트

@@ -2523,11 +2523,9 @@ input[type='radio'] {
 @keyframes agy-view-enter {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.994);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
   }
 }
 
@@ -7975,48 +7973,18 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* TECO Signature High-Contrast Inverted Active Spotlight Card on Home */
+/* Crisp Alternating Surface Card for Home Live Task (since TECO Hero sits right above) */
 .home-live-task-wrap .live-task-card.is-running {
-  --fg-primary: #111111;
-  --fg-secondary: #52524c;
-  --fg-tertiary: #6e6e68;
-  --border-secondary: #dcdcd4;
-  --bg-hover: rgba(0, 0, 0, 0.05);
-  --chat-surface: #e6e6e0;
-  --chat-line: #d4d4cc;
-  --chat-green: #141414;
-  --chat-blue: #171717;
-  --pill-cta-bg: #141414;
-  --pill-cta-fg: #fafafa;
-  background: #f5f5f2;
-  border-color: #dfdfd8;
-  border-radius: 16px;
-  color: #111111;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
-}
-
-:root[data-theme='light'] .home-live-task-wrap .live-task-card.is-running {
-  --fg-primary: #f4f4f4;
-  --fg-secondary: #b0b0b0;
-  --fg-tertiary: #888888;
-  --border-secondary: #2c2c2c;
-  --bg-hover: rgba(255, 255, 255, 0.07);
-  --chat-surface: #242424;
-  --chat-line: #303030;
-  --chat-green: #fafafa;
-  --chat-blue: #f4f4f4;
-  --pill-cta-bg: #fafafa;
-  --pill-cta-fg: #080808;
-  background: #141414;
-  border-color: #2c2c2c;
-  border-radius: 16px;
-  color: #f4f4f4;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  background: var(--bg-surface);
+  border-color: var(--fg-tertiary);
+  border-radius: 14px;
+  color: var(--fg-primary);
+  box-shadow: var(--card-shadow);
 }
 
 .home-live-task-wrap .live-task-card.is-running .live-task-meter {
   height: 3px;
-  background: color-mix(in srgb, var(--fg-primary) 12%, transparent);
+  background: var(--bg-tertiary);
 }
 
 .home-live-task-wrap .live-task-card.is-running .live-task-meter-fill {
@@ -8024,27 +7992,61 @@ body {
 }
 
 .home-live-task-wrap .live-task-card.is-running .live-task-header {
-  padding: 12px 15px;
+  padding: 11px 14px;
   color: var(--fg-primary);
   font-weight: 700;
 }
 
 .home-live-task-wrap .live-task-card.is-running .live-task-pct {
-  background: var(--chat-surface);
+  background: var(--bg-tertiary);
   color: var(--fg-primary);
   font-weight: 700;
 }
 
 .home-live-task-wrap .live-task-card.is-running .live-task-step-badge {
-  background: color-mix(in srgb, var(--fg-primary) 12%, transparent);
+  background: var(--bg-tertiary);
   color: var(--fg-primary);
 }
 
-/* Sharp Hairline Overlays (Modals, Toasts, In-App Banners) */
+/* Sharp Hairline Overlays (Modals, Bottom Sheets, Toasts, In-App Banners) */
 .modal-panel {
   background: var(--bg-surface);
   border: 1px solid var(--border-primary);
   border-radius: 16px;
+}
+
+.modal-sheet-handle {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  .modal-panel {
+    border-radius: 20px 20px 0 0;
+    border-bottom: none;
+    padding: 10px 16px calc(20px + var(--safe-bottom));
+  }
+
+  .modal-sheet-handle {
+    display: block;
+    width: 36px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--fg-tertiary);
+    opacity: 0.45;
+    margin: 0 auto 10px;
+  }
+}
+
+.modal-header .btn-ghost {
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  justify-content: center;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-tertiary);
+  color: var(--fg-primary);
 }
 
 .toast-banner,
@@ -8069,5 +8071,618 @@ body {
   font-weight: 650;
   letter-spacing: -0.015em;
 }
+
+/* === TECO APK Complete Mobile Layout & Component Architecture === */
+
+/* 1. Non-Blocking Command Boot Splash */
+.teco-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  pointer-events: none;
+  background: var(--bg-primary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition:
+    opacity 260ms var(--ease-smooth),
+    transform 260ms var(--ease-smooth);
+}
+
+.teco-splash.is-leaving {
+  opacity: 0;
+  transform: scale(1.02);
+}
+
+.teco-splash-emblem {
+  width: 62px;
+  height: 62px;
+  border-radius: 17px;
+  background: #000000;
+  border: 1px solid var(--border-primary);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  margin-bottom: 6px;
+}
+
+.teco-splash-logo {
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--fg-primary);
+}
+
+.teco-splash-sub {
+  font-family: var(--font-mono-stack);
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  color: var(--fg-tertiary);
+}
+
+.teco-splash-track {
+  width: 170px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  overflow: hidden;
+  margin-top: 18px;
+}
+
+.teco-splash-bar {
+  width: 100%;
+  height: 100%;
+  background: var(--pill-cta-bg);
+  transform-origin: left center;
+  animation: tecoSplashGrow 260ms ease-out forwards;
+}
+
+@keyframes tecoSplashGrow {
+  from {
+    transform: scaleX(0.15);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+/* 2. Editorial Overline Kicker & Zero-Padded Index Badges */
+.teco-header-copy {
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.teco-header-actions {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.teco-kicker {
+  font-family: var(--font-mono-stack);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fg-tertiary);
+  margin-bottom: 2px;
+}
+
+.teco-idx-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  color: var(--fg-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.teco-idx-badge.is-active {
+  background: var(--pill-cta-bg);
+  color: var(--pill-cta-fg);
+  border-color: var(--pill-cta-bg);
+}
+
+/* 3. TECO Native Mobile Bottom Navigation Bar (hidden on desktop) */
+.teco-bnav {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  .teco-bnav {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 2px;
+    padding: 5px 6px calc(6px + var(--safe-bottom));
+    min-height: calc(64px + var(--safe-bottom));
+    flex-shrink: 0;
+    background: var(--bg-secondary);
+    border-top: 1px solid var(--border-primary);
+    z-index: 95;
+  }
+
+  .teco-bnav-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 4px 2px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-tertiary);
+    cursor: pointer;
+    min-width: 0;
+    transition:
+      background var(--dur-fast) ease,
+      color var(--dur-fast) ease,
+      border-color var(--dur-fast) ease,
+      transform var(--dur-fast) var(--ease-spring);
+  }
+
+  .teco-bnav-item:active {
+    transform: scale(0.94);
+  }
+
+  .teco-bnav-item.active {
+    background: var(--bg-surface);
+    border-color: var(--border-primary);
+    color: var(--fg-primary);
+  }
+
+  .teco-bnav-pill {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 22px;
+  }
+
+  .teco-bnav-dot {
+    position: absolute;
+    top: -1px;
+    right: -1px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--pill-cta-bg);
+  }
+
+  .teco-bnav-lbl {
+    font-size: 11px;
+    font-weight: 650;
+    line-height: 1.05;
+    white-space: nowrap;
+  }
+}
+
+/* 4. TECO Cockpit Home Layout (.chatgpt-home-shell) */
+.chatgpt-home-center {
+  padding: 12px 14px 12px;
+  gap: 11px;
+}
+
+.chatgpt-home-center::before,
+.chatgpt-home-center::after {
+  display: none;
+}
+
+.teco-home-top {
+  width: 100%;
+  max-width: 680px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.teco-home-top .chatgpt-emblem {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+}
+
+.teco-home-top .chatgpt-greeting-title {
+  font-size: 17px;
+  font-weight: 760;
+  letter-spacing: -0.03em;
+  text-align: left;
+  margin: 0;
+}
+
+@media (max-width: 440px) {
+  .teco-home-refresh-btn span {
+    display: none;
+  }
+  .teco-home-refresh-btn {
+    padding: 0 9px;
+  }
+}
+
+/* Signature TECO High-Contrast Inverted Focal Card (01_exec_standby_dark aesthetic) */
+.teco-hero-card {
+  width: 100%;
+  max-width: 680px;
+  border-radius: 17px;
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: #f5f5f2;
+  border: 1px solid #dfdfd8;
+  color: #111111;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+
+:root[data-theme='light'] .teco-hero-card {
+  background: #141414;
+  border-color: #2b2b2b;
+  color: #f4f4f4;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+
+.teco-hero-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 11px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.teco-hero-title {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 1.15;
+}
+
+.teco-hero-desc {
+  font-size: 12px;
+  opacity: 0.72;
+  margin-top: 3px;
+}
+
+.teco-hero-tag-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.teco-hero-code {
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  opacity: 0.65;
+  font-weight: 700;
+}
+
+.teco-hero-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  color: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.teco-hero-metric-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 11px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.teco-hero-metric-lbl {
+  font-size: 11.5px;
+  font-weight: 600;
+  opacity: 0.68;
+}
+
+.teco-hero-metric-val {
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: -0.055em;
+  line-height: 1.05;
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.teco-hero-util-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 66px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  color: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.teco-hero-cta {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  color: inherit;
+  font-size: 13px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  cursor: pointer;
+}
+
+.teco-sub-caption {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-tertiary);
+  margin-bottom: 4px;
+  padding-left: 2px;
+}
+
+/* TECO Operational Specification Matrix Card */
+.teco-spec-card {
+  width: 100%;
+  max-width: 680px;
+  border-radius: 14px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.teco-spec-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-primary);
+  font-size: 12px;
+}
+
+.teco-spec-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 13px;
+  border-top: 1px solid var(--border-secondary);
+  flex-wrap: wrap;
+}
+
+.teco-spec-head + .teco-spec-row {
+  border-top: none;
+}
+
+.teco-spec-row.is-col {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 9px;
+}
+
+.teco-spec-row-top {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.teco-spec-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--fg-primary);
+}
+
+.teco-spec-sub {
+  font-size: 11.5px;
+  color: var(--fg-tertiary);
+  margin-top: 2px;
+}
+
+.teco-spec-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.teco-spec-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: none;
+  background: transparent;
+  color: var(--fg-primary);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.teco-seg-bar {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  gap: 2px;
+}
+
+.teco-seg-bar .seg-a {
+  background: var(--fg-primary);
+}
+
+.teco-seg-bar .seg-b {
+  background: var(--fg-secondary);
+}
+
+.teco-seg-bar .seg-c {
+  background: var(--fg-tertiary);
+}
+
+.teco-seg-bar .seg-d {
+  background: var(--border-primary);
+}
+
+.teco-legend-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  font-size: 11px;
+  color: var(--fg-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.teco-legend-cell {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.teco-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.teco-dot.is-1 {
+  background: var(--fg-primary);
+}
+
+.teco-dot.is-2 {
+  background: var(--fg-secondary);
+}
+
+.teco-dot.is-3 {
+  background: var(--fg-tertiary);
+}
+
+.teco-dot.is-4 {
+  background: var(--border-primary);
+}
+
+.teco-spec-row .chatgpt-status-strip {
+  justify-content: flex-start;
+  max-width: 100%;
+}
+
+.teco-quick-strip {
+  width: 100%;
+  max-width: 680px;
+}
+
+.teco-quick-strip .chatgpt-chips {
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+.teco-quick-strip .chatgpt-chip {
+  padding: 7px 11px;
+  font-size: 12px;
+}
+
+/* 5. TECO Joined Hairline Metric Matrices (.grid-cards & .all-quota-kpi-grid) */
+.all-quota-kpi-grid,
+.grid-cards {
+  gap: 1px;
+  background: var(--border-primary);
+  border: 1px solid var(--border-primary);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.all-quota-kpi-grid > .all-quota-kpi-box,
+.grid-cards > .card {
+  border: none;
+  border-radius: 0;
+  background: var(--bg-surface);
+  box-shadow: none;
+}
+
+.grid-cards > .card.clickable:hover {
+  transform: none;
+  background: var(--bg-tertiary);
+}
+
+/* 6. TECO Conversation Cards & Action Icon Squares */
+.conv-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-primary);
+  border-radius: 14px;
+}
+
+.conv-card-footer {
+  border-top: 1px solid var(--border-secondary);
+  padding-top: 8px;
+}
+
+.conv-card-footer .icon-btn-xs {
+  border-radius: 9px;
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
+}
+
+/* 7. Mobile Topbar & Home Composer Spacing above .teco-bnav */
+@media (max-width: 860px) {
+  .chatgpt-home-shell .chatgpt-composer-dock {
+    padding: 6px 12px 8px;
+  }
+
+  .chatgpt-topbar {
+    min-height: calc(50px + var(--safe-top));
+    padding: calc(var(--safe-top) + 4px) 8px 4px;
+  }
+
+  .chatgpt-topbar .icon-btn {
+    width: 31px;
+    height: 31px;
+  }
+}
+
+@media (max-width: 375px) {
+  .teco-bnav-lbl {
+    font-size: 10.5px;
+  }
+
+  .teco-legend-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 4px;
+  }
+}
+
 
 

@@ -35,9 +35,11 @@ import {
 import { ChromeSwitchBanner, useChromeSwitch } from './ChromeSwitchBanner.js';
 import {
   AccountAvatar,
+  IndexBadge,
   InfoDisclosure,
   Modal,
   QuotaRing,
+  TecoPageHeader,
   quotaToneForPercent,
 } from './UiPrimitives.js';
 
@@ -222,51 +224,88 @@ export function AccountsTab({
     );
   }
 
+  const verifiedCount = accounts.filter(
+    (a) => a.authStatus === 'active_verified' || a.authStatus === 'inactive_cached',
+  ).length;
+  const expiredCount = accounts.filter(
+    (a) => a.authStatus === 'expired' || a.authStatus === 'unauthenticated',
+  ).length;
+  const linkedChromeCount = accounts.filter((a) =>
+    Boolean(a.linkedBrowserProfileId),
+  ).length;
+
   return (
     <div className="list-stack" style={{ gap: 14 }}>
-      {/* Page Header */}
-      <div className="page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <h1 className="page-title">Chrome 계정 전환</h1>
-          <p className="page-subtitle">
-            Chrome 반자동 전환 · 프로필 연결 · 잔여량을 한 화면에서 관리
-          </p>
+      {/* TECO Editorial Header */}
+      <TecoPageHeader
+        kicker="SESSIONS · KEYSTORE VAULT"
+        title="Chrome 계정 전환"
+        subtitle="Chrome 반자동 전환 · 프로필 연결 · 잔여량을 한 화면에서 관리"
+        actions={
+          <div className="row account-header-actions">
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={Boolean(busyAction)}
+              onClick={() => void verifySessionAndUsage()}
+            >
+              <RefreshCw
+                size={13}
+                className={busyAction === 'verify' ? 'spin' : undefined}
+              />
+              {busyAction === 'verify' ? '갱신 중...' : '세션·할당량 갱신'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={Boolean(busyAction)}
+              onClick={() => void handleScanChrome()}
+            >
+              {busyAction === 'scan-chrome' ? (
+                <Loader2 size={13} className="spin" />
+              ) : (
+                <Globe size={13} />
+              )}
+              {busyAction === 'scan-chrome' ? '스캔 중...' : 'Chrome 스캔'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={Boolean(busyAction)}
+              onClick={() => setAddOpen(true)}
+            >
+              <Plus size={13} />
+              계정 추가
+            </button>
+          </div>
+        }
+      />
+
+      {/* TECO 4-Cell Joined Hairline Accounts KPI Strip */}
+      <div className="all-quota-kpi-grid" aria-label="계정 현황 요약">
+        <div className="all-quota-kpi-box">
+          <div className="kpi-label"><span>전체 세션</span></div>
+          <strong className="mono" style={{ fontSize: 19, fontWeight: 760 }}>
+            {accounts.length}
+          </strong>
         </div>
-        <div className="row account-header-actions">
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={Boolean(busyAction)}
-            onClick={() => void verifySessionAndUsage()}
-          >
-            <RefreshCw
-              size={13}
-              className={busyAction === 'verify' ? 'spin' : undefined}
-            />
-            {busyAction === 'verify' ? '갱신 중...' : '세션·할당량 갱신'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={Boolean(busyAction)}
-            onClick={() => void handleScanChrome()}
-          >
-            {busyAction === 'scan-chrome' ? (
-              <Loader2 size={13} className="spin" />
-            ) : (
-              <Globe size={13} />
-            )}
-            {busyAction === 'scan-chrome' ? '스캔 중...' : 'Chrome 스캔'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            disabled={Boolean(busyAction)}
-            onClick={() => setAddOpen(true)}
-          >
-            <Plus size={13} />
-            계정 추가
-          </button>
+        <div className="all-quota-kpi-box">
+          <div className="kpi-label"><span>활성 인증</span></div>
+          <strong className="mono" style={{ fontSize: 19, fontWeight: 760 }}>
+            {activeSession?.hasValidAuth ? Math.max(1, verifiedCount) : verifiedCount}
+          </strong>
+        </div>
+        <div className="all-quota-kpi-box">
+          <div className="kpi-label"><span>점검·만료</span></div>
+          <strong className="mono" style={{ fontSize: 19, fontWeight: 760 }}>
+            {expiredCount + (activeSession?.expiredDetected ? 1 : 0)}
+          </strong>
+        </div>
+        <div className="all-quota-kpi-box">
+          <div className="kpi-label"><span>Chrome 연결</span></div>
+          <strong className="mono" style={{ fontSize: 19, fontWeight: 760 }}>
+            {linkedChromeCount}
+          </strong>
         </div>
       </div>
 
@@ -384,7 +423,7 @@ export function AccountsTab({
           </div>
         ) : (
           <div className="all-quota-grid">
-            {accounts.map((acc) => {
+            {accounts.map((acc, idx) => {
               const isActive = acc.id === snapshot?.activeAccountId;
               const b5h = findPrimaryBucketPct(acc, '5h');
               const bWeek = findPrimaryBucketPct(acc, 'weekly');
@@ -409,6 +448,7 @@ export function AccountsTab({
                           flexWrap: 'nowrap',
                         }}
                       >
+                        <IndexBadge index={idx + 1} active={isActive} />
                         <AccountAvatar
                           name={acc.email || acc.alias}
                           size={36}

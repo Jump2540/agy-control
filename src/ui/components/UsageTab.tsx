@@ -30,7 +30,7 @@ import {
   formatRelativeTime,
 } from '../api.js';
 import { AllAccountsQuotaPanel } from './AllAccountsQuotaPanel.js';
-import { InfoDisclosure, QuotaRing, SegmentedControl, quotaToneForPercent } from './UiPrimitives.js';
+import { InfoDisclosure, QuotaRing, SegmentedControl, TecoPageHeader, quotaToneForPercent } from './UiPrimitives.js';
 
 const RANGE_LABELS: Array<{ id: UsageRange; label: string }> = [
   { id: 'all', label: '전체' },
@@ -93,14 +93,11 @@ export function UsageTab({
   if (viewMode === 'all-accounts') {
     return (
       <div className="list-stack" style={{ gap: 14 }}>
-        <div className="page-header" style={{ marginBottom: 0 }}>
-          <div>
-            <h1 className="page-title">계정별 남은 할당량</h1>
-            <p className="page-subtitle">
-              모든 계정의 5시간·주간 한도 및 리셋 시각 비교
-            </p>
-          </div>
-          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+        <TecoPageHeader
+          kicker="QUOTA HUB · TELEMETRY"
+          title="계정별 남은 할당량"
+          subtitle="모든 계정의 5시간·주간 한도 및 리셋 시각 비교"
+          actions={
             <button
               type="button"
               className="btn btn-sm"
@@ -110,8 +107,8 @@ export function UsageTab({
               <Send size={12} />
               웹훅 발송
             </button>
-          </div>
-        </div>
+          }
+        />
 
         <div>
           <SegmentedControl

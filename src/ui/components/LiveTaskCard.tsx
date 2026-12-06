@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BellOff,
   BellRing,
@@ -128,9 +129,9 @@ export function ProgressPinContextMenu({
     };
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
       className="live-task-menu-backdrop"
       role="presentation"
@@ -195,7 +196,8 @@ export function ProgressPinContextMenu({
           </button>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

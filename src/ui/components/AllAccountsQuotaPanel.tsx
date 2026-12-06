@@ -26,6 +26,7 @@ import { type AppOrBridge, formatRelativeTime } from '../api.js';
 import { ChromeSwitchBanner, useChromeSwitch } from './ChromeSwitchBanner.js';
 import {
   AccountAvatar,
+  IndexBadge,
   QuotaRing,
   SegmentedControl,
   quotaToneForPercent,
@@ -392,7 +393,7 @@ export function AllAccountsQuotaPanel({
         <div className="empty-state">조건에 일치하는 계정이 없습니다.</div>
       ) : (
         <div className="all-quota-grid">
-          {visibleItems.map((item) => {
+          {visibleItems.map((item, idx) => {
             const fiveTone = quotaToneForPercent(item.fiveHourRemainingPercent);
             const weekTone = quotaToneForPercent(item.weeklyRemainingPercent);
             const isBest =
@@ -438,6 +439,7 @@ export function AllAccountsQuotaPanel({
                         flexWrap: 'nowrap',
                       }}
                     >
+                      <IndexBadge index={idx + 1} active={item.isActive} />
                       <AccountAvatar
                         name={item.email || item.alias}
                         size={36}
