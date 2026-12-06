@@ -75,6 +75,144 @@ function extractToolResult<T>(result: RawToolResult, toolName: string): T {
   return {} as T;
 }
 
+const DEFAULT_READ_TIMEOUT_MS = 12_000;
+const SLOW_OPERATION_TIMEOUT_MS = 45_000;
+
+const SLOW_TOOLS = new Set([
+  'verify_account_session',
+  'start_account_switch',
+  'confirm_account_switch',
+  'scan_browser_profiles',
+  'send_conversation_message',
+]);
+
+const ALWAYS_RETRYABLE_READ_TOOLS = new Set([
+  'get_system_overview',
+  'get_projects_and_settings',
+  'get_accounts_status',
+  'list_conversations',
+  'get_conversation_transcript',
+  'list_customizations',
+  'get_orchestration_data',
+  'app_get_integrations',
+  'app_list_runtimes',
+]);
+
+function isRetryableReadTool(
+  name: string,
+  args: Record<string, unknown>,
+): boolean {
+  if (ALWAYS_RETRYABLE_READ_TOOLS.has(name)) {
+    return !(name === 'get_accounts_status' && args.verifyLive === true);
+  }
+  if (name === 'get_account_quota') return !args.forceRefresh;
+  if (name === 'get_all_accounts_quota') return !args.refresh;
+  if (name === 'get_usage_metrics') return !args.refreshQuota;
+  return false;
+}
+
+function resolveToolTimeoutMs(
+  name: string,
+  args: Record<string, unknown>,
+): number {
+  if (
+    SLOW_TOOLS.has(name) ||
+    (name === 'get_account_quota' && Boolean(args.forceRefresh)) ||
+    (name === 'get_all_accounts_quota' && Boolean(args.refresh)) ||
+    (name === 'get_accounts_status' && Boolean(args.verifyLive))
+  ) {
+    return SLOW_OPERATION_TIMEOUT_MS;
+  }
+  return DEFAULT_READ_TIMEOUT_MS;
+}
+
+async function sleepMs(ms: number): Promise<void> {
+  await new Promise<void>((resolve) => globalThis.setTimeout(resolve, ms));
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  label: string,
+): Promise<Response> {
+  const ac = new AbortController();
+  let timedOut = false;
+  const timer = globalThis.setTimeout(() => {
+    timedOut = true;
+    ac.abort();
+  }, timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      cache: 'no-store',
+      signal: ac.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(
+        `요청 시간이 초과되었습니다 (${label}, ${Math.round(timeoutMs / 1000)}초) — 네트워크 연결을 확인해 주세요.`,
+      );
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
+export async function checkGatewayAuth(
+  baseUrl: string,
+  token: string,
+  timeoutMs = 8_000,
+): Promise<{
+  ok: boolean;
+  latencyMs: number;
+  status?: number;
+  error?: string;
+}> {
+  const cleanUrl = baseUrl.trim().replace(/\/+$/, '');
+  const started = performance.now();
+  const headers = { Authorization: `Bearer ${token.trim()}` };
+  try {
+    let res = await fetchWithTimeout(
+      `${cleanUrl}/api/v1/auth/check`,
+      { headers },
+      timeoutMs,
+      'auth/check',
+    );
+    // Fallback cleanly when connecting to a pre-1.4.2 gateway
+    if (res.status === 404) {
+      res = await fetchWithTimeout(
+        `${cleanUrl}/api/v1/overview`,
+        { headers },
+        timeoutMs,
+        'overview',
+      );
+    }
+    const latencyMs = Math.max(1, Math.round(performance.now() - started));
+    if (res.ok) {
+      return { ok: true, latencyMs, status: res.status };
+    }
+    return {
+      ok: false,
+      latencyMs,
+      status: res.status,
+      error:
+        res.status === 401
+          ? 'Bearer 토큰이 올바르지 않습니다.'
+          : `서버 응답 오류 (HTTP ${res.status})`,
+    };
+  } catch (err) {
+    const latencyMs = Math.max(1, Math.round(performance.now() - started));
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const friendly =
+      rawMsg.includes('Failed to fetch') || rawMsg.includes('NetworkError')
+        ? '게이트웨이 서버에 연결할 수 없습니다. URL과 동일 네트워크/포트 상태를 확인해 주세요.'
+        : rawMsg;
+    return { ok: false, latencyMs, error: friendly };
+  }
+}
+
 export function createStandaloneBridge(options: {
   baseUrl: string;
   token: string;
@@ -88,42 +226,110 @@ export function createStandaloneBridge(options: {
     name: string,
     args: Record<string, unknown> = {},
   ): Promise<T> {
-    const res = await fetch(
-      `${baseUrl}/api/v1/tools/${encodeURIComponent(name)}`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(args),
-      },
-    );
-
-    if (res.status === 401) {
-      options.onUnauthorized?.();
-      throw new Error('인증 토큰이 유효하지 않거나 만료되었습니다.');
-    }
-
-    const bodyText = await res.text();
-    let parsed: Record<string, unknown> = {};
-    if (bodyText) {
-      try {
-        parsed = JSON.parse(bodyText) as Record<string, unknown>;
-      } catch {
-        throw new Error(bodyText);
+    if (name === '__gateway_bootstrap') {
+      const qs = args.fast ? '?fast=1' : '';
+      const maxAttempts = 2;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          const res = await fetchWithTimeout(
+            `${baseUrl}/api/v1/bootstrap${qs}`,
+            {
+              method: 'GET',
+              headers: { Authorization: `Bearer ${token}` },
+            },
+            DEFAULT_READ_TIMEOUT_MS,
+            'bootstrap',
+          );
+          if (res.status === 401) {
+            options.onUnauthorized?.();
+            throw new Error('인증 토큰이 유효하지 않거나 만료되었습니다.');
+          }
+          if (res.status === 404) {
+            return null as unknown as T;
+          }
+          if (
+            (res.status === 502 || res.status === 503 || res.status === 504) &&
+            attempt + 1 < maxAttempts
+          ) {
+            await sleepMs(250);
+            continue;
+          }
+          if (!res.ok) {
+            throw new Error(`Bootstrap failed (${res.status})`);
+          }
+          return (await res.json()) as T;
+        } catch (err) {
+          if (attempt + 1 >= maxAttempts) throw err;
+          await sleepMs(250);
+        }
       }
+      return null as unknown as T;
     }
 
-    if (!res.ok) {
-      throw new Error(
-        typeof parsed.error === 'string'
-          ? parsed.error
-          : `Request to '${name}' failed (${res.status})`,
-      );
+    const timeoutMs = resolveToolTimeoutMs(name, args);
+    const canRetry = isRetryableReadTool(name, args);
+    const maxAttempts = canRetry ? 3 : 1;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      let res: Response;
+      try {
+        res = await fetchWithTimeout(
+          `${baseUrl}/api/v1/tools/${encodeURIComponent(name)}`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(args),
+          },
+          timeoutMs,
+          name,
+        );
+      } catch (err) {
+        if (canRetry && attempt + 1 < maxAttempts) {
+          await sleepMs(250 * (attempt + 1) + Math.floor(Math.random() * 120));
+          continue;
+        }
+        throw err;
+      }
+
+      if (res.status === 401) {
+        options.onUnauthorized?.();
+        throw new Error('인증 토큰이 유효하지 않거나 만료되었습니다.');
+      }
+
+      if (
+        canRetry &&
+        (res.status === 502 || res.status === 503 || res.status === 504) &&
+        attempt + 1 < maxAttempts
+      ) {
+        await sleepMs(250 * (attempt + 1) + Math.floor(Math.random() * 120));
+        continue;
+      }
+
+      const bodyText = await res.text();
+      let parsed: Record<string, unknown> = {};
+      if (bodyText) {
+        try {
+          parsed = JSON.parse(bodyText) as Record<string, unknown>;
+        } catch {
+          throw new Error(bodyText);
+        }
+      }
+
+      if (!res.ok) {
+        throw new Error(
+          typeof parsed.error === 'string'
+            ? parsed.error
+            : `Request to '${name}' failed (${res.status})`,
+        );
+      }
+
+      return extractToolResult<T>(parsed as unknown as RawToolResult, name);
     }
 
-    return extractToolResult<T>(parsed as unknown as RawToolResult, name);
+    throw new Error(`Request to '${name}' exhausted retries.`);
   }
 
   return {

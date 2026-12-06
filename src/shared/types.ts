@@ -1263,3 +1263,13 @@ export interface AllAccountsQuotaSummary {
   soonestResetTime: string | null;
   accounts: AccountQuotaSummaryItem[];
 }
+
+export interface GatewayBootstrapData {
+  timestamp: string;
+  overview: SystemOverview;
+  projects: ProjectsAndSettingsData;
+  quota: AccountQuotaData;
+  allAccountsQuota: AllAccountsQuotaSummary;
+  conversations: ConversationListResult;
+  accounts: AccountsSystemSnapshot;
+}

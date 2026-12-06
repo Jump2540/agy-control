@@ -195,6 +195,7 @@ export class AccountManager {
 
   private bootRecovered = false;
   private cachedCapabilities: InterfaceCapabilitiesSnapshot | null = null;
+  private capabilitiesInflight: Promise<InterfaceCapabilitiesSnapshot> | null = null;
   private fsmLock = false;
   private activeAbortController: AbortController | null = null;
   private activeConfirmationTimer: NodeJS.Timeout | null = null;
@@ -260,55 +261,66 @@ export class AccountManager {
     if (this.cachedCapabilities && !forceRefresh) {
       return this.cachedCapabilities;
     }
-    const paths = await this.getPathsFn();
-    const cliPath = await resolveAgyCliBinary(paths);
-    const acpProbe = await this.acp.probeCapabilities(paths);
-    const health = await this.api.checkHealth();
-
-    let lsAuthOk = false;
-    let lsUserOk = false;
-    if (health.ok && this.api.isConfigured()) {
-      try {
-        await this.api.getAuthStatus(3000);
-        lsAuthOk = true;
-      } catch {
-        lsAuthOk = false;
-      }
-      try {
-        await this.api.getUserStatus(3000);
-        lsUserOk = true;
-      } catch {
-        lsUserOk = false;
-      }
+    if (this.capabilitiesInflight && !forceRefresh) {
+      return this.capabilitiesInflight;
     }
+    const task = (async (): Promise<InterfaceCapabilitiesSnapshot> => {
+      const paths = await this.getPathsFn();
+      const cliPath = await resolveAgyCliBinary(paths);
+      const acpProbe = await this.acp.probeCapabilities(paths);
+      const health = await this.api.checkHealth();
 
-    const snap: InterfaceCapabilitiesSnapshot = {
-      checkedAt: new Date().toISOString(),
-      agyCliInstalled: Boolean(cliPath),
-      agyCliPath: cliPath,
-      agyVersion: acpProbe.acpVersion,
-      acpSupported: acpProbe.acpSupported,
-      acpAuthLogout: acpProbe.acpAuthLogout,
-      acpAuthMethods: acpProbe.authMethods,
-      lsConnected: health.ok && this.api.isConfigured(),
-      lsAuthStatusAvailable: lsAuthOk,
-      lsUserStatusAvailable: lsUserOk,
-      keyringSharedAcrossProfiles: true,
-      storageIsolationSupported: true,
-      isolatedApiKeyProfileSupported: true,
-      isolatedAdcProfileSupported: true,
-      unsupportedCapabilities: [
-        '공식 무인증/무상호작용 백그라운드 Google OAuth 다중 계정 동시 유지 및 즉시 전환 API 없음 (OS 키링 단일 공유)',
-        'OS 자격 증명 관리자/키체인 내 Google OAuth 토큰 직접 추출·백업·교체 금지 (보안 원칙)',
-        'Antigravity Desktop IDE 프로세스 자체의 OAuth 세션 강제 핫스왑 API 없음 (LS /Login => 403, /Logout => 404)',
-      ],
-      manualUserSteps: [
-        'Google 개인 계정(oauth-personal) 또는 Gemini Enterprise(oauth-business) 전환 시 브라우저/터미널에서 Google 계정 선택 및 OAuth 인증 승인 직접 수행 필요',
-        'VS Code / Antigravity Desktop GUI 실행 중 전환 후 GUI 반영이 지연되면 앱 창 재연결 또는 재시작이 필요할 수 있음',
-      ],
-    };
-    this.cachedCapabilities = snap;
-    return snap;
+      let lsAuthOk = false;
+      let lsUserOk = false;
+      if (health.ok && this.api.isConfigured()) {
+        try {
+          await this.api.getAuthStatus(3000);
+          lsAuthOk = true;
+        } catch {
+          lsAuthOk = false;
+        }
+        try {
+          await this.api.getUserStatus(3000);
+          lsUserOk = true;
+        } catch {
+          lsUserOk = false;
+        }
+      }
+
+      const snap: InterfaceCapabilitiesSnapshot = {
+        checkedAt: new Date().toISOString(),
+        agyCliInstalled: Boolean(cliPath),
+        agyCliPath: cliPath,
+        agyVersion: acpProbe.acpVersion,
+        acpSupported: acpProbe.acpSupported,
+        acpAuthLogout: acpProbe.acpAuthLogout,
+        acpAuthMethods: acpProbe.authMethods,
+        lsConnected: health.ok && this.api.isConfigured(),
+        lsAuthStatusAvailable: lsAuthOk,
+        lsUserStatusAvailable: lsUserOk,
+        keyringSharedAcrossProfiles: true,
+        storageIsolationSupported: true,
+        isolatedApiKeyProfileSupported: true,
+        isolatedAdcProfileSupported: true,
+        unsupportedCapabilities: [
+          '공식 무인증/무상호작용 백그라운드 Google OAuth 다중 계정 동시 유지 및 즉시 전환 API 없음 (OS 키링 단일 공유)',
+          'OS 자격 증명 관리자/키체인 내 Google OAuth 토큰 직접 추출·백업·교체 금지 (보안 원칙)',
+          'Antigravity Desktop IDE 프로세스 자체의 OAuth 세션 강제 핫스왑 API 없음 (LS /Login => 403, /Logout => 404)',
+        ],
+        manualUserSteps: [
+          'Google 개인 계정(oauth-personal) 또는 Gemini Enterprise(oauth-business) 전환 시 브라우저/터미널에서 Google 계정 선택 및 OAuth 인증 승인 직접 수행 필요',
+          'VS Code / Antigravity Desktop GUI 실행 중 전환 후 GUI 반영이 지연되면 앱 창 재연결 또는 재시작이 필요할 수 있음',
+        ],
+      };
+      this.cachedCapabilities = snap;
+      return snap;
+    })().finally(() => {
+      if (this.capabilitiesInflight === task) {
+        this.capabilitiesInflight = null;
+      }
+    });
+    this.capabilitiesInflight = task;
+    return task;
   }
 
   /**

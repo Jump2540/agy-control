@@ -71,6 +71,15 @@ export class AntigravityApiClient {
     };
   }
 
+  /**
+   * Normalizes leading `localhost:` to `127.0.0.1:` when dialing HTTP so Windows
+   * Node.js/Chromium avoid IPv6 ::1 fallback delays before connecting to local IPv4 LS.
+   */
+  private resolveDialAddress(rawAddress: string | null): string | null {
+    if (!rawAddress) return null;
+    return rawAddress.replace(/^localhost(?=[:/]|$)/i, '127.0.0.1');
+  }
+
   isConfigured(): boolean {
     const info = this.getConnectionInfo();
     return info.addressConfigured && info.csrfConfigured;
@@ -83,11 +92,12 @@ export class AntigravityApiClient {
     error?: string;
   }> {
     const { address } = this.getConnectionInfo();
-    if (!address) {
+    const dialAddr = this.resolveDialAddress(address);
+    if (!dialAddr) {
       return { ok: false, error: 'ANTIGRAVITY_LS_ADDRESS is not available in MCP server env.' };
     }
     try {
-      const res = await fetch(`http://${address}/healthz`, {
+      const res = await fetch(`http://${dialAddr}/healthz`, {
         signal: AbortSignal.timeout(3000),
       });
       if (!res.ok) {
@@ -113,14 +123,15 @@ export class AntigravityApiClient {
     body: Record<string, unknown>,
   ): Promise<T> {
     const { address, csrfToken } = this.getConnectionInfo();
-    if (!address || !csrfToken) {
+    const dialAddr = this.resolveDialAddress(address);
+    if (!dialAddr || !csrfToken) {
       throw new Error(
         'Language Server connection (ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN) is not available in this MCP server process.',
       );
     }
 
     const res = await fetch(
-      `http://${address}/product.v1.ConversationService/${method}`,
+      `http://${dialAddr}/product.v1.ConversationService/${method}`,
       {
         method: 'POST',
         headers: {
@@ -161,14 +172,15 @@ export class AntigravityApiClient {
     timeoutMs = 10000,
   ): Promise<T> {
     const { address, csrfToken } = this.getConnectionInfo();
-    if (!address || !csrfToken) {
+    const dialAddr = this.resolveDialAddress(address);
+    if (!dialAddr || !csrfToken) {
       throw new Error(
         'Language Server connection (ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN) is not available in this MCP server process.',
       );
     }
 
     const res = await fetch(
-      `http://${address}/exa.language_server_pb.LanguageServerService/${method}`,
+      `http://${dialAddr}/exa.language_server_pb.LanguageServerService/${method}`,
       {
         method: 'POST',
         headers: {

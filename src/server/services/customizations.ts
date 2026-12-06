@@ -294,29 +294,29 @@ async function discoverPluginDirs(
 export async function getCustomizationsInventory(
   api: AntigravityApiClient,
   paths: AntigravityPaths,
+  options: { skipLs?: boolean } = {},
 ): Promise<CustomizationsInventory> {
   const globalConfig = await readGlobalConfigReadOnly(paths);
   const pluginStateMap = globalConfig.plugins ?? {};
 
-  // 1. Discover plugins on disk
-  const pluginCandidates = [
-    ...(await discoverPluginDirs(
-      path.join(paths.configDir, 'plugins'),
-      true,
-      false,
-    )),
-    ...(await discoverPluginDirs(
+  // 1. Discover plugins on disk (concurrently)
+  const [globalPlugins, builtinPlugins, workspacePlugins] = await Promise.all([
+    discoverPluginDirs(path.join(paths.configDir, 'plugins'), true, false),
+    discoverPluginDirs(
       path.join(paths.appDataDir, 'builtin', 'plugins'),
       false,
       true,
-    )),
-    ...(
-      await Promise.all(
-        paths.workspaceDirs.map((ws) =>
-          discoverPluginDirs(path.join(ws, '.agents', 'plugins'), false, false),
-        ),
-      )
-    ).flat(),
+    ),
+    Promise.all(
+      paths.workspaceDirs.map((ws) =>
+        discoverPluginDirs(path.join(ws, '.agents', 'plugins'), false, false),
+      ),
+    ).then((nested) => nested.flat()),
+  ]);
+  const pluginCandidates = [
+    ...globalPlugins,
+    ...builtinPlugins,
+    ...workspacePlugins,
   ];
 
   // Also query GetAllPlugins if LS is available
@@ -324,7 +324,7 @@ export async function getCustomizationsInventory(
   let lsError: string | undefined;
   const lsPluginByDir = new Map<string, RawPlugin>();
 
-  if (api.isConfigured()) {
+  if (!options.skipLs && api.isConfigured()) {
     try {
       const workspaceUris = paths.workspaceDirs.map((d) =>
         `file:///${d.replace(/\\/g, '/')}`,

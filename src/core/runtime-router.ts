@@ -427,7 +427,7 @@ export class RuntimeRouter {
     runtimeId?: string,
     workspaceDir?: string,
   ): Promise<SystemOverview> {
-    const { runtime } = await this.resolveRuntimeDescriptor({ runtimeId });
+    const { runtime } = await this.broker.resolveFastRouting({ runtimeId });
     if (runtime.isPrimaryLocal) {
       return this.local.getOverview(workspaceDir);
     }
@@ -455,7 +455,7 @@ export class RuntimeRouter {
     } = {},
   ): Promise<ConversationListResult> {
     const paths = await this.getPathsFn();
-    const { runtime } = await this.resolveRuntimeDescriptor({
+    const { runtime } = await this.broker.resolveFastRouting({
       runtimeId: options.runtimeId,
     });
 
@@ -537,7 +537,7 @@ export class RuntimeRouter {
     conversationId: string,
     runtimeId?: string,
   ): Promise<ConversationItem> {
-    const { runtime } = await this.resolveRuntimeDescriptor({
+    const { runtime } = await this.broker.resolveFastRouting({
       runtimeId,
       conversationId,
     });
@@ -565,7 +565,7 @@ export class RuntimeRouter {
     limit = 120,
     runtimeId?: string,
   ): Promise<ConversationTranscriptResult> {
-    const { runtime } = await this.resolveRuntimeDescriptor({
+    const { runtime } = await this.broker.resolveFastRouting({
       runtimeId,
       conversationId,
     });
@@ -753,7 +753,7 @@ export class RuntimeRouter {
     source = 'ui',
     runtimeId?: string,
   ): Promise<{ deleted: true; conversationId: string }> {
-    const { runtime } = await this.resolveRuntimeDescriptor({
+    const { runtime } = await this.broker.resolveFastRouting({
       runtimeId,
       conversationId,
     });
@@ -776,7 +776,7 @@ export class RuntimeRouter {
     forceRefresh = false,
     runtimeId?: string,
   ): Promise<AccountQuotaData> {
-    const { runtime } = await this.resolveRuntimeDescriptor({ runtimeId });
+    const { runtime } = await this.broker.resolveFastRouting({ runtimeId });
     if (runtime.isPrimaryLocal) {
       return this.local.getAccountQuota(forceRefresh);
     }
@@ -808,7 +808,7 @@ export class RuntimeRouter {
     range: UsageRange = 'all',
     options: { refreshQuota?: boolean; runtimeId?: string } = {},
   ): Promise<UsageMetricsData> {
-    const { runtime } = await this.resolveRuntimeDescriptor({
+    const { runtime } = await this.broker.resolveFastRouting({
       runtimeId: options.runtimeId,
     });
     if (runtime.isPrimaryLocal) {
@@ -831,7 +831,7 @@ export class RuntimeRouter {
   }
 
   async routeListModels(runtimeId?: string): Promise<string[]> {
-    const { runtime } = await this.resolveRuntimeDescriptor({ runtimeId });
+    const { runtime } = await this.broker.resolveFastRouting({ runtimeId });
     if (runtime.isPrimaryLocal) {
       return this.local.listModels();
     }

@@ -12,31 +12,38 @@ import type { SystemOverview } from '../../shared/types.js';
 export async function getSystemOverview(
   api: AntigravityApiClient,
   paths: AntigravityPaths,
+  options: { fast?: boolean } = {},
 ): Promise<SystemOverview> {
   const conn = api.getConnectionInfo();
-  const health = await api.checkHealth();
+  const fast = Boolean(options.fast);
+  const [health, projects, customizations, automations, templates, allConvs, brainSizeBytes, sidecarDataSizeBytes, scratchSizeBytes] =
+    await Promise.all([
+      api.checkHealth(),
+      listProjects(paths),
+      getCustomizationsInventory(api, paths, { skipLs: fast }),
+      listAutomations(paths),
+      listTemplates(paths),
+      fast
+        ? Promise.resolve({ lsConnected: false, conversations: [] as never[] })
+        : listConversations(api, paths, { pageSize: 100, includeArchived: true }),
+      fast
+        ? Promise.resolve(0)
+        : getDirectorySizeBytes(path.join(paths.appDataDir, 'brain'), 2),
+      fast
+        ? Promise.resolve(0)
+        : getDirectorySizeBytes(path.join(paths.appDataDir, 'sidecar_data'), 3),
+      fast
+        ? Promise.resolve(0)
+        : getDirectorySizeBytes(path.join(paths.appDataDir, 'scratch'), 2),
+    ]);
 
-  const [
-    projects,
-    customizations,
-    automations,
-    templates,
-    activeConvs,
-    archivedConvs,
-    brainSizeBytes,
-    sidecarDataSizeBytes,
-    scratchSizeBytes,
-  ] = await Promise.all([
-    listProjects(paths),
-    getCustomizationsInventory(api, paths),
-    listAutomations(paths),
-    listTemplates(paths),
-    listConversations(api, paths, { pageSize: 100, includeArchived: false }),
-    listConversations(api, paths, { pageSize: 100, includeArchived: true }),
-    getDirectorySizeBytes(path.join(paths.appDataDir, 'brain'), 2),
-    getDirectorySizeBytes(path.join(paths.appDataDir, 'sidecar_data'), 3),
-    getDirectorySizeBytes(path.join(paths.appDataDir, 'scratch'), 2),
-  ]);
+  const activeConvs =
+    !fast && allConvs.lsConnected && allConvs.conversations.length >= 100
+      ? await listConversations(api, paths, { pageSize: 100, includeArchived: false })
+      : {
+          ...allConvs,
+          conversations: allConvs.conversations.filter((c) => !c.archived),
+        };
 
   let brainConversationsCount = 0;
   const brainDir = path.join(paths.appDataDir, 'brain');
@@ -45,15 +52,16 @@ export async function getSystemOverview(
     brainConversationsCount = entries.filter((e) => e.isDirectory()).length;
   }
 
-  const runningCount = activeConvs.lsConnected
-    ? activeConvs.conversations.filter((c) => c.runState === 'RUN_STATE_RUNNING')
-        .length
-    : null;
+  const runningCount =
+    !fast && activeConvs.lsConnected
+      ? activeConvs.conversations.filter((c) => c.runState === 'RUN_STATE_RUNNING')
+          .length
+      : null;
   const archivedOnlyCount =
-    archivedConvs.lsConnected && activeConvs.lsConnected
+    !fast && allConvs.lsConnected && activeConvs.lsConnected
       ? Math.max(
           0,
-          archivedConvs.conversations.filter((c) => c.archived).length,
+          allConvs.conversations.filter((c) => c.archived).length,
         )
       : null;
 

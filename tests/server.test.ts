@@ -1171,3 +1171,116 @@ test('Live task steps and focus extraction parses update_steps, update_focus, tr
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('Gateway exposes fast auth check, batched bootstrap, keep-alive tuning, and SSE Last-Event-ID replay', async () => {
+  const { root, paths } = await makeTempPaths();
+  const prevDisableMonitor = process.env.AGY_DISABLE_RUNTIME_MONITOR;
+  const prevCliBin = process.env.AGY_CLI_BIN;
+  process.env.AGY_DISABLE_RUNTIME_MONITOR = '1';
+  process.env.AGY_CLI_BIN = 'none';
+
+  class IsolatedEngine extends AgyControlEngine {
+    override async getPaths() {
+      return paths;
+    }
+  }
+
+  const api = new AntigravityApiClient();
+  const engine = new IsolatedEngine({
+    api,
+    disableGatewayProxy: true,
+  });
+  const gw = await startGatewayServer({
+    engine,
+    host: '127.0.0.1',
+    port: 0,
+    token: 'fast-conn-token-99',
+  });
+
+  try {
+    // 1. Keep-alive tuning prevents premature 5s mobile socket drops
+    assert.ok(
+      gw.server.keepAliveTimeout >= 60_000,
+      `keepAliveTimeout expected >= 60000, got ${gw.server.keepAliveTimeout}`,
+    );
+    assert.ok(gw.server.headersTimeout > gw.server.keepAliveTimeout);
+
+    // 2. Fast auth check rejects invalid auth and passes authenticated requests
+    const unauth = await fetch(`${gw.baseUrl}/api/v1/auth/check`);
+    assert.equal(unauth.status, 401);
+
+    const authRes = await fetch(`${gw.baseUrl}/api/v1/auth/check`, {
+      headers: { Authorization: `Bearer ${gw.token}` },
+    });
+    assert.equal(authRes.status, 200);
+    const authJson = (await authRes.json()) as {
+      ok: boolean;
+      authenticated: boolean;
+      service: string;
+    };
+    assert.equal(authJson.ok, true);
+    assert.equal(authJson.authenticated, true);
+    assert.equal(authJson.service, 'agy-control-gateway');
+
+    // 3. Single-round-trip bootstrap endpoint (supports gzip & returns all 6 sections)
+    const bootRes = await fetch(`${gw.baseUrl}/api/v1/bootstrap`, {
+      headers: {
+        Authorization: `Bearer ${gw.token}`,
+        'Accept-Encoding': 'gzip',
+      },
+    });
+    assert.equal(bootRes.status, 200);
+    const bootJson = (await bootRes.json()) as {
+      timestamp: string;
+      overview: { environment: { geminiDir: string } };
+      projects: { projects: unknown[] };
+      quota: { groups: unknown[] };
+      allAccountsQuota: { accounts: unknown[] };
+      conversations: { conversations: unknown[] };
+      accounts: { accounts: unknown[] };
+    };
+    assert.equal(bootJson.overview.environment.geminiDir, paths.geminiDir);
+    assert.ok(Array.isArray(bootJson.projects.projects));
+    assert.ok(Array.isArray(bootJson.quota.groups));
+    assert.ok(Array.isArray(bootJson.allAccountsQuota.accounts));
+    assert.ok(Array.isArray(bootJson.conversations.conversations));
+    assert.ok(Array.isArray(bootJson.accounts.accounts));
+
+    // 4. SSE retry directive & Last-Event-ID replay after reconnect
+    const ev1 = await engine.emitEvent('command.executed', 'test', 'first event');
+    const ev2 = await engine.emitEvent('command.executed', 'test', 'missed while reconnecting');
+
+    const sseAc = new AbortController();
+    const sseRes = await fetch(`${gw.baseUrl}/api/v1/events`, {
+      headers: {
+        Authorization: `Bearer ${gw.token}`,
+        Accept: 'text/event-stream',
+        'Last-Event-ID': ev1.id,
+      },
+      signal: sseAc.signal,
+    });
+    assert.equal(sseRes.status, 200);
+    assert.ok(sseRes.body);
+    const reader = sseRes.body.getReader();
+    const decoder = new TextDecoder();
+    let collected = '';
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline && !collected.includes(ev2.id)) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      collected += decoder.decode(value, { stream: true });
+    }
+    sseAc.abort();
+    assert.ok(collected.includes('retry: 1500'), 'SSE should emit retry directive');
+    assert.ok(collected.includes('event: connected'), 'SSE should emit connected event');
+    assert.ok(collected.includes(ev2.id), 'SSE should replay missed event since Last-Event-ID');
+    assert.ok(!collected.includes(ev1.id), 'SSE should not duplicate event already received');
+  } finally {
+    await gw.close();
+    if (prevDisableMonitor === undefined) delete process.env.AGY_DISABLE_RUNTIME_MONITOR;
+    else process.env.AGY_DISABLE_RUNTIME_MONITOR = prevDisableMonitor;
+    if (prevCliBin === undefined) delete process.env.AGY_CLI_BIN;
+    else process.env.AGY_CLI_BIN = prevCliBin;
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

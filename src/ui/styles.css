@@ -2115,6 +2115,10 @@ textarea {
   animation: agy-pulse-ring 2s ease-in-out infinite;
 }
 
+.sse-reconnecting-pulse {
+  animation: live-task-pulse 1.2s ease-in-out infinite;
+}
+
 .view-enter {
   animation: agy-view-enter var(--dur-base) var(--ease-spring) both;
 }

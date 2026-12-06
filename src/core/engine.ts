@@ -116,6 +116,7 @@ import type {
   ConversationListResult,
   ConversationTranscriptResult,
   CustomizationsInventory,
+  GatewayBootstrapData,
   HostProvisioningDiagnostics,
   InstalledBrowserBinary,
   IntegrationsData,
@@ -305,6 +306,7 @@ export class AgyControlEngine {
   readonly selfOAuthLogin = new SelfOAuthLoginManager();
   private readonly baseExtraDirs: string[];
   private readonly bus = new EventEmitter();
+  private recentEvents: AgyEvent[] = [];
   private gatewayProxyDisabled = false;
 
   constructor(options?: {
@@ -419,6 +421,14 @@ export class AgyControlEngine {
     };
   }
 
+  getEventsSince(lastEventId?: string | null): AgyEvent[] {
+    const targetId = lastEventId?.trim();
+    if (!targetId) return [];
+    const idx = this.recentEvents.findIndex((ev) => ev.id === targetId);
+    if (idx === -1) return [];
+    return this.recentEvents.slice(idx + 1);
+  }
+
   async getPaths(extraWorkspaceDirs: string[] = []): Promise<AntigravityPaths> {
     const combined = [...this.baseExtraDirs, ...extraWorkspaceDirs];
     const base = resolvePaths(combined);
@@ -444,6 +454,10 @@ export class AgyControlEngine {
       summary,
       payload,
     };
+    this.recentEvents.push(event);
+    if (this.recentEvents.length > 40) {
+      this.recentEvents.splice(0, this.recentEvents.length - 40);
+    }
     this.bus.emit('event', event);
     const resolvedPaths = paths ?? (await this.getPaths());
     // Fire webhook notifications asynchronously without blocking caller
@@ -490,9 +504,70 @@ export class AgyControlEngine {
     return this.runtimeRouter.routeGetOverview(runtimeId, workspaceDir);
   }
 
-  private async localGetOverview(workspaceDir?: string) {
+  private async localGetOverview(
+    workspaceDir?: string,
+    options?: { fast?: boolean },
+  ) {
     const paths = await this.getPaths(workspaceDir ? [workspaceDir] : []);
-    return getSystemOverview(this.api, paths);
+    return getSystemOverview(this.api, paths, options);
+  }
+
+  /**
+   * Batched non-blocking bootstrap snapshot for fast Web/Android initial render
+   * without saturating HTTP/1.1 connection pools or spawning live CLI probes.
+   */
+  async getBootstrapSnapshot(
+    options: { fast?: boolean } = {},
+  ): Promise<GatewayBootstrapData> {
+    if (options.fast) {
+      const [overview, projects, quota, allAccountsQuota, accounts] =
+        await Promise.all([
+          this.localGetOverview(undefined, { fast: true }),
+          this.getProjectsAndSettings(),
+          this.getAccountQuota(false),
+          this.getAllAccountsQuota({ refresh: false }),
+          this.getAccountsSnapshot(false),
+        ]);
+
+      return {
+        timestamp: new Date().toISOString(),
+        overview,
+        projects,
+        quota,
+        allAccountsQuota,
+        conversations: {
+          lsConnected: overview.environment.lsConnected,
+          conversations: [],
+        },
+        accounts,
+      };
+    }
+
+    const [
+      overview,
+      projects,
+      quota,
+      allAccountsQuota,
+      conversations,
+      accounts,
+    ] = await Promise.all([
+      this.getOverview(),
+      this.getProjectsAndSettings(),
+      this.getAccountQuota(false),
+      this.getAllAccountsQuota({ refresh: false }),
+      this.listConversations({ pageSize: 100, includeArchived: false }),
+      this.getAccountsSnapshot(false),
+    ]);
+
+    return {
+      timestamp: new Date().toISOString(),
+      overview,
+      projects,
+      quota,
+      allAccountsQuota,
+      conversations,
+      accounts,
+    };
   }
 
   async listConversations(

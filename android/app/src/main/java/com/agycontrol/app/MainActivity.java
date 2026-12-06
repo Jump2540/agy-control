@@ -401,4 +401,32 @@ public class MainActivity extends AppCompatActivity {
             });
         }
     }
+
+    private boolean wasStopped = false;
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (webView != null) {
+            webView.onResume();
+            webView.resumeTimers();
+            if (wasStopped) {
+                wasStopped = false;
+                webView.post(() -> {
+                    if (webView != null) {
+                        webView.evaluateJavascript(
+                                "window.dispatchEvent(new CustomEvent('agy:app-resume'));",
+                                null
+                        );
+                    }
+                });
+            }
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        wasStopped = true;
+    }
 }

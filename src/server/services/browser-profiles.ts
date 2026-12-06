@@ -128,12 +128,21 @@ function browserBinaryCandidates(engine: BrowserEngineType): string[] {
   return [];
 }
 
+let cachedDefaultProgId: { value: string | null; checkedAt: number } | null = null;
+const PROG_ID_CACHE_TTL_MS = 30_000;
+
 async function resolveDefaultHttpsProgId(): Promise<string | null> {
   if (process.env.AGY_TEST_DEFAULT_PROGID !== undefined) {
     const val = process.env.AGY_TEST_DEFAULT_PROGID.trim();
     return val || null;
   }
   if (process.platform !== 'win32') return null;
+  if (
+    cachedDefaultProgId &&
+    Date.now() - cachedDefaultProgId.checkedAt < PROG_ID_CACHE_TTL_MS
+  ) {
+    return cachedDefaultProgId.value;
+  }
   try {
     const { stdout } = await execFileAsync(
       'reg',
@@ -146,7 +155,9 @@ async function resolveDefaultHttpsProgId(): Promise<string | null> {
       { timeout: 3000, windowsHide: true },
     );
     const match = stdout.match(/ProgId\s+REG_SZ\s+([^\r\n]+)/i);
-    return match ? match[1].trim() : null;
+    const value = match ? match[1].trim() : null;
+    cachedDefaultProgId = { value, checkedAt: Date.now() };
+    return value;
   } catch {
     return null;
   }

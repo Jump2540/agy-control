@@ -103,6 +103,9 @@ export class RuntimeBroker {
   private cachedAudit: RuntimeArchitectureAudit | null = null;
   private cachedLocalModels: string[] = [];
   private localModelsLoaded = false;
+  private cachedRunningCount = 0;
+  private cachedActiveCount = 0;
+  private cachedRunningCountAt = 0;
 
   constructor(options: {
     api: AntigravityApiClient;
@@ -362,6 +365,105 @@ export class RuntimeBroker {
   }
 
   /**
+   * Lightweight target lookup for read routes — resolves active/bound/requested
+   * runtime descriptor from router-state & persisted registry without spawning LS/CLI probes.
+   */
+  async resolveFastRouting(options?: {
+    runtimeId?: string;
+    conversationId?: string;
+    enforceAffinity?: boolean;
+  }): Promise<{
+    runtime: RuntimeDescriptor;
+    boundRuntimeId: string | null;
+  }> {
+    const paths = await this.getPathsFn();
+    const [state, list, reg] = await Promise.all([
+      this.readRouterState(paths),
+      this.readPersistedRuntimes(paths),
+      readAccountsRegistry(paths),
+    ]);
+    const boundId = options?.conversationId
+      ? state.conversationBindings[options.conversationId] ?? null
+      : null;
+
+    if (
+      options?.enforceAffinity !== false &&
+      boundId &&
+      options?.runtimeId &&
+      options.runtimeId !== boundId
+    ) {
+      throw new Error(
+        `AFFINITY_MISMATCH: 대화 '${options.conversationId}'는 '${boundId}' 런타임에 귀속된 작업입니다. 다른 계정('${options.runtimeId}')으로 전달할 수 없습니다.`,
+      );
+    }
+
+    const chosenId =
+      options?.runtimeId?.trim() || boundId || state.activeRuntimeId;
+    const matched = list.find((r) => r.runtimeId === chosenId);
+    if (matched) {
+      return { runtime: matched, boundRuntimeId: boundId };
+    }
+
+    const activeProfile = reg.accounts.find((a) => a.id === reg.activeAccountId);
+    const now = new Date().toISOString();
+    const localDescriptor: RuntimeDescriptor = {
+      runtimeId: LOCAL_PRIMARY_RUNTIME_ID,
+      accountId: reg.activeAccountId ?? 'local-primary',
+      alias: activeProfile?.alias || '로컬 기본 Antigravity',
+      driver: 'local-host-oauth',
+      authCategory: 'google-oauth',
+      authMethod: activeProfile?.authMethod ?? 'oauth-personal',
+      status: 'online',
+      supportsAutoSwitch: true,
+      autoSwitchReason: '기본 로컬 런타임',
+      independenceLevel: 'storage-only-shared-auth',
+      isPrimaryLocal: true,
+      isActive: state.activeRuntimeId === LOCAL_PRIMARY_RUNTIME_ID,
+      osUser: os.userInfo().username,
+      hostname: os.hostname(),
+      platform: os.platform(),
+      workerId: `local-${os.hostname()}-${os.userInfo().username}`.toLowerCase(),
+      peerUrl: null,
+      tokenPreview: null,
+      envVarRef: null,
+      adcCredentialsPath: null,
+      gcpProject: null,
+      gcpLocation: null,
+      geminiDir: paths.geminiDir,
+      appDataDir: paths.appDataDir,
+      verifiedEmail: activeProfile?.email ?? null,
+      expectedEmail: activeProfile?.email ?? null,
+      userTierName: activeProfile?.userTierName ?? null,
+      planName: activeProfile?.planName ?? null,
+      hasValidAuth: true,
+      authExpired: false,
+      lsConnected: this.api.isConfigured(),
+      acpConnected: true,
+      availableModels:
+        activeProfile?.availableModels?.length
+          ? activeProfile.availableModels
+          : this.cachedLocalModels,
+      quotaSnapshot: activeProfile?.quotaSnapshot ?? null,
+      runningConversationsCount: this.cachedRunningCount,
+      activeConversationsCount: Math.max(
+        this.cachedActiveCount,
+        Object.values(state.conversationBindings).filter(
+          (rid) => rid === LOCAL_PRIMARY_RUNTIME_ID,
+        ).length,
+      ),
+      pid: process.pid,
+      restartCount: 0,
+      autoRestartEnabled: false,
+      lastHeartbeatAt: now,
+      lastVerifiedAt: now,
+      errorMessage: null,
+      createdAt: activeProfile?.createdAt ?? now,
+      updatedAt: now,
+    };
+    return { runtime: localDescriptor, boundRuntimeId: boundId };
+  }
+
+  /**
    * Computes local-primary descriptor from live local host state.
    */
   private async buildLocalPrimaryDescriptor(
@@ -374,14 +476,22 @@ export class RuntimeBroker {
     const accSnap = await this.accountManager.getSnapshot(verifyLocalLive);
     const s = accSnap.activeSession;
     const activeProfile = accSnap.accounts.find((a) => a.id === accSnap.activeAccountId);
-    const convs = await listConversations(this.api, paths, {
-      pageSize: 100,
-      includeArchived: false,
-    }).catch(() => ({ conversations: [] }));
 
-    const runningConversationsCount = (convs.conversations ?? []).filter(
-      (c) => c.runState === 'RUN_STATE_RUNNING',
-    ).length;
+    let runningConversationsCount = this.cachedRunningCount;
+    let activeConversationsBaseCount = this.cachedActiveCount;
+    if (verifyLocalLive) {
+      const convs = await listConversations(this.api, paths, {
+        pageSize: 100,
+        includeArchived: false,
+      }).catch(() => ({ conversations: [] }));
+      runningConversationsCount = (convs.conversations ?? []).filter(
+        (c) => c.runState === 'RUN_STATE_RUNNING',
+      ).length;
+      activeConversationsBaseCount = convs.conversations?.length ?? 0;
+      this.cachedRunningCount = runningConversationsCount;
+      this.cachedActiveCount = activeConversationsBaseCount;
+      this.cachedRunningCountAt = Date.now();
+    }
 
     const status =
       s.expiredDetected
@@ -444,7 +554,7 @@ export class RuntimeBroker {
       quotaSnapshot: activeProfile?.quotaSnapshot ?? null,
       runningConversationsCount,
       activeConversationsCount: Math.max(
-        convs.conversations?.length ?? 0,
+        activeConversationsBaseCount,
         Object.values(bindings).filter((rid) => rid === LOCAL_PRIMARY_RUNTIME_ID).length,
       ),
       pid: process.pid,

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -1259,31 +1260,101 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     }),
   );
 
+  // --- Fast Auth Verification & Batched UI Bootstrap ---
+  app.get('/api/v1/auth/check', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      authenticated: true,
+      service: 'agy-control-gateway',
+      version: APP_VERSION,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.get(
+    '/api/v1/bootstrap',
+    wrap(async (req, res) => {
+      const fast = req.query.fast === '1' || req.query.fast === 'true';
+      const payload = await engine.getBootstrapSnapshot({ fast });
+      res.setHeader('Cache-Control', 'no-store');
+      const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
+      const jsonText = JSON.stringify(payload);
+      if (acceptEncoding.includes('gzip') && jsonText.length > 2048) {
+        const compressed = zlib.gzipSync(jsonText, { level: 6 });
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.send(compressed);
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.send(jsonText);
+    }),
+  );
+
   // --- Real-time Event Stream (SSE) ---
   app.get('/api/v1/events', (req, res) => {
+    req.socket?.setTimeout?.(0);
+    req.socket?.setNoDelay?.(true);
+    req.socket?.setKeepAlive?.(true, 15_000);
+
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
-    res.write(
-      `event: connected\ndata: ${JSON.stringify({ timestamp: new Date().toISOString() })}\n\n`,
+    let closed = false;
+    const safeWrite = (chunk: string) => {
+      if (closed || res.writableEnded || res.destroyed) return;
+      try {
+        res.write(chunk);
+      } catch {
+        cleanup();
+      }
+    };
+
+    safeWrite(
+      `retry: 1500\nevent: connected\ndata: ${JSON.stringify({ timestamp: new Date().toISOString() })}\n\n`,
     );
 
+    const lastEventIdHeader = req.headers['last-event-id'];
+    const lastEventId =
+      typeof lastEventIdHeader === 'string'
+        ? lastEventIdHeader
+        : typeof req.query.lastEventId === 'string'
+          ? req.query.lastEventId
+          : null;
+    for (const missed of engine.getEventsSince(lastEventId)) {
+      safeWrite(
+        `id: ${missed.id}\nevent: ${missed.type}\ndata: ${JSON.stringify(missed)}\n\n`,
+      );
+    }
+
     const unsubscribe = engine.onEvent((event) => {
-      res.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+      safeWrite(
+        `id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`,
+      );
     });
 
     const keepAlive = setInterval(() => {
-      res.write(': keepalive\n\n');
-    }, 20_000);
+      safeWrite(': keepalive\n\n');
+    }, 15_000);
     keepAlive.unref();
 
-    req.on('close', () => {
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
       clearInterval(keepAlive);
       unsubscribe();
-      res.end();
-    });
+      if (!res.writableEnded && !res.destroyed) {
+        res.end();
+      }
+    };
+
+    req.on('close', cleanup);
+    res.on('close', cleanup);
   });
 
   // --- Streamable HTTP MCP Transport (/mcp) ---
@@ -1316,6 +1387,14 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
   const server = await new Promise<http.Server>((resolve, reject) => {
     const s = app.listen(port, host, () => resolve(s));
     s.on('error', reject);
+  });
+
+  // Tune HTTP/1.1 persistent connections and TCP sockets to avoid Android/mobile Wi-Fi stalls
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 70_000;
+  server.on('connection', (socket) => {
+    socket.setNoDelay(true);
+    socket.setKeepAlive(true, 15_000);
   });
 
   if (process.env.AGY_DISABLE_RUNTIME_MONITOR !== '1') {

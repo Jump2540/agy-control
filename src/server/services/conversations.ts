@@ -347,7 +347,50 @@ async function mapRawConversation(
   };
 }
 
+const inflightListConversations = new WeakMap<
+  AntigravityApiClient,
+  Map<string, Promise<ConversationListResult>>
+>();
+
 export async function listConversations(
+  api: AntigravityApiClient,
+  paths: AntigravityPaths,
+  options: {
+    pageSize?: number;
+    pageToken?: string;
+    projectId?: string;
+    tags?: string[];
+    includeArchived?: boolean;
+  } = {},
+): Promise<ConversationListResult> {
+  const canCoalesce =
+    api.isConfigured() &&
+    !options.pageToken &&
+    !options.projectId &&
+    (!options.tags || options.tags.length === 0);
+
+  if (canCoalesce) {
+    let map = inflightListConversations.get(api);
+    if (!map) {
+      map = new Map<string, Promise<ConversationListResult>>();
+      inflightListConversations.set(api, map);
+    }
+    const key = `${paths.appDataDir}::${Math.min(Math.max(options.pageSize ?? 50, 1), 100)}::${Boolean(options.includeArchived)}`;
+    const existing = map.get(key);
+    if (existing) {
+      return existing;
+    }
+    const pending = listConversationsUncached(api, paths, options).finally(() => {
+      map?.delete(key);
+    });
+    map.set(key, pending);
+    return pending;
+  }
+
+  return listConversationsUncached(api, paths, options);
+}
+
+async function listConversationsUncached(
   api: AntigravityApiClient,
   paths: AntigravityPaths,
   options: {

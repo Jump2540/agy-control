@@ -123,33 +123,43 @@ export async function getDirectorySizeBytes(
   maxDepth = 3,
 ): Promise<number> {
   if (!(await pathExists(dirPath))) return 0;
-  let total = 0;
 
-  async function walk(current: string, depth: number): Promise<void> {
-    if (depth > maxDepth) return;
+  async function walk(current: string, depth: number): Promise<number> {
+    if (depth > maxDepth) return 0;
     let entries;
     try {
       entries = await fs.readdir(current, { withFileTypes: true });
     } catch {
-      return;
+      return 0;
     }
-    for (const entry of entries) {
-      const fullPath = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        await walk(fullPath, depth + 1);
-      } else if (entry.isFile()) {
-        try {
-          const stat = await fs.stat(fullPath);
-          total += stat.size;
-        } catch {
-          // Ignore transient files
-        }
-      }
+
+    let subtotal = 0;
+    const chunkSize = 32;
+    for (let i = 0; i < entries.length; i += chunkSize) {
+      const batch = entries.slice(i, i + chunkSize);
+      const sizes = await Promise.all(
+        batch.map(async (entry): Promise<number> => {
+          const fullPath = path.join(current, entry.name);
+          if (entry.isDirectory()) {
+            return walk(fullPath, depth + 1);
+          }
+          if (entry.isFile()) {
+            try {
+              const stat = await fs.stat(fullPath);
+              return stat.size;
+            } catch {
+              return 0;
+            }
+          }
+          return 0;
+        }),
+      );
+      for (const s of sizes) subtotal += s;
     }
+    return subtotal;
   }
 
-  await walk(dirPath, 0);
-  return total;
+  return walk(dirPath, 0);
 }
 
 export function uriToLocalPath(uriOrPath: string): string {

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Bot,
@@ -46,6 +46,7 @@ import {
   type FilePreviewPayload,
   callTool,
   createStandaloneBridge,
+  checkGatewayAuth,
   formatBytes,
   getAllAccountsQuota,
   sendChatMessage,
@@ -155,7 +156,7 @@ function McpAppShell() {
   );
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'AGY Control', version: '1.4.1' },
+    appInfo: { name: 'AGY Control', version: '1.4.2' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -236,6 +237,10 @@ function StandaloneAppShell() {
   const [filePreview, setFilePreview] = useState<FilePreviewPayload | null>(
     null,
   );
+  const lastEventIdRef = useRef<string | null>(null);
+  const sseConnectedRef = useRef(false);
+  const hadConnectedOnceRef = useRef(false);
+  const lastSseActivityRef = useRef(0);
 
   const showToast = useCallback(
     (kind: 'info' | 'success' | 'error', message: string) => {
@@ -276,46 +281,137 @@ function StandaloneAppShell() {
     });
   }, [creds.baseUrl, creds.token, disconnect]);
 
-  // Real-time Gateway SSE Subscription
+  // Resilient Auto-Reconnecting Gateway SSE Subscription (with heartbeat watchdog & wake recovery)
   useEffect(() => {
     if (!creds.token) return;
-    const ac = new AbortController();
+    let disposed = false;
+    let attempt = 0;
+    let streamSeq = 0;
+    let currentAc: AbortController | null = null;
+    let reconnectTimer: number | null = null;
+    let watchdogTimer: number | null = null;
 
-    void (async () => {
+    const clearTimers = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (watchdogTimer !== null) {
+        window.clearInterval(watchdogTimer);
+        watchdogTimer = null;
+      }
+    };
+
+    const scheduleReconnect = (immediate = false) => {
+      if (disposed) return;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+      }
+      const delayMs = immediate
+        ? 60
+        : Math.min(
+            15_000,
+            Math.round(700 * Math.pow(1.8, attempt) + Math.random() * 250),
+          );
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        void connectStream();
+      }, delayMs);
+    };
+
+    const connectStream = async () => {
+      if (disposed) return;
+      const mySeq = ++streamSeq;
+      if (currentAc) {
+        currentAc.abort();
+      }
+      const ac = new AbortController();
+      currentAc = ac;
+      let handshakeDone = false;
+      const connectTimeout = window.setTimeout(() => {
+        if (!handshakeDone) ac.abort();
+      }, 10_000);
+
       try {
+        const headers: Record<string, string> = {
+          Authorization: `Bearer ${creds.token}`,
+          Accept: 'text/event-stream',
+        };
+        if (lastEventIdRef.current) {
+          headers['Last-Event-ID'] = lastEventIdRef.current;
+        }
         const res = await fetch(`${creds.baseUrl}/api/v1/events`, {
-          headers: {
-            Authorization: `Bearer ${creds.token}`,
-            Accept: 'text/event-stream',
-          },
+          headers,
+          cache: 'no-store',
           signal: ac.signal,
         });
-        if (!res.ok || !res.body) {
+        handshakeDone = true;
+        window.clearTimeout(connectTimeout);
+        if (disposed || mySeq !== streamSeq) return;
+
+        if (res.status === 401) {
+          sseConnectedRef.current = false;
           setSseConnected(false);
+          disconnect('Bearer 토큰이 거부되었거나 변경되었습니다. 다시 입력해 주세요.');
           return;
         }
+        if (!res.ok || !res.body) {
+          throw new Error(`SSE stream HTTP ${res.status}`);
+        }
+
+        const wasDisconnected = !sseConnectedRef.current && hadConnectedOnceRef.current;
+        attempt = 0;
+        hadConnectedOnceRef.current = true;
+        sseConnectedRef.current = true;
+        lastSseActivityRef.current = Date.now();
         setSseConnected(true);
+        if (wasDisconnected) {
+          window.dispatchEvent(new CustomEvent('agy:sync'));
+        }
+
+        if (watchdogTimer !== null) window.clearInterval(watchdogTimer);
+        watchdogTimer = window.setInterval(() => {
+          if (disposed || ac.signal.aborted) return;
+          if (Date.now() - lastSseActivityRef.current > 42_000) {
+            ac.abort();
+          }
+        }, 10_000);
+
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
 
-        while (true) {
+        while (!disposed) {
           const { done, value } = await reader.read();
           if (done) break;
-          buffer += decoder.decode(value, { stream: true });
+          lastSseActivityRef.current = Date.now();
+          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
           const frames = buffer.split('\n\n');
           buffer = frames.pop() ?? '';
           for (const frame of frames) {
-            const dataLines = frame
-              .split('\n')
+            const lines = frame.split('\n');
+            const idLine = lines.find((l) => l.startsWith('id:'));
+            if (idLine) {
+              const idVal = idLine.slice(3).trim();
+              if (idVal) lastEventIdRef.current = idVal;
+            }
+            const dataLines = lines
               .filter((l) => l.startsWith('data:'))
               .map((l) => l.slice(5).trim());
             if (dataLines.length === 0) continue;
             try {
               const ev = JSON.parse(dataLines.join('\n')) as AgyEvent;
               if (ev.id && ev.type) {
+                lastEventIdRef.current = ev.id;
                 setLastSseEvent(ev);
-                showToast('info', `[실시간] ${ev.summary}`);
+                if (
+                  ev.type === 'account.switched' ||
+                  ev.type === 'account.logout' ||
+                  ev.type === 'account.auth_state' ||
+                  ev.type.startsWith('worker.')
+                ) {
+                  showToast('info', `[실시간] ${ev.summary}`);
+                }
               }
             } catch {
               // keepalive or connected frame
@@ -323,17 +419,68 @@ function StandaloneAppShell() {
           }
         }
       } catch {
-        if (!ac.signal.aborted) {
-          setSseConnected(false);
+        // Handled cleanly below
+      } finally {
+        window.clearTimeout(connectTimeout);
+        if (mySeq === streamSeq && watchdogTimer !== null) {
+          window.clearInterval(watchdogTimer);
+          watchdogTimer = null;
         }
       }
-    })();
+
+      if (!disposed && mySeq === streamSeq) {
+        sseConnectedRef.current = false;
+        setSseConnected(false);
+        attempt += 1;
+        scheduleReconnect(false);
+      }
+    };
+
+    const triggerWakeSync = (forceRecycle: boolean, notifyUser = false) => {
+      if (disposed) return;
+      window.dispatchEvent(new CustomEvent('agy:sync'));
+      const staleSocket = Date.now() - lastSseActivityRef.current > 18_000;
+      if (forceRecycle || !sseConnectedRef.current || staleSocket) {
+        attempt = 0;
+        streamSeq += 1;
+        if (currentAc) currentAc.abort();
+        scheduleReconnect(true);
+        if (notifyUser) {
+          showToast('info', '서버 연결과 데이터를 다시 동기화합니다.');
+        }
+      } else if (notifyUser) {
+        showToast('success', '실시간 연결 정상 · 최신 데이터를 동기화했습니다.');
+      }
+    };
+
+    const onOnline = () => triggerWakeSync(true);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerWakeSync(false);
+      }
+    };
+    const onAppResume = () => triggerWakeSync(false);
+    const onManualReconnect = () => triggerWakeSync(true, true);
+
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('agy:app-resume', onAppResume);
+    window.addEventListener('agy:manual-reconnect', onManualReconnect);
+
+    void connectStream();
 
     return () => {
-      ac.abort();
+      disposed = true;
+      clearTimers();
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('agy:app-resume', onAppResume);
+      window.removeEventListener('agy:manual-reconnect', onManualReconnect);
+      currentAc?.abort();
+      sseConnectedRef.current = false;
       setSseConnected(false);
     };
-  }, [creds.baseUrl, creds.token, showToast]);
+  }, [creds.baseUrl, creds.token, disconnect, showToast]);
 
   async function handleConnect(e: React.FormEvent) {
     e.preventDefault();
@@ -347,15 +494,9 @@ function StandaloneAppShell() {
     try {
       setConnecting(true);
       setAuthError(null);
-      const res = await fetch(`${cleanUrl}/api/v1/overview`, {
-        headers: { Authorization: `Bearer ${cleanToken}` },
-      });
-      if (!res.ok) {
-        throw new Error(
-          res.status === 401
-            ? 'Bearer 토큰이 올바르지 않습니다.'
-            : `서버 응답 오류 (HTTP ${res.status})`,
-        );
+      const probe = await checkGatewayAuth(cleanUrl, cleanToken, 8_000);
+      if (!probe.ok) {
+        throw new Error(probe.error || '서버 연결에 실패했습니다.');
       }
       if (rememberToken) {
         window.localStorage.setItem(STORAGE_URL_KEY, cleanUrl);
@@ -364,6 +505,7 @@ function StandaloneAppShell() {
         window.localStorage.removeItem(STORAGE_TOKEN_KEY);
       }
       setCreds({ baseUrl: cleanUrl, token: cleanToken });
+      showToast('success', `게이트웨이 연결 완료 (${probe.latencyMs}ms)`);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -572,6 +714,8 @@ function DashboardWorkspace({
   const [quotaBadge, setQuotaBadge] = useState<AccountQuotaData | null>(null);
   const [usageRange, setUsageRange] = useState<UsageRange>('all');
   const [loadingTab, setLoadingTab] = useState<Record<string, boolean>>({});
+  const bootstrappedRef = useRef(false);
+  const accountsSyncedAtRef = useRef(0);
 
   // GitHub Auto-Update State
   const appMeta = useMemo(() => getInstalledAppVersion(), []);
@@ -881,21 +1025,92 @@ function DashboardWorkspace({
     }
   }, [bridge, showToast]);
 
-  // Preload overview, projects, quota, accounts AND recent conversations for the ChatGPT sidebar drawer
+  // Fast batched initial load on standalone (1 round-trip), staged load on MCP App
   useEffect(() => {
-    if (!overview) void loadOverview();
-    if (!projectsData) void loadProjects();
-    if (!quotaBadge) void loadQuotaHeader(false);
-    if (!allAccountsQuota) void loadAllAccountsQuota(false);
-    if (!conversationsData) void loadConversations(false);
-    if (!accountsData) void loadAccounts(true);
+    if (bootstrappedRef.current) return;
+    bootstrappedRef.current = true;
+    let cancelled = false;
+
+    const fallbackStagedLoad = () => {
+      void loadOverview();
+      void loadQuotaHeader(false);
+      void loadConversations(false);
+      void loadAccounts(false);
+      window.setTimeout(() => {
+        if (cancelled) return;
+        void loadProjects();
+        void loadAllAccountsQuota(false);
+      }, 120);
+    };
+
+    if (!standalone) {
+      fallbackStagedLoad();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    void (async () => {
+      let hydrated = false;
+      setLoadingTab((p) => ({
+        ...p,
+        overview: true,
+        accounts: true,
+        allQuota: true,
+        conversations: true,
+      }));
+      try {
+        const boot = await callTool<{
+          overview: SystemOverview;
+          projects: ProjectsAndSettingsData;
+          quota: AccountQuotaData;
+          allAccountsQuota: AllAccountsQuotaSummary;
+          conversations: ConversationListResult;
+          accounts: AccountsSystemSnapshot;
+        } | null>(bridge, '__gateway_bootstrap', { fast: true });
+        if (cancelled) return;
+        if (!boot || !boot.overview) {
+          hydrated = true;
+          fallbackStagedLoad();
+          return;
+        }
+        hydrated = true;
+        setOverview(boot.overview);
+        setProjectsData(boot.projects);
+        setQuotaBadge(boot.quota);
+        setAllAccountsQuota(boot.allAccountsQuota);
+        setAccountsData(boot.accounts);
+        accountsSyncedAtRef.current = Date.now();
+        // Hydrate full live LS overview + conversations quietly without blocking initial render
+        void loadOverview();
+        void loadConversations(false);
+      } catch {
+        if (!cancelled) {
+          hydrated = true;
+          fallbackStagedLoad();
+        }
+      } finally {
+        if (cancelled && !hydrated) {
+          bootstrappedRef.current = false;
+        }
+        if (!cancelled) {
+          setLoadingTab((p) => ({
+            ...p,
+            overview: false,
+            accounts: false,
+            allQuota: false,
+            conversations: false,
+          }));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [
-    overview,
-    projectsData,
-    quotaBadge,
-    allAccountsQuota,
-    conversationsData,
-    accountsData,
+    standalone,
+    bridge,
     loadOverview,
     loadProjects,
     loadQuotaHeader,
@@ -904,28 +1119,55 @@ function DashboardWorkspace({
     loadAccounts,
   ]);
 
+  // Silent foreground / SSE reconnect sync
+  useEffect(() => {
+    const onSync = () => {
+      void loadOverview();
+      void loadQuotaHeader(false);
+      void loadConversations(false);
+      if (activeTab === 'accounts') {
+        void loadAccounts(false);
+      } else if (activeTab === 'usage') {
+        void loadAllAccountsQuota(false);
+      }
+    };
+    window.addEventListener('agy:sync', onSync);
+    return () => window.removeEventListener('agy:sync', onSync);
+  }, [
+    activeTab,
+    loadOverview,
+    loadQuotaHeader,
+    loadConversations,
+    loadAccounts,
+    loadAllAccountsQuota,
+  ]);
+
+  // Debounced SSE event reaction to prevent connection bursts
   useEffect(() => {
     if (!lastSseEvent) return;
-    if (lastSseEvent.type.startsWith('conversation.')) {
-      void loadOverview();
-      void loadConversations(false);
-    } else if (lastSseEvent.type === 'usage.snapshot' && usageData) {
-      void loadUsage(usageRange, false);
-      void loadAllAccountsQuota(false);
-    } else if (lastSseEvent.type.startsWith('account.')) {
-      void loadAccounts(false);
-      void loadAllAccountsQuota(false);
-      if (
-        lastSseEvent.type === 'account.switched' ||
-        lastSseEvent.type === 'account.logout' ||
-        lastSseEvent.type === 'account.quota_updated'
-      ) {
+    const timer = window.setTimeout(() => {
+      if (lastSseEvent.type.startsWith('conversation.')) {
         void loadOverview();
         void loadConversations(false);
-        void loadQuotaHeader(false);
-        if (usageData) void loadUsage(usageRange, false);
+      } else if (lastSseEvent.type === 'usage.snapshot' && usageData) {
+        void loadUsage(usageRange, false);
+        void loadAllAccountsQuota(false);
+      } else if (lastSseEvent.type.startsWith('account.')) {
+        void loadAccounts(false);
+        void loadAllAccountsQuota(false);
+        if (
+          lastSseEvent.type === 'account.switched' ||
+          lastSseEvent.type === 'account.logout' ||
+          lastSseEvent.type === 'account.quota_updated'
+        ) {
+          void loadOverview();
+          void loadConversations(false);
+          void loadQuotaHeader(false);
+          if (usageData) void loadUsage(usageRange, false);
+        }
       }
-    }
+    }, 140);
+    return () => window.clearTimeout(timer);
   }, [
     lastSseEvent,
     usageData,
@@ -959,7 +1201,14 @@ function DashboardWorkspace({
     if (activeTab === 'conversations' && !conversationsData) {
       void loadConversations(false);
     } else if (activeTab === 'accounts') {
-      void loadAccounts(true);
+      const isStale = Date.now() - accountsSyncedAtRef.current > 20_000;
+      if (!accountsData) {
+        accountsSyncedAtRef.current = Date.now();
+        void loadAccounts(false);
+      } else if (isStale) {
+        accountsSyncedAtRef.current = Date.now();
+        void loadAccounts(true);
+      }
     } else if (activeTab === 'customizations' && !customizationsData) {
       void loadCustomizations();
     } else if (activeTab === 'orchestration' && !orchestrationData) {
@@ -974,6 +1223,7 @@ function DashboardWorkspace({
     }
   }, [
     activeTab,
+    accountsData,
     conversationsData,
     customizationsData,
     orchestrationData,
@@ -1360,13 +1610,16 @@ function DashboardWorkspace({
 
             <div className="topbar-right">
               {standalone && (
-                <span
-                  className="icon-btn"
+                <button
+                  type="button"
+                  className={`icon-btn ${sseConnected ? '' : 'sse-reconnecting-pulse'}`}
+                  onClick={() => window.dispatchEvent(new CustomEvent('agy:manual-reconnect'))}
                   title={
                     sseConnected
-                      ? `SSE 실시간 연결 (${gatewayUrl})`
-                      : 'SSE 재연결 중'
+                      ? `실시간 연결 (${gatewayUrl}) · 탭하여 동기화`
+                      : '재연결 중 · 탭하여 즉시 재연결'
                   }
+                  aria-label="실시간 연결 상태 및 재동기화"
                 >
                   <Radio
                     size={16}
@@ -1376,7 +1629,7 @@ function DashboardWorkspace({
                         : 'var(--fg-warning)',
                     }}
                   />
-                </span>
+                </button>
               )}
 
               {updateResult?.updateAvailable && (
