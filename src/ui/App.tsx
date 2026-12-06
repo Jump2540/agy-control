@@ -199,7 +199,7 @@ function McpAppShell() {
   );
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'AGY Control', version: '1.5.1' },
+    appInfo: { name: 'AGY Control', version: '1.5.2' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {

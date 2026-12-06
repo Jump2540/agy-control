@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   AlertTriangle,
@@ -17,6 +18,7 @@ import {
   LayoutGrid,
   LayoutPanelLeft,
   Lightbulb,
+  Maximize2,
   Table2,
   Terminal,
   Workflow,
@@ -1320,17 +1322,36 @@ function SpecListCard({
   );
 }
 
+const WIDGET_HTML_CACHE = new Map<string, string>();
+const WIDGET_CACHE_MAX = 24;
+
+function formatWidgetDisplayTitle(rawTitle: string): string {
+  const clean = (rawTitle || '').trim();
+  const verMatch = clean.match(/^v?(\d+)[_.](\d+)[_.](\d+)(?:[_-]?report)?[_-]?widget\.html?$/i);
+  if (verMatch) {
+    return `v${verMatch[1]}.${verMatch[2]}.${verMatch[3]} 인터랙티브 리포트`;
+  }
+  if (/widget\.html?$/i.test(clean)) {
+    const base = clean
+      .replace(/\.html?$/i, '')
+      .replace(/[_-]+/g, ' ')
+      .trim();
+    return base || '인라인 리포트 위젯';
+  }
+  return clean || '라이브 위젯';
+}
+
 function buildInjectedWidgetHtml(
   rawHtml: string,
   widgetId: string,
   isLight: boolean,
 ): string {
   const tokensCss = isLight
-    ? `:root { --background:#ffffff; --content:#f9f9f9; --card:#f5f6f7; --sidebar:#f6f6f6; --card-border:#dedfe0; --border:#e4e5e7; --foreground:#141517; --muted-foreground:#5d6066; --placeholder:#888c92; --code-foreground:#1f2328; --primary:#10a37f; --primary-foreground:#ffffff; --secondary:#eceeef; --secondary-foreground:#141517; --accent:#e8eaed; --link:#3568a1; --success:#267b50; --warning:#946c24; --error:#b84141; --chart-1:#3568a1; --chart-2:#267b50; --chart-3:#946c24; --chart-4:#b84141; --chart-5:#7c3aed; --chart-6:#0ea5e9; }`
-    : `:root { --background:#171819; --content:#1e2022; --card:#252729; --sidebar:#111213; --card-border:#343638; --border:#2b2d30; --foreground:#ededee; --muted-foreground:#a0a2a5; --placeholder:#777a7e; --code-foreground:#e5e5e7; --primary:#10a37f; --primary-foreground:#ffffff; --secondary:#292b2d; --secondary-foreground:#ededee; --accent:#2b2d30; --link:#91b3e4; --success:#7dc9a3; --warning:#e0bd7d; --error:#e68b8b; --chart-1:#91b3e4; --chart-2:#7dc9a3; --chart-3:#e0bd7d; --chart-4:#e68b8b; --chart-5:#a78bfa; --chart-6:#38bdf8; }`;
+    ? `:root { --background:transparent; --content:#f6f7f8; --card:#f5f6f7; --sidebar:#f6f6f6; --card-border:#dedfe0; --border:#e4e5e7; --foreground:#141517; --muted-foreground:#5d6066; --placeholder:#888c92; --code-foreground:#1f2328; --primary:#10a37f; --primary-foreground:#ffffff; --secondary:#eceeef; --secondary-foreground:#141517; --accent:#e8eaed; --link:#3568a1; --success:#267b50; --warning:#946c24; --error:#b84141; --chart-1:#3568a1; --chart-2:#267b50; --chart-3:#946c24; --chart-4:#b84141; --chart-5:#7c3aed; --chart-6:#0ea5e9; }`
+    : `:root { --background:transparent; --content:#1b1d1f; --card:#242629; --sidebar:#111213; --card-border:#323538; --border:#2b2d30; --foreground:#ededee; --muted-foreground:#a0a2a5; --placeholder:#777a7e; --code-foreground:#e5e5e7; --primary:#10a37f; --primary-foreground:#ffffff; --secondary:#292b2d; --secondary-foreground:#ededee; --accent:#2b2d30; --link:#91b3e4; --success:#7dc9a3; --warning:#e0bd7d; --error:#e68b8b; --chart-1:#91b3e4; --chart-2:#7dc9a3; --chart-3:#e0bd7d; --chart-4:#e68b8b; --chart-5:#a78bfa; --chart-6:#38bdf8; }`;
 
-  const injectBlock = `<style>${tokensCss} html,body{height:auto !important;min-height:0 !important;overflow-x:hidden;font-family:-apple-system,BlinkMacSystemFont,'Pretendard','Segoe UI',sans-serif;font-size:14px;}</style>`;
-  const resizeScript = `<script>(function(){var id=${JSON.stringify(widgetId)};function measure(){try{if(!document.body)return 0;var els=document.body.children;var maxB=0;for(var i=0;i<els.length;i++){var el=els[i];if(el.tagName==='SCRIPT'||el.tagName==='STYLE')continue;var b=el.getBoundingClientRect().bottom;if(b>maxB)maxB=b;}var h=maxB>0?maxB:document.body.scrollHeight;return Math.ceil(h);}catch(e){return 0;}}function post(){var h=measure();if(h>0)window.parent.postMessage({type:'agy-widget-height',widgetId:id,height:h},'*');}window.addEventListener('load',post);window.addEventListener('resize',post);if(typeof ResizeObserver!=='undefined'&&document.body){new ResizeObserver(post).observe(document.body);}setTimeout(post,80);setTimeout(post,350);})();</script>`;
+  const injectBlock = `<style>${tokensCss} html,body{height:auto !important;min-height:0 !important;background:transparent !important;overflow-x:hidden;font-family:-apple-system,BlinkMacSystemFont,'Pretendard','Segoe UI',sans-serif;font-size:14px;}</style>`;
+  const resizeScript = `<script>(function(){var id=${JSON.stringify(widgetId)};function measure(){try{if(!document.body)return 0;var els=document.body.children;var maxB=0;for(var i=0;i<els.length;i++){var el=els[i];if(el.tagName==='SCRIPT'||el.tagName==='STYLE')continue;var b=el.getBoundingClientRect().bottom;if(b>maxB)maxB=b;}var h=maxB>0?maxB:document.body.scrollHeight;return Math.ceil(h);}catch(e){return 0;}}function post(){var h=measure();if(h>0)window.parent.postMessage({type:'agy-widget-height',widgetId:id,height:h},'*');}window.addEventListener('load',post);window.addEventListener('resize',post);if(typeof ResizeObserver!=='undefined'&&document.body){new ResizeObserver(post).observe(document.body);}setTimeout(post,70);setTimeout(post,320);})();</script>`;
 
   let out = rawHtml;
   if (/<\/head>/i.test(out)) {
@@ -1358,16 +1379,27 @@ function WidgetEmbedCard({
   onToast?: ToastFn;
 }) {
   const widgetId = useId();
-  const [htmlSource, setHtmlSource] = useState<string | null>(null);
+  const displayTitle = useMemo(() => formatWidgetDisplayTitle(title), [title]);
+  const [htmlSource, setHtmlSource] = useState<string | null>(
+    () => WIDGET_HTML_CACHE.get(path) ?? null,
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [frameHeight, setFrameHeight] = useState(120);
+  const [loading, setLoading] = useState(() => !WIDGET_HTML_CACHE.has(path));
+  const [frameHeight, setFrameHeight] = useState(110);
+  const [heightMeasured, setHeightMeasured] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
 
   const isHtml = /\.(?:html|htm)$/i.test(path);
 
   useEffect(() => {
     if (!app || !isHtml) return;
+    const cached = WIDGET_HTML_CACHE.get(path);
+    if (cached) {
+      setHtmlSource(cached);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setLoadError(null);
@@ -1376,6 +1408,11 @@ function WidgetEmbedCard({
     })
       .then((res) => {
         if (!cancelled && typeof res?.content === 'string') {
+          if (WIDGET_HTML_CACHE.size >= WIDGET_CACHE_MAX) {
+            const oldest = WIDGET_HTML_CACHE.keys().next().value;
+            if (oldest) WIDGET_HTML_CACHE.delete(oldest);
+          }
+          WIDGET_HTML_CACHE.set(path, res.content);
           setHtmlSource(res.content);
         }
       })
@@ -1405,12 +1442,22 @@ function WidgetEmbedCard({
         typeof data.height === 'number' &&
         Number.isFinite(data.height)
       ) {
-        setFrameHeight(Math.max(60, Math.min(460, Math.ceil(data.height + 6))));
+        setFrameHeight(Math.max(56, Math.min(460, Math.ceil(data.height + 4))));
+        setHeightMeasured(true);
       }
     }
     window.addEventListener('message', onMsg);
     return () => window.removeEventListener('message', onMsg);
   }, [widgetId]);
+
+  useEffect(() => {
+    if (!fullscreen) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') setFullscreen(false);
+    }
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [fullscreen]);
 
   const isLight =
     typeof document !== 'undefined' &&
@@ -1421,69 +1468,157 @@ function WidgetEmbedCard({
     [htmlSource, widgetId, isLight],
   );
 
-  if (themedSrcDoc && !collapsed) {
+  if (loading && !themedSrcDoc) {
     return (
-      <div className="chat-widget-card">
-        <div className="chat-codehead">
-          <div className="chat-codehead-left">
-            <LayoutPanelLeft size={13} aria-hidden="true" />
-            <span className="chat-code-lang">{title}</span>
-            <span className="chat-badge ok">라이브 위젯</span>
-          </div>
-          <div className="chat-codehead-right">
-            <button
-              type="button"
-              className="chat-code-btn"
-              onClick={() => setCollapsed(true)}
-              title="위젯 접기"
-            >
-              <EyeOff size={12} />
-              <span>접기</span>
-            </button>
-            <button
-              type="button"
-              className="chat-code-btn"
-              title={`경로 복사: ${path}`}
-              onClick={() =>
-                void copyTextSafely(path, '위젯 파일 경로를 복사했습니다.', onToast)
-              }
-            >
-              <Copy size={12} />
-            </button>
+      <div className="v6-widget-shell">
+        <div className="v6-widget-bar">
+          <div className="v6-widget-bar-left">
+            <span className="v6-widget-dot is-loading" aria-hidden="true" />
+            <span className="v6-widget-title">{displayTitle}</span>
+            <span className="v6-widget-tag mono">LOADING</span>
           </div>
         </div>
-        <iframe
-          className="chat-widget-iframe"
-          title={title}
-          sandbox="allow-scripts"
-          srcDoc={themedSrcDoc}
-          style={{ height: `${frameHeight}px` }}
-        />
+        <div className="v6-widget-stage is-loading">
+          <div className="chat-skeleton" style={{ width: '88%' }} />
+          <div className="chat-skeleton" style={{ width: '62%' }} />
+        </div>
       </div>
     );
   }
 
-  return (
-    <div className="chat-card chat-file-card">
-      <div className="chat-file-icon" aria-hidden="true">
-        <LayoutPanelLeft size={18} />
-      </div>
-      <div className="chat-file-text">
-        <div className="chat-filename">{title}</div>
-        <div className="chat-muted-small">
-          {loading
-            ? '인라인 위젯을 불러오는 중…'
-            : loadError
-              ? '위젯 아티팩트 · 경로 복사 가능'
-              : '인라인 HTML 위젯 아티팩트'}
+  if (themedSrcDoc && !collapsed) {
+    return (
+      <>
+        <div className="v6-widget-shell">
+          <div className="v6-widget-bar">
+            <div className="v6-widget-bar-left">
+              <span className="v6-widget-dot" aria-hidden="true" />
+              <span className="v6-widget-title">{displayTitle}</span>
+              <span className="v6-widget-tag mono">LIVE</span>
+            </div>
+            <div className="v6-widget-bar-actions">
+              <button
+                type="button"
+                className="v6-widget-icon-btn"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setFullscreen(true);
+                }}
+                title="전체 화면으로 확대"
+                aria-label="위젯 전체 화면으로 확대"
+              >
+                <Maximize2 size={13} />
+              </button>
+              <button
+                type="button"
+                className="v6-widget-icon-btn"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setCollapsed(true);
+                }}
+                title="위젯 접기"
+                aria-label="위젯 접기"
+              >
+                <ChevronUp size={14} />
+              </button>
+              <button
+                type="button"
+                className="v6-widget-icon-btn"
+                title={`경로 복사: ${path}`}
+                aria-label="위젯 파일 경로 복사"
+                onClick={() =>
+                  void copyTextSafely(path, '위젯 파일 경로를 복사했습니다.', onToast)
+                }
+              >
+                <Copy size={13} />
+              </button>
+            </div>
+          </div>
+
+          <div className={`v6-widget-stage ${heightMeasured ? 'is-ready' : ''}`}>
+            <iframe
+              className="chat-widget-iframe"
+              title={displayTitle}
+              sandbox="allow-scripts"
+              srcDoc={themedSrcDoc}
+              style={{ height: `${frameHeight}px` }}
+            />
+          </div>
         </div>
+
+        {fullscreen &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              className="v6-widget-modal-backdrop"
+              role="dialog"
+              aria-modal="true"
+              aria-label={displayTitle}
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setFullscreen(false);
+              }}
+            >
+              <div className="v6-widget-modal">
+                <div className="v6-widget-modal-head">
+                  <div className="v6-widget-bar-left">
+                    <span className="v6-widget-dot" aria-hidden="true" />
+                    <span className="v6-widget-title">{displayTitle}</span>
+                    <span className="v6-widget-tag mono">EXPANDED</span>
+                  </div>
+                  <div className="v6-widget-bar-actions">
+                    <button
+                      type="button"
+                      className="v6-widget-icon-btn"
+                      title="경로 복사"
+                      onClick={() =>
+                        void copyTextSafely(path, '위젯 파일 경로를 복사했습니다.', onToast)
+                      }
+                    >
+                      <Copy size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="v6-widget-icon-btn"
+                      title="닫기"
+                      aria-label="전체 화면 닫기"
+                      onClick={() => setFullscreen(false)}
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+                </div>
+                <iframe
+                  className="v6-widget-modal-iframe"
+                  title={`${displayTitle} 전체 보기`}
+                  sandbox="allow-scripts"
+                  srcDoc={themedSrcDoc}
+                />
+              </div>
+            </div>,
+            document.body,
+          )}
+      </>
+    );
+  }
+
+  return (
+    <div className="v6-widget-collapsed">
+      <div className="v6-widget-bar-left" style={{ minWidth: 0, flex: 1 }}>
+        <LayoutPanelLeft size={15} className="muted" aria-hidden="true" />
+        <span className="v6-widget-title">{displayTitle}</span>
+        {loadError && (
+          <span className="chat-muted-small">· 경로 복사 가능</span>
+        )}
       </div>
-      <div className="chat-codehead-right">
+      <div className="v6-widget-bar-actions">
         {themedSrcDoc && collapsed && (
           <button
             type="button"
-            className="chat-code-btn"
-            onClick={() => setCollapsed(false)}
+            className="v6-widget-pill-btn"
+            onClick={() => {
+              triggerHaptic('light');
+              setCollapsed(false);
+            }}
           >
             <Eye size={13} />
             <span>펼치기</span>
@@ -1491,14 +1626,14 @@ function WidgetEmbedCard({
         )}
         <button
           type="button"
-          className="chat-code-btn"
+          className="v6-widget-icon-btn"
           title={`경로 복사: ${path}`}
+          aria-label="위젯 경로 복사"
           onClick={() =>
             void copyTextSafely(path, '위젯 파일 경로를 복사했습니다.', onToast)
           }
         >
           <Copy size={13} />
-          <span>경로</span>
         </button>
       </div>
     </div>

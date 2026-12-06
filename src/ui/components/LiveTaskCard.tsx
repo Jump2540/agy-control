@@ -54,14 +54,24 @@ export function LiveTaskCard({
   liveTask: ConversationLiveTask;
   isRunning?: boolean;
 }) {
-  const [expanded, setExpanded] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth > 640 : true,
-  );
   const steps = liveTask.steps ?? [];
   const hasSteps = steps.length > 0;
   const doneCount = steps.filter(
     (s) => s.status === 'done' || s.status === 'skipped',
   ).length;
+  const failedCount = steps.filter((s) => s.status === 'failed').length;
+  const isAllDone = hasSteps && doneCount === steps.length && !isRunning && failedCount === 0;
+  const pct = hasSteps
+    ? Math.round((doneCount / steps.length) * 100)
+    : isRunning
+      ? 36
+      : 100;
+
+  const [expanded, setExpanded] = useState(() => {
+    if (typeof window !== 'undefined' && window.innerWidth <= 640) return false;
+    return !isAllDone;
+  });
+
   const activeStep =
     steps.find((s) => s.status === 'in_progress') ??
     steps.find((s) => s.status === 'pending') ??
@@ -73,7 +83,18 @@ export function LiveTaskCard({
 
   return (
     <div className="live-task-dock">
-      <div className="live-task-card">
+      <div
+        className={`live-task-card ${isAllDone ? 'is-done' : ''} ${
+          failedCount > 0 ? 'is-err' : ''
+        } ${isRunning ? 'is-running' : ''}`}
+      >
+        <div className="live-task-meter" aria-hidden="true">
+          <div
+            className="live-task-meter-fill"
+            style={{ width: `${Math.max(4, Math.min(100, pct))}%` }}
+          />
+        </div>
+
         {/* Compact Header / Toggle */}
         <button
           type="button"
@@ -84,7 +105,9 @@ export function LiveTaskCard({
           <span className="live-task-header-left">
             {isRunning ? (
               <SixDotGripIcon active />
-            ) : hasSteps && doneCount === steps.length ? (
+            ) : failedCount > 0 ? (
+              <XCircle size={14} className="live-task-icon failed" />
+            ) : isAllDone ? (
               <CheckCircle2 size={14} className="live-task-icon done" />
             ) : (
               <SixDotGripIcon />
@@ -98,8 +121,8 @@ export function LiveTaskCard({
 
           <span className="live-task-header-right">
             {hasSteps && (
-              <span className="mono muted" style={{ fontSize: 11 }}>
-                {doneCount}/{steps.length}
+              <span className="live-task-pct mono">
+                {doneCount}/{steps.length} · {pct}%
               </span>
             )}
             {hasSteps && (
@@ -128,6 +151,9 @@ export function LiveTaskCard({
                       <StepIcon status={step.status} />
                     </span>
                     <span className="live-task-step-title">{step.title}</span>
+                    {step.status === 'in_progress' && (
+                      <span className="live-task-step-badge">진행 중</span>
+                    )}
                   </div>
                 ))}
               </div>
