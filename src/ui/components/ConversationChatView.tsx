@@ -1,13 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeft,
   ArrowUp,
-  ChevronDown,
-  ChevronRight,
+  BrainCircuit,
+  Check,
+  Code2,
+  Copy,
+  CornerDownLeft,
   Menu,
   RefreshCw,
   Sparkles,
   SquarePen,
+  ThumbsDown,
+  ThumbsUp,
   Wrench,
 } from 'lucide-react';
 import type {
@@ -16,7 +22,59 @@ import type {
   SendConversationMessageResult,
 } from '../../shared/types.js';
 import { type AppOrBridge, callTool, formatRelativeTime } from '../api.js';
+import { triggerHaptic } from '../feedback.js';
 import { LiveTaskCard } from './LiveTaskCard.js';
+import { MarkdownResponse } from './MarkdownResponse.js';
+
+type TurnVote = 'like' | 'dislike';
+
+function voteStorageKey(conversationId: string): string {
+  return `agy_turn_votes:${conversationId}`;
+}
+
+function loadTurnVotes(conversationId: string): Record<number, TurnVote> {
+  try {
+    const raw = localStorage.getItem(voteStorageKey(conversationId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const clean: Record<number, TurnVote> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const idx = Number(k);
+      if (Number.isFinite(idx) && (v === 'like' || v === 'dislike')) {
+        clean[idx] = v;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function formatModelLabel(model?: string): string {
+  const clean = (model || '').trim();
+  if (!clean) return 'Antigravity';
+  const low = clean.toLowerCase();
+  if (low.includes('claude')) return clean.replace(/^models\//i, '');
+  if (low.includes('gemini')) {
+    return clean
+      .replace(/^models\//i, '')
+      .replace(/-/g, ' ')
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+  return clean.replace(/^models\//i, '');
+}
+
+function formatToolArgsPreview(args: unknown): string {
+  if (args === undefined || args === null) return '';
+  try {
+    const str =
+      typeof args === 'string' ? args : JSON.stringify(args, null, 2);
+    if (!str || str === '{}') return '';
+    return str.length > 600 ? `${str.slice(0, 600)}\n… (생략)` : str;
+  } catch {
+    return '';
+  }
+}
 
 export function ConversationChatView({
   app,
@@ -46,6 +104,15 @@ export function ConversationChatView({
   const [expandedThinking, setExpandedThinking] = useState<
     Record<number, boolean>
   >({});
+  const [expandedTools, setExpandedTools] = useState<Record<number, boolean>>(
+    {},
+  );
+  const [rawTurns, setRawTurns] = useState<Record<number, boolean>>({});
+  const [copiedTurn, setCopiedTurn] = useState<number | null>(null);
+  const [votes, setVotes] = useState<Record<number, TurnVote>>(() =>
+    loadTurnVotes(conversationId),
+  );
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
 
   const [draft, setDraft] = useState('');
   const [modelTier, setModelTier] = useState('flash');
@@ -55,6 +122,7 @@ export function ConversationChatView({
   );
   const [pollUntil, setPollUntil] = useState<number>(0);
 
+  const messagesRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -82,6 +150,11 @@ export function ConversationChatView({
   useEffect(() => {
     setTranscript(null);
     setCrossProjectPrompt(null);
+    setExpandedThinking({});
+    setExpandedTools({});
+    setRawTurns({});
+    setVotes(loadTurnVotes(conversationId));
+    setShowScrollBottom(false);
     void loadTranscript(false);
   }, [conversationId, loadTranscript]);
 
@@ -108,12 +181,75 @@ export function ConversationChatView({
     el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
   }, [draft]);
 
+  function handleMessagesScroll() {
+    const el = messagesRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowScrollBottom(distFromBottom > 180);
+  }
+
+  function handleVote(stepIndex: number, nextVote: TurnVote) {
+    triggerHaptic('light');
+    setVotes((prev) => {
+      const updated = { ...prev };
+      if (updated[stepIndex] === nextVote) {
+        delete updated[stepIndex];
+        onToast('info', '평가를 취소했습니다.');
+      } else {
+        updated[stepIndex] = nextVote;
+        onToast('success', '피드백을 저장했습니다.');
+      }
+      try {
+        localStorage.setItem(
+          voteStorageKey(conversationId),
+          JSON.stringify(updated),
+        );
+      } catch {
+        // Ignore storage quota issues
+      }
+      return updated;
+    });
+  }
+
+  async function handleCopyAnswer(stepIndex: number, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      triggerHaptic('success');
+      setCopiedTurn(stepIndex);
+      onToast('success', '답변을 복사했습니다.');
+      window.setTimeout(() => {
+        setCopiedTurn((cur) => (cur === stepIndex ? null : cur));
+      }, 1700);
+    } catch {
+      triggerHaptic('error');
+      onToast('error', '답변을 복사하지 못했습니다.');
+    }
+  }
+
+  function handleQuoteTurn(text: string) {
+    triggerHaptic('light');
+    const firstLines = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(0, 2)
+      .join(' ');
+    const snippet =
+      firstLines.length > 110 ? `${firstLines.slice(0, 110)}…` : firstLines;
+    const quoted = `> ${snippet}\n\n`;
+    setDraft((prev) => (prev.trim() ? `${quoted}${prev}` : quoted));
+    window.setTimeout(() => {
+      textareaRef.current?.focus();
+    }, 30);
+  }
+
   async function submitMessage(allowContinueFallback = false) {
     const text = (
       allowContinueFallback && crossProjectPrompt ? crossProjectPrompt : draft
     ).trim();
     if (!text || sending) return;
 
+    triggerHaptic('medium');
     try {
       setSending(true);
       const res = await callTool<SendConversationMessageResult>(
@@ -206,16 +342,34 @@ export function ConversationChatView({
             >
               {title}
             </div>
-            <div className="row muted" style={{ fontSize: 11, marginTop: 1, flexWrap: 'nowrap', overflow: 'hidden' }}>
+            <div
+              className="row muted"
+              style={{
+                fontSize: 11,
+                marginTop: 1,
+                flexWrap: 'nowrap',
+                overflow: 'hidden',
+              }}
+            >
               {isRunning ? (
-                <span style={{ color: 'var(--fg-success)', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                <span
+                  style={{
+                    color: 'var(--fg-success)',
+                    fontWeight: 600,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
                   ● 응답 생성 중
                 </span>
               ) : (
-                <span className="mono" style={{ whiteSpace: 'nowrap' }}>{conversationId.slice(0, 8)}</span>
+                <span className="mono" style={{ whiteSpace: 'nowrap' }}>
+                  {conversationId.slice(0, 8)}
+                </span>
               )}
               {transcript?.projectName && (
-                <span className="nav-title-ellipsis">· {transcript.projectName}</span>
+                <span className="nav-title-ellipsis">
+                  · {transcript.projectName}
+                </span>
               )}
             </div>
           </div>
@@ -226,8 +380,8 @@ export function ConversationChatView({
             type="button"
             className={`btn btn-sm ${showTools ? 'btn-primary' : 'btn-ghost'}`}
             onClick={() => setShowTools((v) => !v)}
-            title="도구 호출 배지 표시/숨김"
-            aria-label="도구 호출 배지 표시/숨김"
+            title="도구 실행 내역 표시/숨김"
+            aria-label="도구 실행 내역 표시/숨김"
           >
             <Wrench size={13} />
             <span className="chat-tool-label">도구</span>
@@ -256,19 +410,55 @@ export function ConversationChatView({
         </div>
       </header>
 
-      <div className="chat-messages">
+      <div className="chat-messages-stage">
+        <div
+          ref={messagesRef}
+          className="chat-messages"
+          onScroll={handleMessagesScroll}
+        >
         {loading && !transcript ? (
-          <div className="empty-state">대화 내역을 불러오는 중...</div>
+          <div className="chat-answer">
+            <div className="chat-assistant-head">
+              <span className="chat-assistant-mini" aria-hidden="true">
+                <Sparkles size={13} />
+              </span>
+              <span className="chat-assistant-name">Antigravity</span>
+            </div>
+            <div className="chat-card">
+              <div className="chat-pulse-row">
+                <span className="chat-pulse" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <span className="chat-muted-small">대화 내역을 불러오는 중…</span>
+              </div>
+              <div className="chat-skeleton" style={{ width: '92%' }} />
+              <div className="chat-skeleton" style={{ width: '76%' }} />
+              <div className="chat-skeleton" style={{ width: '48%' }} />
+            </div>
+          </div>
         ) : visibleTurns.length === 0 ? (
-          <div className="empty-state">
-            {transcript?.hasTranscriptFile
-              ? '표시할 메시지가 없습니다.'
-              : '아직 대화가 비어 있습니다. 아래 입력창으로 첫 메시지를 보내보세요.'}
+          <div className="chat-card chat-empty-card">
+            <div className="chat-assistant-head" style={{ marginBottom: 8 }}>
+              <span className="chat-assistant-mini" aria-hidden="true">
+                <Sparkles size={13} />
+              </span>
+              <span className="chat-assistant-name">새 대화</span>
+            </div>
+            <p className="chat-p muted" style={{ margin: 0 }}>
+              {transcript?.hasTranscriptFile
+                ? '표시할 메시지가 없습니다.'
+                : '아직 대화가 비어 있습니다. 아래 입력창으로 첫 메시지를 보내보세요.'}
+            </p>
           </div>
         ) : (
           visibleTurns.map((turn: ChatTurn) => {
             const isUser = turn.role === 'user';
             const thinkingOpen = Boolean(expandedThinking[turn.stepIndex]);
+            const toolsOpen = Boolean(expandedTools[turn.stepIndex]);
+            const isRaw = Boolean(rawTurns[turn.stepIndex]);
+            const vote = votes[turn.stepIndex];
 
             if (isUser) {
               return (
@@ -277,100 +467,267 @@ export function ConversationChatView({
                   className="chat-bubble-row user"
                 >
                   <div className="chat-bubble user">{turn.text}</div>
-                  <div className="chat-meta">
-                    {turn.externalSender && <span>{turn.externalSender}</span>}
-                    {turn.timestamp && (
-                      <span>{formatRelativeTime(turn.timestamp)}</span>
-                    )}
-                  </div>
+                  {(turn.externalSender || turn.timestamp) && (
+                    <div className="chat-meta">
+                      {turn.externalSender && (
+                        <span className="chat-badge">{turn.externalSender}</span>
+                      )}
+                      {turn.timestamp && (
+                        <span>{formatRelativeTime(turn.timestamp)}</span>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             }
 
+            const hasTools =
+              showTools && turn.toolCalls && turn.toolCalls.length > 0;
+
             return (
-              <div
+              <article
                 key={`${turn.stepIndex}-${turn.role}`}
-                className="chat-bubble-row assistant"
+                className="chat-bubble-row assistant chat-answer"
               >
-                <div className="chat-assistant-wrap">
-                  <div className="chat-avatar" title={turn.model || 'Antigravity'}>
-                    <Sparkles size={14} />
-                  </div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    {turn.thinking && (
-                      <div style={{ marginBottom: 6 }}>
-                        <button
-                          type="button"
-                          className="pill"
-                          style={{ cursor: 'pointer' }}
-                          onClick={() =>
-                            setExpandedThinking((p) => ({
-                              ...p,
-                              [turn.stepIndex]: !thinkingOpen,
-                            }))
-                          }
-                        >
-                          {thinkingOpen ? (
-                            <ChevronDown size={12} />
-                          ) : (
-                            <ChevronRight size={12} />
-                          )}
-                          생각 과정
-                        </button>
-                        {thinkingOpen && (
-                          <pre
-                            className="code-block"
-                            style={{
-                              marginTop: 6,
-                              maxHeight: 170,
-                              fontSize: 11.5,
-                            }}
-                          >
-                            {turn.thinking}
-                          </pre>
-                        )}
+                <div className="chat-assistant-head">
+                  <span
+                    className="chat-assistant-mini"
+                    title={turn.model || 'Antigravity'}
+                    aria-hidden="true"
+                  >
+                    <Sparkles size={13} />
+                  </span>
+                  <span className="chat-assistant-name">
+                    {formatModelLabel(turn.model)}
+                  </span>
+                  {turn.timestamp && (
+                    <span className="chat-assistant-time">
+                      · {formatRelativeTime(turn.timestamp)}
+                    </span>
+                  )}
+                </div>
+
+                {turn.thinking && (
+                  <div className="chat-details chat-meta-accordion">
+                    <button
+                      type="button"
+                      className="chat-details-summary"
+                      aria-expanded={thinkingOpen}
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setExpandedThinking((p) => ({
+                          ...p,
+                          [turn.stepIndex]: !thinkingOpen,
+                        }));
+                      }}
+                    >
+                      <span className="chat-details-title">
+                        <BrainCircuit size={13} />
+                        <span>생각 과정</span>
+                        <span className="chat-badge mono">
+                          {turn.thinking.length.toLocaleString()}자
+                        </span>
+                      </span>
+                      <span className="chat-details-plus" aria-hidden="true">
+                        {thinkingOpen ? '−' : '+'}
+                      </span>
+                    </button>
+                    {thinkingOpen && (
+                      <div className="chat-details-body chat-thinking-body">
+                        <pre className="chat-thinking-pre">{turn.thinking}</pre>
                       </div>
                     )}
+                  </div>
+                )}
 
-                    {turn.text && (
-                      <div className="chat-bubble assistant">{turn.text}</div>
-                    )}
-
-                    {showTools &&
-                      turn.toolCalls &&
-                      turn.toolCalls.length > 0 && (
-                        <div className="chat-tools">
-                          {turn.toolCalls.map((tc, idx) => (
-                            <span key={idx} className="pill mono">
-                              <Wrench size={10} />
+                {hasTools && (
+                  <div className="chat-details chat-meta-accordion">
+                    <button
+                      type="button"
+                      className="chat-details-summary"
+                      aria-expanded={toolsOpen}
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setExpandedTools((p) => ({
+                          ...p,
+                          [turn.stepIndex]: !toolsOpen,
+                        }));
+                      }}
+                    >
+                      <span className="chat-details-title">
+                        <Wrench size={13} />
+                        <span>도구 {turn.toolCalls!.length}개 실행</span>
+                        <span className="chat-tool-preview-pills">
+                          {turn.toolCalls!.slice(0, 3).map((tc, idx) => (
+                            <span key={idx} className="chat-badge mono">
                               {tc.name}
                             </span>
                           ))}
+                          {turn.toolCalls!.length > 3 && (
+                            <span className="chat-badge mono">
+                              +{turn.toolCalls!.length - 3}
+                            </span>
+                          )}
+                        </span>
+                      </span>
+                      <span className="chat-details-plus" aria-hidden="true">
+                        {toolsOpen ? '−' : '+'}
+                      </span>
+                    </button>
+                    {toolsOpen && (
+                      <div className="chat-details-body">
+                        <div className="chat-timeline">
+                          {turn.toolCalls!.map((tc, idx) => {
+                            const argsPreview = formatToolArgsPreview(tc.args);
+                            return (
+                              <div key={idx} className="chat-step">
+                                <div className="chat-step-num mono">
+                                  {String(idx + 1).padStart(2, '0')}
+                                </div>
+                                <div className="chat-step-text">
+                                  <strong className="mono">{tc.name}</strong>
+                                  {argsPreview && (
+                                    <pre className="chat-tool-args-pre">
+                                      {argsPreview}
+                                    </pre>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
-                      )}
-
-                    <div className="chat-meta" style={{ marginTop: 6 }}>
-                      <span>{turn.model || 'Antigravity'}</span>
-                      {turn.timestamp && (
-                        <span>· {formatRelativeTime(turn.timestamp)}</span>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
-                </div>
-              </div>
+                )}
+
+                {turn.text &&
+                  (isRaw ? (
+                    <div className="chat-codebox" style={{ width: '100%' }}>
+                      <div className="chat-codehead">
+                        <span className="chat-code-lang">Markdown 원문</span>
+                      </div>
+                      <pre className="chat-code-pre chat-raw-pre">
+                        <code>{turn.text}</code>
+                      </pre>
+                    </div>
+                  ) : (
+                    <MarkdownResponse text={turn.text} onToast={onToast} />
+                  ))}
+
+                {turn.text && (
+                  <div className="chat-actions">
+                    <button
+                      type="button"
+                      className={copiedTurn === turn.stepIndex ? 'on' : undefined}
+                      title="답변 복사"
+                      aria-label="답변 복사"
+                      onClick={() =>
+                        void handleCopyAnswer(turn.stepIndex, turn.text)
+                      }
+                    >
+                      {copiedTurn === turn.stepIndex ? (
+                        <Check size={15} />
+                      ) : (
+                        <Copy size={15} />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className={vote === 'like' ? 'on' : undefined}
+                      title="좋아요"
+                      aria-label="좋아요"
+                      aria-pressed={vote === 'like'}
+                      onClick={() => handleVote(turn.stepIndex, 'like')}
+                    >
+                      <ThumbsUp size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className={vote === 'dislike' ? 'on' : undefined}
+                      title="싫어요"
+                      aria-label="싫어요"
+                      aria-pressed={vote === 'dislike'}
+                      onClick={() => handleVote(turn.stepIndex, 'dislike')}
+                    >
+                      <ThumbsDown size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className={isRaw ? 'on' : undefined}
+                      title={isRaw ? '서식 보기로 전환' : '마크다운 원문 보기'}
+                      aria-label="마크다운 원문 전환"
+                      aria-pressed={isRaw}
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setRawTurns((prev) => ({
+                          ...prev,
+                          [turn.stepIndex]: !isRaw,
+                        }));
+                      }}
+                    >
+                      <Code2 size={15} />
+                    </button>
+                    {lsConnected && (
+                      <button
+                        type="button"
+                        title="이 답변을 인용해 이어 묻기"
+                        aria-label="이 답변을 인용해 이어 묻기"
+                        onClick={() => handleQuoteTurn(turn.text)}
+                      >
+                        <CornerDownLeft size={15} />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </article>
             );
           })
         )}
+
         {isRunning && (
-          <div className="chat-bubble-row assistant">
-            <div className="typing-dots" aria-label="응답 생성 중">
-              <span />
-              <span />
-              <span />
+          <div className="chat-answer chat-generating">
+            <div className="chat-assistant-head">
+              <span className="chat-assistant-mini" aria-hidden="true">
+                <Sparkles size={13} />
+              </span>
+              <span className="chat-assistant-name">Antigravity</span>
+            </div>
+            <div className="chat-card">
+              <div className="chat-pulse-row">
+                <span className="chat-pulse" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <span className="chat-muted-small">답변을 작성하고 있습니다…</span>
+              </div>
+              <div className="chat-skeleton" style={{ width: '90%' }} />
+              <div className="chat-skeleton" style={{ width: '72%' }} />
+              <div className="chat-skeleton" style={{ width: '44%' }} />
             </div>
           </div>
         )}
-        <div ref={bottomRef} />
+          <div ref={bottomRef} />
+        </div>
+
+        {showScrollBottom && (
+          <div className="chat-scroll-bottom-wrap">
+            <button
+              type="button"
+              className="chat-scroll-bottom-btn"
+              aria-label="맨 아래로 이동"
+              title="맨 아래로 이동"
+              onClick={() => {
+                triggerHaptic('light');
+                bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+              }}
+            >
+              <ArrowDown size={15} />
+              <span>최신 답변</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {transcript?.liveTask && (

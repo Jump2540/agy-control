@@ -22,7 +22,14 @@ export function triggerHaptic(kind: HapticKind = 'light'): void {
       android.haptic(kind);
       return;
     }
-    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    const ua = (
+      navigator as unknown as { userActivation?: { hasBeenActive?: boolean } }
+    ).userActivation;
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.vibrate === 'function' &&
+      (ua === undefined || ua.hasBeenActive)
+    ) {
       const pattern =
         kind === 'error'
           ? [18, 35, 18]

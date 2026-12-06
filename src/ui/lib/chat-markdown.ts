@@ -1,0 +1,1395 @@
+/**
+ * Structured, XSS-safe Markdown AST parser and lightweight code tokenizer
+ * for Antigravity chat responses, aligned with the Chat UI Library gallery design.
+ */
+
+export type InlineNode =
+  | { type: 'text'; text: string }
+  | { type: 'strong'; children: InlineNode[] }
+  | { type: 'em'; children: InlineNode[] }
+  | { type: 'del'; children: InlineNode[] }
+  | { type: 'underline'; children: InlineNode[] }
+  | { type: 'code'; code: string }
+  | { type: 'kbd'; label: string }
+  | { type: 'math'; tex: string }
+  | { type: 'link'; label: InlineNode[]; href: string }
+  | { type: 'file'; label: string; path: string; lineRange?: string };
+
+export type TableAlign = 'left' | 'center' | 'right';
+
+export type CalloutKind = 'note' | 'tip' | 'important' | 'warning' | 'caution';
+
+export interface ListItemAst {
+  checked?: boolean;
+  children: InlineNode[];
+  subBlocks?: MarkdownBlock[];
+}
+
+export interface SourceLinkItem {
+  title: string;
+  href: string;
+  domain: string;
+  subtitle?: string;
+}
+
+export type MarkdownBlock =
+  | { type: 'heading'; level: 1 | 2 | 3 | 4; children: InlineNode[] }
+  | { type: 'paragraph'; children: InlineNode[] }
+  | { type: 'code'; language: string; code: string; unclosed?: boolean }
+  | {
+      type: 'table';
+      headers: InlineNode[][];
+      alignments: TableAlign[];
+      rows: InlineNode[][][];
+    }
+  | { type: 'list'; ordered: boolean; start: number; items: ListItemAst[] }
+  | { type: 'blockquote'; blocks: MarkdownBlock[] }
+  | {
+      type: 'callout';
+      kind: CalloutKind;
+      title: string;
+      blocks: MarkdownBlock[];
+    }
+  | {
+      type: 'details';
+      summary: string;
+      blocks: MarkdownBlock[];
+      defaultOpen?: boolean;
+    }
+  | { type: 'sources'; items: SourceLinkItem[] }
+  | { type: 'math'; tex: string }
+  | { type: 'hr' };
+
+export type CodeTokenKind =
+  | 'plain'
+  | 'kw'
+  | 'str'
+  | 'comment'
+  | 'num'
+  | 'prompt';
+
+export interface CodeToken {
+  kind: CodeTokenKind;
+  text: string;
+}
+
+export interface TokenizedCodeLine {
+  lineNumber: number;
+  diffKind?: 'add' | 'del' | 'hunk';
+  tokens: CodeToken[];
+}
+
+const CALLOUT_LABELS: Record<CalloutKind, string> = {
+  note: '참고',
+  tip: '팁',
+  important: '중요',
+  warning: '주의',
+  caution: '경고',
+};
+
+const CODE_KEYWORDS = new Set([
+  'as',
+  'async',
+  'await',
+  'break',
+  'case',
+  'catch',
+  'class',
+  'const',
+  'continue',
+  'default',
+  'def',
+  'delete',
+  'do',
+  'elif',
+  'else',
+  'enum',
+  'export',
+  'extends',
+  'false',
+  'False',
+  'finally',
+  'for',
+  'from',
+  'function',
+  'if',
+  'implements',
+  'import',
+  'in',
+  'instanceof',
+  'interface',
+  'is',
+  'lambda',
+  'let',
+  'match',
+  'new',
+  'None',
+  'not',
+  'null',
+  'of',
+  'or',
+  'package',
+  'pass',
+  'private',
+  'protected',
+  'public',
+  'raise',
+  'readonly',
+  'return',
+  'select',
+  'SELECT',
+  'FROM',
+  'WHERE',
+  'JOIN',
+  'static',
+  'struct',
+  'super',
+  'switch',
+  'this',
+  'throw',
+  'true',
+  'True',
+  'try',
+  'type',
+  'typeof',
+  'undefined',
+  'using',
+  'var',
+  'void',
+  'while',
+  'with',
+  'yield',
+]);
+
+/**
+ * Validates and classifies a Markdown link target.
+ * Rejects dangerous protocols like `javascript:` or `data:`.
+ */
+export function classifyHref(
+  rawHref: string,
+):
+  | { kind: 'external'; href: string; domain: string }
+  | { kind: 'hash'; href: string }
+  | { kind: 'file'; path: string; lineRange?: string }
+  | null {
+  const trimmed = rawHref.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith('#')) {
+    return { kind: 'hash', href: trimmed };
+  }
+
+  if (/^file:\/\//i.test(trimmed)) {
+    const withoutScheme = trimmed.replace(/^file:\/\/\/*/i, '');
+    const hashIdx = withoutScheme.indexOf('#');
+    const rawPath =
+      hashIdx >= 0 ? withoutScheme.slice(0, hashIdx) : withoutScheme;
+    const lineRange =
+      hashIdx >= 0 ? withoutScheme.slice(hashIdx + 1) : undefined;
+    let decodedPath = rawPath;
+    try {
+      decodedPath = decodeURIComponent(rawPath);
+    } catch {
+      // Keep undecoded path if percent sequence is literal
+    }
+    return {
+      kind: 'file',
+      path: decodedPath,
+      lineRange: lineRange || undefined,
+    };
+  }
+
+  if (/^(https?:|mailto:)/i.test(trimmed)) {
+    try {
+      const url = new URL(trimmed);
+      return {
+        kind: 'external',
+        href: url.href,
+        domain: url.hostname.replace(/^www\./, '') || trimmed,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Splits a Markdown table row into trimmed cell strings while respecting
+ * inline code spans and escaped pipes (`\|`).
+ */
+export function splitTableRow(line: string): string[] {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+
+  const cells: string[] = [];
+  let buf = '';
+  let inCode = false;
+
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '\\' && i + 1 < s.length && s[i + 1] === '|') {
+      buf += '|';
+      i += 1;
+      continue;
+    }
+    if (ch === '`') {
+      inCode = !inCode;
+      buf += ch;
+      continue;
+    }
+    if (ch === '|' && !inCode) {
+      cells.push(buf.trim());
+      buf = '';
+      continue;
+    }
+    buf += ch;
+  }
+  cells.push(buf.trim());
+  return cells;
+}
+
+function parseTableAlignments(line: string): TableAlign[] | null {
+  if (!line.includes('-')) return null;
+  const cells = splitTableRow(line);
+  if (cells.length === 0) return null;
+
+  const alignments: TableAlign[] = [];
+  for (const cell of cells) {
+    const trimmed = cell.trim();
+    if (!/^:?-{2,}:?$/.test(trimmed)) {
+      return null;
+    }
+    if (trimmed.startsWith(':') && trimmed.endsWith(':')) {
+      alignments.push('center');
+    } else if (trimmed.endsWith(':')) {
+      alignments.push('right');
+    } else {
+      alignments.push('left');
+    }
+  }
+  return alignments;
+}
+
+function isHorizontalRule(line: string): boolean {
+  const t = line.trim();
+  return /^(?:---+|===+|\*\*\*+|___+)$/.test(t) && !t.startsWith('=');
+}
+
+function matchHeading(
+  line: string,
+): { level: 1 | 2 | 3 | 4; text: string } | null {
+  const m = line.match(/^\s{0,3}(#{1,4})\s+(.*?)\s*#*$/);
+  if (!m) return null;
+  const level = Math.min(4, m[1].length) as 1 | 2 | 3 | 4;
+  return { level, text: m[2].trim() };
+}
+
+function matchListLine(line: string): {
+  indent: number;
+  ordered: boolean;
+  orderStart: number;
+  checked?: boolean;
+  text: string;
+} | null {
+  const unordered = line.match(/^(\s*)[-*+]\s+(.*)$/);
+  if (unordered) {
+    const indent = unordered[1].replace(/\t/g, '  ').length;
+    const rawText = unordered[2];
+    const check = rawText.match(/^\[( |x|X)\]\s+(.*)$/);
+    if (check) {
+      return {
+        indent,
+        ordered: false,
+        orderStart: 1,
+        checked: check[1].toLowerCase() === 'x',
+        text: check[2],
+      };
+    }
+    return { indent, ordered: false, orderStart: 1, text: rawText };
+  }
+
+  const ordered = line.match(/^(\s*)(\d+)[.)]\s+(.*)$/);
+  if (ordered) {
+    return {
+      indent: ordered[1].replace(/\t/g, '  ').length,
+      ordered: true,
+      orderStart: Number(ordered[2]) || 1,
+      text: ordered[3],
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Parses inline formatting constructs cleanly with zero HTML injection.
+ */
+export function parseInline(text: string, depth = 0): InlineNode[] {
+  if (!text) return [];
+  if (depth > 8) return [{ type: 'text', text }];
+
+  const nodes: InlineNode[] = [];
+  let i = 0;
+
+  const pushText = (chunk: string) => {
+    if (!chunk) return;
+    const last = nodes[nodes.length - 1];
+    if (last && last.type === 'text') {
+      last.text += chunk;
+    } else {
+      nodes.push({ type: 'text', text: chunk });
+    }
+  };
+
+  while (i < text.length) {
+    // Escaped punctuation
+    if (text[i] === '\\' && i + 1 < text.length) {
+      const next = text[i + 1];
+      if ('\\`*_{}[]()#+-.!|~$'.includes(next)) {
+        pushText(next);
+        i += 2;
+        continue;
+      }
+      // Inline LaTeX math \( ... \)
+      if (next === '(') {
+        const end = text.indexOf('\\)', i + 2);
+        if (end > i + 2) {
+          nodes.push({ type: 'math', tex: text.slice(i + 2, end).trim() });
+          i = end + 2;
+          continue;
+        }
+      }
+    }
+
+    // Inline code `...`
+    if (text[i] === '`') {
+      let tickCount = 0;
+      while (text[i + tickCount] === '`') tickCount += 1;
+      const fence = '`'.repeat(tickCount);
+      const end = text.indexOf(fence, i + tickCount);
+      if (end > i + tickCount) {
+        const rawCode = text.slice(i + tickCount, end).trim();
+        nodes.push({ type: 'code', code: rawCode });
+        i = end + tickCount;
+        continue;
+      }
+    }
+
+    // Markdown links [label](href) or ![alt](href)
+    if (
+      text[i] === '[' ||
+      (text[i] === '!' && i + 1 < text.length && text[i + 1] === '[')
+    ) {
+      const isImage = text[i] === '!';
+      const bracketStart = isImage ? i + 1 : i;
+      const closeBracket = findMatchingBracket(text, bracketStart);
+      if (
+        closeBracket > bracketStart &&
+        text[closeBracket + 1] === '('
+      ) {
+        const closeParen = findMatchingParen(text, closeBracket + 1);
+        if (closeParen > closeBracket + 1) {
+          const labelStr = text.slice(bracketStart + 1, closeBracket);
+          const hrefStr = text
+            .slice(closeBracket + 2, closeParen)
+            .replace(/\s+"[^"]*"$/, '')
+            .trim();
+          const target = classifyHref(hrefStr);
+          if (target?.kind === 'file') {
+            nodes.push({
+              type: 'file',
+              label: labelStr || target.path.split(/[\\/]/).pop() || target.path,
+              path: target.path,
+              lineRange: target.lineRange,
+            });
+            i = closeParen + 1;
+            continue;
+          }
+          if (target?.kind === 'external' || target?.kind === 'hash') {
+            nodes.push({
+              type: 'link',
+              label: parseInline(labelStr || target.href, depth + 1),
+              href: target.href,
+            });
+            i = closeParen + 1;
+            continue;
+          }
+          // Non-safe link falls back cleanly to plain label text
+          nodes.push(...parseInline(labelStr, depth + 1));
+          i = closeParen + 1;
+          continue;
+        }
+      }
+    }
+
+    // Bare https:// or http:// URLs
+    if (
+      (text.startsWith('https://', i) || text.startsWith('http://', i)) &&
+      (i === 0 || /[\s(>[{'"`]/.test(text[i - 1]))
+    ) {
+      const urlMatch = text.slice(i).match(/^https?:\/\/[^\s<>()]+/);
+      if (urlMatch) {
+        let rawUrl = urlMatch[0];
+        let trailing = '';
+        while (/[.,;:!?'"\]]$/.test(rawUrl)) {
+          trailing = rawUrl.slice(-1) + trailing;
+          rawUrl = rawUrl.slice(0, -1);
+        }
+        const classified = classifyHref(rawUrl);
+        if (classified?.kind === 'external') {
+          nodes.push({
+            type: 'link',
+            label: [{ type: 'text', text: classified.href }],
+            href: classified.href,
+          });
+          i += rawUrl.length;
+          continue;
+        }
+      }
+    }
+
+    // Inline math $...$ (heuristic skips prices like $100 or $19.99)
+    if (text[i] === '$' && text[i + 1] !== '$' && text[i + 1] !== ' ') {
+      const end = text.indexOf('$', i + 1);
+      if (end > i + 1 && !text.slice(i + 1, end).includes('\n')) {
+        const inner = text.slice(i + 1, end);
+        const looksLikeCurrency = /^\d[\d,._]*$/.test(inner.trim());
+        const endsWithSpace = /\s$/.test(inner);
+        if (!looksLikeCurrency && !endsWithSpace) {
+          nodes.push({ type: 'math', tex: inner.trim() });
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+
+    // Simple safe HTML inline tags: <kbd>...</kbd> and <u>...</u>
+    if (text.startsWith('<kbd>', i)) {
+      const end = text.indexOf('</kbd>', i + 5);
+      if (end > i + 5) {
+        nodes.push({ type: 'kbd', label: text.slice(i + 5, end).trim() });
+        i = end + 6;
+        continue;
+      }
+    }
+    if (text.startsWith('<u>', i)) {
+      const end = text.indexOf('</u>', i + 3);
+      if (end > i + 3) {
+        nodes.push({
+          type: 'underline',
+          children: parseInline(text.slice(i + 3, end), depth + 1),
+        });
+        i = end + 4;
+        continue;
+      }
+    }
+
+    // Bold+Italic ***...*** or ___...___
+    if (text.startsWith('***', i) || text.startsWith('___', i)) {
+      const marker = text.slice(i, i + 3);
+      const end = text.indexOf(marker, i + 3);
+      if (end > i + 3) {
+        nodes.push({
+          type: 'strong',
+          children: [
+            {
+              type: 'em',
+              children: parseInline(text.slice(i + 3, end), depth + 1),
+            },
+          ],
+        });
+        i = end + 3;
+        continue;
+      }
+    }
+
+    // Bold **...** or __...__
+    if (text.startsWith('**', i) || text.startsWith('__', i)) {
+      const marker = text.slice(i, i + 2);
+      const end = findClosingDoubleMarker(text, marker, i + 2);
+      if (end > i + 2) {
+        nodes.push({
+          type: 'strong',
+          children: parseInline(text.slice(i + 2, end), depth + 1),
+        });
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // Strikethrough ~~...~~
+    if (text.startsWith('~~', i)) {
+      const end = text.indexOf('~~', i + 2);
+      if (end > i + 2) {
+        nodes.push({
+          type: 'del',
+          children: parseInline(text.slice(i + 2, end), depth + 1),
+        });
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // Italic *...* or _..._ (avoid snake_case underscores inside words)
+    if (
+      (text[i] === '*' || text[i] === '_') &&
+      text[i + 1] &&
+      !/\s/.test(text[i + 1])
+    ) {
+      const marker = text[i];
+      const prevChar = i > 0 ? text[i - 1] : ' ';
+      const allowOpen =
+        marker === '*' || /[\s([{'"]/.test(prevChar);
+      if (allowOpen) {
+        const end = findClosingSingleMarker(text, marker, i + 1);
+        if (end > i + 1) {
+          nodes.push({
+            type: 'em',
+            children: parseInline(text.slice(i + 1, end), depth + 1),
+          });
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+
+    // Consume until next special token start
+    let nextSpecial = i + 1;
+    while (
+      nextSpecial < text.length &&
+      !'\\`[!*$~_<h'.includes(text[nextSpecial])
+    ) {
+      nextSpecial += 1;
+    }
+    pushText(text.slice(i, nextSpecial));
+    i = nextSpecial;
+  }
+
+  return nodes;
+}
+
+function findMatchingBracket(text: string, openIdx: number): number {
+  let depth = 0;
+  for (let i = openIdx; i < text.length; i += 1) {
+    if (text[i] === '\\') {
+      i += 1;
+      continue;
+    }
+    if (text[i] === '[') depth += 1;
+    else if (text[i] === ']') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function findMatchingParen(text: string, openIdx: number): number {
+  let depth = 0;
+  for (let i = openIdx; i < text.length; i += 1) {
+    if (text[i] === '\\') {
+      i += 1;
+      continue;
+    }
+    if (text[i] === '(') depth += 1;
+    else if (text[i] === ')') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function findClosingDoubleMarker(
+  text: string,
+  marker: string,
+  startIdx: number,
+): number {
+  let pos = startIdx;
+  while (pos < text.length) {
+    const found = text.indexOf(marker, pos);
+    if (found === -1) return -1;
+    if (text[found - 1] !== '\\' && !/\s/.test(text[found - 1])) {
+      return found;
+    }
+    pos = found + 1;
+  }
+  return -1;
+}
+
+function findClosingSingleMarker(
+  text: string,
+  marker: string,
+  startIdx: number,
+): number {
+  for (let i = startIdx; i < text.length; i += 1) {
+    if (text[i] === '\\') {
+      i += 1;
+      continue;
+    }
+    if (text[i] === '`') {
+      const endCode = text.indexOf('`', i + 1);
+      if (endCode > i) {
+        i = endCode;
+        continue;
+      }
+    }
+    if (text[i] === marker && text[i + 1] !== marker) {
+      if (/\s/.test(text[i - 1])) continue;
+      if (
+        marker === '_' &&
+        i + 1 < text.length &&
+        /[a-zA-Z0-9]/.test(text[i + 1])
+      ) {
+        continue;
+      }
+      return i;
+    }
+  }
+  return -1;
+}
+
+function tryPromoteSourceList(items: ListItemAst[]): SourceLinkItem[] | null {
+  if (items.length < 2) return null;
+  const sources: SourceLinkItem[] = [];
+
+  for (const item of items) {
+    if (item.checked !== undefined || (item.subBlocks && item.subBlocks.length > 0)) {
+      return null;
+    }
+    const meaningful = item.children.filter(
+      (n) => !(n.type === 'text' && !n.text.trim()),
+    );
+    if (meaningful.length === 0) return null;
+
+    const first = meaningful[0];
+    if (first.type !== 'link') return null;
+    const classified = classifyHref(first.href);
+    if (!classified || classified.kind !== 'external') return null;
+
+    let subtitle: string | undefined;
+    if (meaningful.length > 1) {
+      const restText = meaningful
+        .slice(1)
+        .map((n) => inlineNodesToPlainText([n]))
+        .join('')
+        .replace(/^[\s\-–—:·|]+/, '')
+        .trim();
+      if (restText.length > 90) return null;
+      if (restText) subtitle = restText;
+    }
+
+    const title = inlineNodesToPlainText(first.label).trim() || classified.domain;
+    sources.push({
+      title,
+      href: classified.href,
+      domain: classified.domain,
+      subtitle,
+    });
+  }
+
+  return sources;
+}
+
+export function inlineNodesToPlainText(nodes: InlineNode[]): string {
+  return nodes
+    .map((n) => {
+      switch (n.type) {
+        case 'text':
+          return n.text;
+        case 'code':
+          return n.code;
+        case 'kbd':
+          return n.label;
+        case 'math':
+          return n.tex;
+        case 'file':
+          return n.label;
+        case 'link':
+          return inlineNodesToPlainText(n.label);
+        case 'strong':
+        case 'em':
+        case 'del':
+        case 'underline':
+          return inlineNodesToPlainText(n.children);
+      }
+    })
+    .join('');
+}
+
+/**
+ * Parses full Markdown response text into typed blocks ready for React rendering.
+ */
+export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
+  const normalized = rawText.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const blocks: MarkdownBlock[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Skip blank lines
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+
+    // Fenced code blocks (``` or ~~~ with dynamic fence length)
+    const fenceMatch = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
+    if (fenceMatch) {
+      const fenceChar = fenceMatch[1][0];
+      const fenceLen = fenceMatch[1].length;
+      const language = fenceMatch[2].trim().split(/\s+/)[0] || '';
+      const codeLines: string[] = [];
+      let closed = false;
+      i += 1;
+      while (i < lines.length) {
+        const closeMatch = lines[i].match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
+        if (
+          closeMatch &&
+          closeMatch[1][0] === fenceChar &&
+          closeMatch[1].length >= fenceLen
+        ) {
+          closed = true;
+          i += 1;
+          break;
+        }
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      blocks.push({
+        type: 'code',
+        language,
+        code: codeLines.join('\n'),
+        ...(closed ? {} : { unclosed: true }),
+      });
+      continue;
+    }
+
+    // HTML <details><summary>...</summary>...</details> collapsible block
+    const detailsOpenMatch = line.match(/^\s*<details(\s+open)?\s*>\s*$/i);
+    if (detailsOpenMatch) {
+      const defaultOpen = Boolean(detailsOpenMatch[1]);
+      let summary = '세부 정보';
+      const innerLines: string[] = [];
+      let j = i + 1;
+      let foundClose = false;
+      while (j < lines.length) {
+        if (/^\s*<\/details>\s*$/i.test(lines[j])) {
+          foundClose = true;
+          j += 1;
+          break;
+        }
+        const sumMatch = lines[j].match(/^\s*<summary>(.*?)<\/summary>\s*$/i);
+        if (sumMatch && innerLines.length === 0) {
+          summary = sumMatch[1].trim() || summary;
+        } else {
+          innerLines.push(lines[j]);
+        }
+        j += 1;
+      }
+      if (foundClose) {
+        blocks.push({
+          type: 'details',
+          summary,
+          defaultOpen,
+          blocks: parseMarkdownBlocks(innerLines.join('\n')),
+        });
+        i = j;
+        continue;
+      }
+    }
+
+    // Display Math block $$ ... $$ or \[ ... \]
+    const trimmedLine = line.trim();
+    if (trimmedLine.startsWith('$$') || trimmedLine.startsWith('\\[')) {
+      const isDollar = trimmedLine.startsWith('$$');
+      const endToken = isDollar ? '$$' : '\\]';
+      const firstBody = trimmedLine.slice(2);
+      if (firstBody.includes(endToken) && firstBody.indexOf(endToken) >= 0) {
+        const idx = firstBody.indexOf(endToken);
+        const tex = firstBody.slice(0, idx).trim();
+        if (tex) {
+          blocks.push({ type: 'math', tex });
+          i += 1;
+          continue;
+        }
+      } else {
+        const mathLines: string[] = [];
+        if (firstBody.trim()) mathLines.push(firstBody);
+        let j = i + 1;
+        let closedMath = false;
+        while (j < lines.length) {
+          const endIdx = lines[j].indexOf(endToken);
+          if (endIdx >= 0) {
+            const before = lines[j].slice(0, endIdx).trim();
+            if (before) mathLines.push(before);
+            closedMath = true;
+            j += 1;
+            break;
+          }
+          mathLines.push(lines[j]);
+          j += 1;
+        }
+        if (closedMath) {
+          blocks.push({ type: 'math', tex: mathLines.join('\n').trim() });
+          i = j;
+          continue;
+        }
+      }
+    }
+
+    // Heading (# .. ####)
+    const heading = matchHeading(line);
+    if (heading) {
+      blocks.push({
+        type: 'heading',
+        level: heading.level,
+        children: parseInline(heading.text),
+      });
+      i += 1;
+      continue;
+    }
+
+    // Horizontal rule
+    if (isHorizontalRule(line)) {
+      blocks.push({ type: 'hr' });
+      i += 1;
+      continue;
+    }
+
+    // Blockquote / GitHub Alert Callout (> ...)
+    if (/^\s{0,3}>/.test(line)) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && /^\s{0,3}>/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^\s{0,3}>\s?/, ''));
+        i += 1;
+      }
+      const firstLine = quoteLines[0]?.trim() ?? '';
+      const alertMatch = firstLine.match(
+        /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i,
+      );
+      if (alertMatch) {
+        const kind = alertMatch[1].toLowerCase() as CalloutKind;
+        const customTitle = alertMatch[2]?.trim();
+        const bodyLines = quoteLines.slice(1);
+        blocks.push({
+          type: 'callout',
+          kind,
+          title: customTitle || CALLOUT_LABELS[kind],
+          blocks: parseMarkdownBlocks(bodyLines.join('\n')),
+        });
+      } else {
+        blocks.push({
+          type: 'blockquote',
+          blocks: parseMarkdownBlocks(quoteLines.join('\n')),
+        });
+      }
+      continue;
+    }
+
+    // GFM Table (Header row + separator row)
+    if (
+      line.includes('|') &&
+      i + 1 < lines.length &&
+      parseTableAlignments(lines[i + 1])
+    ) {
+      const alignments = parseTableAlignments(lines[i + 1])!;
+      const rawHeaders = splitTableRow(line);
+      const colCount = Math.max(alignments.length, rawHeaders.length);
+      const headers = Array.from({ length: colCount }, (_, idx) =>
+        parseInline(rawHeaders[idx] ?? ''),
+      );
+      const normAlignments = Array.from(
+        { length: colCount },
+        (_, idx) => alignments[idx] ?? 'left',
+      );
+      i += 2;
+      const rows: InlineNode[][][] = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        lines[i].includes('|') &&
+        !matchHeading(lines[i])
+      ) {
+        const rawRow = splitTableRow(lines[i]);
+        rows.push(
+          Array.from({ length: colCount }, (_, idx) =>
+            parseInline(rawRow[idx] ?? ''),
+          ),
+        );
+        i += 1;
+      }
+      blocks.push({
+        type: 'table',
+        headers,
+        alignments: normAlignments,
+        rows,
+      });
+      continue;
+    }
+
+    // Ordered / Unordered / Task Checklist
+    const firstList = matchListLine(line);
+    if (firstList) {
+      const rootOrdered = firstList.ordered;
+      const rootStart = firstList.orderStart;
+      const baseIndent = firstList.indent;
+      const items: ListItemAst[] = [];
+
+      while (i < lines.length) {
+        const curMatch = matchListLine(lines[i]);
+        if (
+          curMatch &&
+          curMatch.indent <= baseIndent + 1 &&
+          curMatch.ordered === rootOrdered
+        ) {
+          const item: ListItemAst = {
+            ...(curMatch.checked !== undefined
+              ? { checked: curMatch.checked }
+              : {}),
+            children: parseInline(curMatch.text),
+          };
+          i += 1;
+
+          // Gather nested/indented continuation lines belonging to this list item
+          const subLines: string[] = [];
+          while (i < lines.length) {
+            const subLine = lines[i];
+            if (!subLine.trim()) {
+              // Look ahead to see if another item or indented sub-block continues
+              if (
+                i + 1 < lines.length &&
+                (matchListLine(lines[i + 1]) || /^\s{2,}/.test(lines[i + 1]))
+              ) {
+                i += 1;
+                if (subLines.length > 0) subLines.push('');
+                continue;
+              }
+              break;
+            }
+            const nextTop = matchListLine(subLine);
+            if (nextTop && nextTop.indent <= baseIndent + 1) {
+              break;
+            }
+            const isIndented = /^\s{2,}/.test(subLine) || (nextTop && nextTop.indent > baseIndent + 1);
+            if (!isIndented) {
+              // Soft-wrap continuation line if not starting a new block
+              if (
+                !/^\s{0,3}(?:#{1,4}\s|>|```|~~~|\$\$)/.test(subLine) &&
+                !isHorizontalRule(subLine) &&
+                subLines.length === 0
+              ) {
+                item.children = parseInline(
+                  `${inlineNodesToPlainText(item.children)} ${subLine.trim()}`,
+                );
+                i += 1;
+                continue;
+              }
+              break;
+            }
+            subLines.push(subLine.replace(/^\s{2,4}/, ''));
+            i += 1;
+          }
+
+          if (subLines.length > 0) {
+            item.subBlocks = parseMarkdownBlocks(subLines.join('\n'));
+          }
+          items.push(item);
+          continue;
+        }
+        break;
+      }
+
+      if (!rootOrdered) {
+        const sources = tryPromoteSourceList(items);
+        if (sources) {
+          blocks.push({ type: 'sources', items: sources });
+          continue;
+        }
+      }
+
+      blocks.push({
+        type: 'list',
+        ordered: rootOrdered,
+        start: rootStart,
+        items,
+      });
+      continue;
+    }
+
+    // Paragraph (accumulates until next block boundary)
+    const paraLines: string[] = [line];
+    i += 1;
+    while (i < lines.length) {
+      const next = lines[i];
+      if (
+        !next.trim() ||
+        /^\s{0,3}(?:```|~~~|>|<details(\s+open)?>)/i.test(next) ||
+        next.trim().startsWith('$$') ||
+        next.trim().startsWith('\\[') ||
+        matchHeading(next) ||
+        isHorizontalRule(next) ||
+        matchListLine(next) ||
+        (next.includes('|') &&
+          i + 1 < lines.length &&
+          Boolean(parseTableAlignments(lines[i + 1])))
+      ) {
+        break;
+      }
+      paraLines.push(next);
+      i += 1;
+    }
+
+    blocks.push({
+      type: 'paragraph',
+      children: parseInline(paraLines.join('\n')),
+    });
+  }
+
+  return blocks;
+}
+
+const SUPERSCRIPT_MAP: Record<string, string> = {
+  '0': '⁰',
+  '1': '¹',
+  '2': '²',
+  '3': '³',
+  '4': '⁴',
+  '5': '⁵',
+  '6': '⁶',
+  '7': '⁷',
+  '8': '⁸',
+  '9': '⁹',
+  '+': '⁺',
+  '-': '⁻',
+  n: 'ⁿ',
+  i: 'ⁱ',
+};
+
+const SUBSCRIPT_MAP: Record<string, string> = {
+  '0': '₀',
+  '1': '₁',
+  '2': '₂',
+  '3': '₃',
+  '4': '₄',
+  '5': '₅',
+  '6': '₆',
+  '7': '₇',
+  '8': '₈',
+  '9': '₉',
+  '+': '₊',
+  '-': '₋',
+};
+
+/**
+ * Formats lightweight LaTeX expressions into clean readable Unicode math typography
+ * without needing a heavy runtime typesetting library.
+ */
+export function formatMathForDisplay(tex: string): string {
+  let out = tex
+    .replace(/\\qquad/g, '    ')
+    .replace(/\\quad/g, '  ')
+    .replace(/\\[,;:!]/g, ' ')
+    .replace(/\\cdot/g, '·')
+    .replace(/\\times/g, '×')
+    .replace(/\\div/g, '÷')
+    .replace(/\\pm/g, '±')
+    .replace(/\\approx/g, '≈')
+    .replace(/\\neq|\\ne/g, '≠')
+    .replace(/\\leq|\\le/g, '≤')
+    .replace(/\\geq|\\ge/g, '≥')
+    .replace(/\\rightarrow|\\to/g, '→')
+    .replace(/\\leftarrow/g, '←')
+    .replace(/\\Rightarrow/g, '⇒')
+    .replace(/\\infty/g, '∞')
+    .replace(/\\sum/g, '∑')
+    .replace(/\\prod/g, '∏')
+    .replace(/\\sqrt/g, '√')
+    .replace(/\\alpha/g, 'α')
+    .replace(/\\beta/g, 'β')
+    .replace(/\\gamma/g, 'γ')
+    .replace(/\\delta/g, 'δ')
+    .replace(/\\theta/g, 'θ')
+    .replace(/\\lambda/g, 'λ')
+    .replace(/\\mu/g, 'μ')
+    .replace(/\\pi/g, 'π')
+    .replace(/\\sigma/g, 'σ')
+    .replace(/\\omega/g, 'ω')
+    .replace(/\\Delta/g, 'Δ')
+    .replace(/\\Sigma/g, 'Σ')
+    .replace(/\\Omega/g, 'Ω')
+    .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)');
+
+  out = out.replace(/\^(?:\{([^{}]+)\}|([0-9ni+-]))/g, (_m, grp, single) => {
+    const raw = (grp ?? single ?? '') as string;
+    const mapped = [...raw].map((ch) => SUPERSCRIPT_MAP[ch] ?? '');
+    return mapped.every(Boolean) ? mapped.join('') : `^${raw}`;
+  });
+
+  out = out.replace(/_(?:\{([^{}]+)\}|([0-9+-]))/g, (_m, grp, single) => {
+    const raw = (grp ?? single ?? '') as string;
+    const mapped = [...raw].map((ch) => SUBSCRIPT_MAP[ch] ?? '');
+    return mapped.every(Boolean) ? mapped.join('') : `_${raw}`;
+  });
+
+  return out.replace(/\s{3,}/g, '   ').trim();
+}
+
+/**
+ * Formats a code language slug into a clean gallery header label.
+ */
+export function formatCodeLanguageLabel(lang: string): string {
+  const clean = lang.trim().toLowerCase();
+  const map: Record<string, string> = {
+    ts: 'TypeScript',
+    tsx: 'TypeScript JSX',
+    js: 'JavaScript',
+    jsx: 'JavaScript JSX',
+    py: 'Python',
+    python: 'Python',
+    bash: 'Terminal / bash',
+    sh: 'Terminal / sh',
+    zsh: 'Terminal / zsh',
+    powershell: 'PowerShell',
+    ps1: 'PowerShell',
+    cmd: 'Command',
+    json: 'JSON',
+    yaml: 'YAML',
+    yml: 'YAML',
+    css: 'CSS',
+    html: 'HTML',
+    sql: 'SQL',
+    md: 'Markdown',
+    markdown: 'Markdown',
+    diff: 'Diff',
+    mermaid: 'Mermaid Diagram',
+    txt: 'Plain Text',
+    text: 'Plain Text',
+  };
+  if (!clean) return 'Code';
+  return map[clean] || clean.toUpperCase();
+}
+
+/**
+ * Extracts node labels from simple Mermaid flowcharts (`A --> B`, `A[Label] --> B(Next)`)
+ * so the UI can display an instant visual gallery `.flow` pipeline.
+ */
+export function extractMermaidFlowNodes(source: string): string[] {
+  const nodes: string[] = [];
+  const seen = new Set<string>();
+  const labels = new Map<string, string>();
+
+  const cleanLabel = (raw: string) =>
+    raw
+      .replace(/^[["'({]+/, '')
+      .replace(/[\]"')}]+$/, '')
+      .replace(/^"(.*)"$/, '$1')
+      .trim();
+
+  for (const line of source.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (
+      !trimmed ||
+      trimmed.startsWith('%%') ||
+      /^(?:flowchart|graph|sequenceDiagram|stateDiagram|classDiagram|erDiagram|subgraph|end|style|classDef)\b/i.test(
+        trimmed,
+      )
+    ) {
+      continue;
+    }
+
+    // Collect node definitions A[Label] / A("Label")
+    const defRegex = /\b([A-Za-z0-9_]+)\s*(?:\["([^"]+)"\]|\[([^\]]+)\]|\("([^"]+)"\)|\(([^)]+)\))/g;
+    let dm: RegExpExecArray | null;
+    while ((dm = defRegex.exec(trimmed)) !== null) {
+      const id = dm[1];
+      const lbl = cleanLabel(dm[2] || dm[3] || dm[4] || dm[5] || id);
+      if (lbl) labels.set(id, lbl);
+    }
+
+    // Collect edge chains A --> B --> C
+    const parts = trimmed.split(/\s*(?:-->|==>|-.->|->)\s*(?:\|[^|]*\|\s*)?/);
+    if (parts.length >= 2) {
+      for (const p of parts) {
+        const idMatch = p.trim().match(/^([A-Za-z0-9_]+)/);
+        if (!idMatch) continue;
+        const id = idMatch[1];
+        const label = labels.get(id) || cleanLabel(p.trim()) || id;
+        if (label && !seen.has(id)) {
+          seen.add(id);
+          nodes.push(label);
+        }
+      }
+    }
+  }
+
+  return nodes.slice(0, 12);
+}
+
+/**
+ * Lightweight, zero-dependency syntax tokenizer matching the Chat UI gallery colors.
+ */
+export function tokenizeCodeLines(
+  code: string,
+  language: string,
+): TokenizedCodeLine[] {
+  const lang = language.trim().toLowerCase();
+  const isDiff = lang === 'diff';
+  const isShell = ['bash', 'sh', 'zsh', 'shell', 'powershell', 'ps1', 'cmd'].includes(
+    lang,
+  );
+  const lines = code.split('\n');
+  let inBlockComment = false;
+
+  return lines.map((line, index) => {
+    const lineNumber = index + 1;
+
+    if (isDiff) {
+      if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) {
+        return {
+          lineNumber,
+          diffKind: 'hunk',
+          tokens: [{ kind: 'kw', text: line }],
+        };
+      }
+      if (line.startsWith('+')) {
+        return {
+          lineNumber,
+          diffKind: 'add',
+          tokens: [{ kind: 'str', text: line }],
+        };
+      }
+      if (line.startsWith('-')) {
+        return {
+          lineNumber,
+          diffKind: 'del',
+          tokens: [{ kind: 'plain', text: line }],
+        };
+      }
+    }
+
+    const tokens: CodeToken[] = [];
+    const pushToken = (kind: CodeTokenKind, text: string) => {
+      if (!text) return;
+      const last = tokens[tokens.length - 1];
+      if (last && last.kind === kind) {
+        last.text += text;
+      } else {
+        tokens.push({ kind, text });
+      }
+    };
+
+    let pos = 0;
+
+    if (isShell) {
+      const promptMatch = line.match(/^(\s*(?:\$|PS>|>))\s+/);
+      if (promptMatch) {
+        pushToken('prompt', promptMatch[0]);
+        pos = promptMatch[0].length;
+      }
+    }
+
+    while (pos < line.length) {
+      if (inBlockComment) {
+        const endIdx = line.indexOf('*/', pos);
+        if (endIdx === -1) {
+          pushToken('comment', line.slice(pos));
+          pos = line.length;
+        } else {
+          pushToken('comment', line.slice(pos, endIdx + 2));
+          pos = endIdx + 2;
+          inBlockComment = false;
+        }
+        continue;
+      }
+
+      // Line comments (// or #)
+      if (line.startsWith('//', pos)) {
+        pushToken('comment', line.slice(pos));
+        break;
+      }
+      if (
+        line[pos] === '#' &&
+        (lang === 'py' ||
+          lang === 'python' ||
+          isShell ||
+          lang === 'yaml' ||
+          lang === 'yml' ||
+          pos === 0 ||
+          /\s/.test(line[pos - 1]))
+      ) {
+        pushToken('comment', line.slice(pos));
+        break;
+      }
+
+      // Block comments /* ... */
+      if (line.startsWith('/*', pos)) {
+        const endIdx = line.indexOf('*/', pos + 2);
+        if (endIdx === -1) {
+          pushToken('comment', line.slice(pos));
+          inBlockComment = true;
+          break;
+        }
+        pushToken('comment', line.slice(pos, endIdx + 2));
+        pos = endIdx + 2;
+        continue;
+      }
+
+      // Strings ("...", '...', `...`)
+      const ch = line[pos];
+      if (ch === '"' || ch === "'" || ch === '`') {
+        let end = pos + 1;
+        while (end < line.length) {
+          if (line[end] === '\\') {
+            end += 2;
+            continue;
+          }
+          if (line[end] === ch) {
+            end += 1;
+            break;
+          }
+          end += 1;
+        }
+        pushToken('str', line.slice(pos, end));
+        pos = end;
+        continue;
+      }
+
+      // Numbers
+      if (
+        /[0-9]/.test(ch) &&
+        (pos === 0 || !/[a-zA-Z0-9_$]/.test(line[pos - 1]))
+      ) {
+        const numMatch = line
+          .slice(pos)
+          .match(/^(?:0x[0-9a-fA-F_]+|[0-9][0-9_]*(?:\.[0-9_]+)?)/);
+        if (numMatch) {
+          pushToken('num', numMatch[0]);
+          pos += numMatch[0].length;
+          continue;
+        }
+      }
+
+      // Identifiers & Keywords
+      if (/[a-zA-Z_$]/.test(ch)) {
+        const wordMatch = line.slice(pos).match(/^[a-zA-Z_$][a-zA-Z0-9_$]*/);
+        if (wordMatch) {
+          const word = wordMatch[0];
+          pushToken(CODE_KEYWORDS.has(word) ? 'kw' : 'plain', word);
+          pos += word.length;
+          continue;
+        }
+      }
+
+      pushToken('plain', ch);
+      pos += 1;
+    }
+
+    return { lineNumber, tokens };
+  });
+}

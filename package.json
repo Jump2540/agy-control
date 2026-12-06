@@ -1,6 +1,6 @@
 {
   "name": "agy-control",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "description": "Antigravity Management System — MCP App plugin for conversations, customizations, automations, orchestration, and project governance",
   "private": true,
   "type": "module",
@@ -15,7 +15,7 @@
     "app": "node scripts/launch-app.mjs",
     "build:apk": "node scripts/build-apk.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test --test-concurrency=1 tests/server.test.ts tests/accounts.test.ts tests/runtimes.test.ts tests/workers.test.ts",
+    "test": "tsx --test --test-concurrency=1 tests/server.test.ts tests/accounts.test.ts tests/runtimes.test.ts tests/workers.test.ts tests/chat-markdown.test.ts",
     "deploy": "node scripts/deploy-plugin.mjs"
   },
   "dependencies": {
