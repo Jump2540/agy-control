@@ -35,6 +35,7 @@ import type {
   AllAccountsQuotaSummary,
   ConversationItem,
   ConversationListResult,
+  ConversationLiveTask,
   CustomizationsInventory,
   IntegrationsData,
   OrchestrationData,
@@ -87,6 +88,7 @@ import {
   type AppNotificationEntry,
   type AppNotificationPermission,
   type AppNotificationPrefs,
+  buildLiveProgressPayload,
   checkLowQuotaNotification,
   consumePendingAndroidNavTarget,
   fireOsNotification,
@@ -94,14 +96,19 @@ import {
   getNotifPromptDismissed,
   loadNotificationFeed,
   loadNotificationPrefs,
+  loadPinnedProgressIds,
   mapSseEventToNotification,
+  pinOsLiveProgress,
   requestAppNotificationPermission,
   saveNotificationFeed,
   saveNotificationPrefs,
+  savePinnedProgressIds,
   setNotifPromptDismissed,
   shouldSendOsPopupForEntry,
   syncAndroidNotificationConfig,
   triggerNotificationFeedback,
+  unpinOsLiveProgress,
+  updateOsLiveProgress,
 } from './notifications.js';
 import {
   AccountAvatar,
@@ -1433,6 +1440,16 @@ function DashboardWorkspace({
     loadNotificationFeed(),
   );
   const [notifModalOpen, setNotifModalOpen] = useState(false);
+  const [pinnedProgressIds, setPinnedProgressIds] = useState<string[]>(() =>
+    loadPinnedProgressIds(),
+  );
+  const [activeChatLiveTask, setActiveChatLiveTask] = useState<{
+    conversationId: string;
+    title?: string;
+    liveTask: ConversationLiveTask | null;
+    isRunning?: boolean;
+  } | null>(null);
+  const lastProgressSigRef = useRef<Map<string, string>>(new Map());
   const lastNotifiedSseIdRef = useRef<string | null>(null);
   const lastLowQuotaKeyRef = useRef<string | null>(null);
   const notifiedUpdateVerRef = useRef<string | null>(null);
@@ -1478,6 +1495,55 @@ function DashboardWorkspace({
       }
     },
     [activeTab, selectedChat?.id, notifPrefs],
+  );
+
+  const handleTogglePinProgress = useCallback(
+    async (opts: {
+      conversationId: string;
+      title?: string;
+      liveTask: ConversationLiveTask;
+      isRunning?: boolean;
+    }) => {
+      const cid = opts.conversationId;
+      if (!cid) return;
+      if (pinnedProgressIds.includes(cid)) {
+        const next = pinnedProgressIds.filter((id) => id !== cid);
+        setPinnedProgressIds(next);
+        savePinnedProgressIds(next);
+        lastProgressSigRef.current.delete(cid);
+        unpinOsLiveProgress(cid);
+        triggerHaptic('light');
+        showToast('info', '알림에서 진행상황 표시를 해제했습니다.');
+        return;
+      }
+
+      let perm = getNotificationPermissionState();
+      if (perm === 'default') {
+        perm = await requestAppNotificationPermission();
+        setNotifPerm(perm);
+      }
+      if (perm === 'denied') {
+        showToast(
+          'error',
+          '알림 권한이 거부되어 있습니다. 기기 설정에서 알림을 허용해 주세요.',
+        );
+        return;
+      }
+
+      const payload = buildLiveProgressPayload(opts);
+      const posted = pinOsLiveProgress(payload);
+      if (!posted && perm !== 'granted') {
+        showToast('info', '현재 브라우저 환경에서는 OS 알림 고정을 지원하지 않습니다.');
+        return;
+      }
+      const next = Array.from(new Set([...pinnedProgressIds, cid]));
+      setPinnedProgressIds(next);
+      savePinnedProgressIds(next);
+      lastProgressSigRef.current.set(cid, payload.signature);
+      triggerHaptic('medium');
+      showToast('success', '진행상황을 상단 알림에 표시합니다.');
+    },
+    [pinnedProgressIds, showToast],
   );
 
   const handleRequestNotifPermission = useCallback(async () => {
@@ -1647,8 +1713,20 @@ function DashboardWorkspace({
     };
     const onPermRefresh = () => {
       setNotifPerm(getNotificationPermissionState());
+      setPinnedProgressIds(loadPinnedProgressIds());
       const pending = consumePendingAndroidNavTarget();
       if (pending) applyNavTarget(pending);
+    };
+    const onProgressUnpinned = (e: Event) => {
+      const detail = (e as CustomEvent<{ conversationId?: string }>).detail;
+      const cid = detail?.conversationId?.trim();
+      if (!cid) return;
+      lastProgressSigRef.current.delete(cid);
+      setPinnedProgressIds((prev) => {
+        const next = prev.filter((id) => id !== cid);
+        savePinnedProgressIds(next);
+        return next;
+      });
     };
 
     window.addEventListener('agy:navigate', onNavigateEv as EventListener);
@@ -1657,6 +1735,10 @@ function DashboardWorkspace({
       onPermRefresh as EventListener,
     );
     window.addEventListener('agy:app-resume', onPermRefresh);
+    window.addEventListener(
+      'agy:progress-unpinned',
+      onProgressUnpinned as EventListener,
+    );
     return () => {
       window.removeEventListener('agy:navigate', onNavigateEv as EventListener);
       window.removeEventListener(
@@ -1664,8 +1746,54 @@ function DashboardWorkspace({
         onPermRefresh as EventListener,
       );
       window.removeEventListener('agy:app-resume', onPermRefresh);
+      window.removeEventListener(
+        'agy:progress-unpinned',
+        onProgressUnpinned as EventListener,
+      );
     };
   }, [conversationsData]);
+
+  // Keep all pinned progress notifications synced in real time while foregrounded
+  useEffect(() => {
+    if (pinnedProgressIds.length === 0) return;
+    for (const cid of pinnedProgressIds) {
+      let title: string | undefined;
+      let liveTask: ConversationLiveTask | null | undefined;
+      let isRunning = false;
+
+      if (activeChatLiveTask?.conversationId === cid && activeChatLiveTask.liveTask) {
+        title = activeChatLiveTask.title;
+        liveTask = activeChatLiveTask.liveTask;
+        isRunning = Boolean(activeChatLiveTask.isRunning);
+      } else {
+        const conv = conversationsData?.conversations?.find((c) => c.id === cid);
+        if (conv?.liveTask) {
+          title = conv.title || conv.summary;
+          liveTask = conv.liveTask;
+          isRunning = conv.runState === 'RUN_STATE_RUNNING';
+        } else {
+          const local = conversationsData?.localSessions?.find((s) => s.id === cid);
+          if (local?.liveTask) {
+            title = local.liveTask.focus || `로컬 세션 ${cid.slice(0, 8)}`;
+            liveTask = local.liveTask;
+            isRunning = local.liveTask.steps.some((st) => st.status === 'in_progress');
+          }
+        }
+      }
+
+      if (!liveTask) continue;
+      const payload = buildLiveProgressPayload({
+        conversationId: cid,
+        title,
+        liveTask,
+        isRunning,
+      });
+      if (lastProgressSigRef.current.get(cid) !== payload.signature) {
+        lastProgressSigRef.current.set(cid, payload.signature);
+        updateOsLiveProgress(payload);
+      }
+    }
+  }, [pinnedProgressIds, conversationsData, activeChatLiveTask]);
 
   // Dispatch contextual notifications for incoming SSE events
   useEffect(() => {
@@ -2883,6 +3011,8 @@ function DashboardWorkspace({
                 onNavigate={navigateToTab}
                 onOpenConversation={openRecentChat}
                 onQuickPrompt={handleQuickPrompt}
+                pinnedProgressIds={pinnedProgressIds}
+                onTogglePinProgress={(opts) => void handleTogglePinProgress(opts)}
               />
             </div>
           )}
@@ -2902,6 +3032,9 @@ function DashboardWorkspace({
                 selectedChat={selectedChat}
                 sseConnected={sseConnected}
                 lastSseEvent={lastSseEvent}
+                pinnedProgressIds={pinnedProgressIds}
+                onTogglePinProgress={(opts) => void handleTogglePinProgress(opts)}
+                onActiveLiveTaskChange={setActiveChatLiveTask}
                 onSelectChat={setSelectedChat}
                 onToggleSidebar={() => {
                   if (window.innerWidth <= 860) {
@@ -2933,6 +3066,9 @@ function DashboardWorkspace({
                   selectedChat={selectedChat}
                   sseConnected={sseConnected}
                   lastSseEvent={lastSseEvent}
+                  pinnedProgressIds={pinnedProgressIds}
+                  onTogglePinProgress={(opts) => void handleTogglePinProgress(opts)}
+                  onActiveLiveTaskChange={setActiveChatLiveTask}
                   onSelectChat={setSelectedChat}
                   onReload={(inc) => void loadConversations(inc)}
                   onToast={showToast}

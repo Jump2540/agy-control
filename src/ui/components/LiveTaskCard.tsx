@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  BellOff,
+  BellRing,
   CheckCircle2,
   ChevronDown,
+  ChevronsUpDown,
   Circle,
   MinusCircle,
   XCircle,
@@ -10,6 +13,191 @@ import type {
   ConversationLiveTask,
   ConversationTaskStep,
 } from '../../shared/types.js';
+import { triggerHaptic } from '../feedback.js';
+
+export function useLongPressHandlers(
+  onLongPress: () => void,
+  enabled = true,
+) {
+  const timerRef = useRef<number | null>(null);
+  const startPosRef = useRef<{ x: number; y: number } | null>(null);
+  const triggeredRef = useRef(false);
+
+  const clearTimer = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => clearTimer(), []);
+
+  return {
+    onTouchStart: (e: React.TouchEvent) => {
+      if (!enabled || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      triggeredRef.current = false;
+      startPosRef.current = { x: touch.clientX, y: touch.clientY };
+      clearTimer();
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        triggeredRef.current = true;
+        triggerHaptic('medium');
+        onLongPress();
+      }, 450);
+    },
+    onTouchMove: (e: React.TouchEvent) => {
+      if (timerRef.current === null || !startPosRef.current || e.touches.length !== 1) {
+        return;
+      }
+      const touch = e.touches[0];
+      const dx = touch.clientX - startPosRef.current.x;
+      const dy = touch.clientY - startPosRef.current.y;
+      if (dx * dx + dy * dy > 100) {
+        clearTimer();
+      }
+    },
+    onTouchEnd: () => {
+      clearTimer();
+    },
+    onTouchCancel: () => {
+      clearTimer();
+      triggeredRef.current = false;
+    },
+    onContextMenu: (e: React.MouseEvent) => {
+      if (!enabled) return;
+      e.preventDefault();
+      e.stopPropagation();
+      clearTimer();
+      triggeredRef.current = true;
+      triggerHaptic('light');
+      onLongPress();
+    },
+    consumeTriggered: () => {
+      if (!triggeredRef.current) return false;
+      triggeredRef.current = false;
+      return true;
+    },
+  };
+}
+
+export function ProgressPinContextMenu({
+  open,
+  title,
+  subtitle,
+  isPinned,
+  hasExpandToggle,
+  expanded,
+  onToggleExpand,
+  onTogglePin,
+  onClose,
+}: {
+  open: boolean;
+  title: string;
+  subtitle?: string;
+  isPinned: boolean;
+  hasExpandToggle?: boolean;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
+  onTogglePin: () => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return;
+    const win = window as unknown as {
+      __agyCloseActiveOverlay?: (() => boolean) | null;
+    };
+    const prev = win.__agyCloseActiveOverlay;
+    const closeSelf = () => {
+      onClose();
+      return true;
+    };
+    win.__agyCloseActiveOverlay = closeSelf;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (win.__agyCloseActiveOverlay === closeSelf) {
+        win.__agyCloseActiveOverlay = prev ?? null;
+      }
+    };
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="live-task-menu-backdrop"
+      role="presentation"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }}
+    >
+      <div
+        className="live-task-context-menu"
+        role="menu"
+        aria-label="진행상황 작업 메뉴"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="live-task-context-head">
+          <div className="live-task-context-title">{title}</div>
+          {subtitle && (
+            <div className="live-task-context-sub mono">{subtitle}</div>
+          )}
+        </div>
+        <button
+          type="button"
+          className={`live-task-context-item ${isPinned ? 'is-pinned' : ''}`}
+          role="menuitem"
+          onClick={(e) => {
+            e.stopPropagation();
+            onTogglePin();
+            onClose();
+          }}
+        >
+          {isPinned ? <BellOff size={15} /> : <BellRing size={15} />}
+          <span className="live-task-context-item-text">
+            <strong>{isPinned ? '알림에서 해제' : '알림에 표시'}</strong>
+            <small>
+              {isPinned
+                ? '상단바에 고정된 진행상황 알림을 끕니다'
+                : '진행 단계를 상단 알림에 실시간 고정합니다'}
+            </small>
+          </span>
+        </button>
+        {hasExpandToggle && onToggleExpand && (
+          <button
+            type="button"
+            className="live-task-context-item"
+            role="menuitem"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleExpand();
+              onClose();
+            }}
+          >
+            <ChevronsUpDown size={15} />
+            <span className="live-task-context-item-text">
+              <strong>{expanded ? '단계 목록 접기' : '단계 목록 펼치기'}</strong>
+              <small>체크리스트 상세 보기 전환</small>
+            </span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function SixDotGripIcon({ active }: { active?: boolean }) {
   return (
@@ -50,9 +238,13 @@ function StepIcon({ status }: { status: ConversationTaskStep['status'] }) {
 export function LiveTaskCard({
   liveTask,
   isRunning,
+  isPinnedToNotif,
+  onTogglePinToNotif,
 }: {
   liveTask: ConversationLiveTask;
   isRunning?: boolean;
+  isPinnedToNotif?: boolean;
+  onTogglePinToNotif?: () => void;
 }) {
   const steps = liveTask.steps ?? [];
   const hasSteps = steps.length > 0;
@@ -71,6 +263,12 @@ export function LiveTaskCard({
     if (typeof window !== 'undefined' && window.innerWidth <= 640) return false;
     return !isAllDone;
   });
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const canPin = Boolean(onTogglePinToNotif);
+  const longPress = useLongPressHandlers(() => {
+    if (canPin) setMenuOpen(true);
+  }, canPin);
 
   const activeStep =
     steps.find((s) => s.status === 'in_progress') ??
@@ -81,12 +279,24 @@ export function LiveTaskCard({
     return null;
   }
 
+  const headline =
+    liveTask.focus ||
+    activeStep?.title ||
+    (hasSteps ? '작업 진행 단계' : '작업 중');
+
   return (
     <div className="live-task-dock">
       <div
         className={`live-task-card ${isAllDone ? 'is-done' : ''} ${
           failedCount > 0 ? 'is-err' : ''
-        } ${isRunning ? 'is-running' : ''}`}
+        } ${isRunning ? 'is-running' : ''} ${
+          isPinnedToNotif ? 'is-pinned' : ''
+        }`}
+        onTouchStart={longPress.onTouchStart}
+        onTouchMove={longPress.onTouchMove}
+        onTouchEnd={longPress.onTouchEnd}
+        onTouchCancel={longPress.onTouchCancel}
+        onContextMenu={longPress.onContextMenu}
       >
         <div className="live-task-meter" aria-hidden="true">
           <div
@@ -99,8 +309,16 @@ export function LiveTaskCard({
         <button
           type="button"
           className="live-task-header"
-          onClick={() => setExpanded((v) => !v)}
+          onClick={(e) => {
+            if (longPress.consumeTriggered() || menuOpen) {
+              e.preventDefault();
+              e.stopPropagation();
+              return;
+            }
+            setExpanded((v) => !v);
+          }}
           aria-expanded={expanded}
+          title={canPin ? '탭: 단계 펼치기 · 길게 누르기: 알림에 표시' : undefined}
         >
           <span className="live-task-header-left">
             {isRunning ? (
@@ -112,14 +330,19 @@ export function LiveTaskCard({
             ) : (
               <SixDotGripIcon />
             )}
-            <span className="live-task-header-text">
-              {liveTask.focus ||
-                activeStep?.title ||
-                (hasSteps ? '작업 진행 단계' : '작업 중')}
-            </span>
+            <span className="live-task-header-text">{headline}</span>
           </span>
 
           <span className="live-task-header-right">
+            {isPinnedToNotif && (
+              <span
+                className="live-task-pinned-badge"
+                title="알림창에 진행상황 표시 중 (길게 눌러 해제)"
+              >
+                <BellRing size={10} />
+                <span>알림</span>
+              </span>
+            )}
             {hasSteps && (
               <span className="live-task-pct mono">
                 {doneCount}/{steps.length} · {pct}%
@@ -161,6 +384,20 @@ export function LiveTaskCard({
           </div>
         )}
       </div>
+
+      {canPin && onTogglePinToNotif && (
+        <ProgressPinContextMenu
+          open={menuOpen}
+          title={headline}
+          subtitle={hasSteps ? `${doneCount}/${steps.length} · ${pct}%` : undefined}
+          isPinned={Boolean(isPinnedToNotif)}
+          hasExpandToggle={hasSteps}
+          expanded={expanded}
+          onToggleExpand={() => setExpanded((v) => !v)}
+          onTogglePin={onTogglePinToNotif}
+          onClose={() => setMenuOpen(false)}
+        />
+      )}
     </div>
   );
 }

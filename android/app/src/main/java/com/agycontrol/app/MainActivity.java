@@ -75,10 +75,27 @@ public class MainActivity extends AppCompatActivity {
     private ActivityResultLauncher<Intent> fileChooserLauncher = null;
     private ActivityResultLauncher<String> notificationPermissionLauncher = null;
 
+    private static volatile MainActivity activeActivity = null;
+
+    static void notifyProgressUnpinnedFromService(String cid) {
+        MainActivity act = activeActivity;
+        if (act == null || cid == null) return;
+        act.runOnUiThread(() -> {
+            if (act.webView != null) {
+                String safeJson = JSONObject.quote(cid);
+                act.webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('agy:progress-unpinned',{detail:{conversationId:" + safeJson + "}}));",
+                        null
+                );
+            }
+        });
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activeActivity = this;
 
         rootContainer = new FrameLayout(this);
         webView = new WebView(this);
@@ -324,6 +341,9 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        if (activeActivity == this) {
+            activeActivity = null;
+        }
         super.onDestroy();
         if (connectivityManager != null && networkCallback != null) {
             try {
@@ -698,6 +718,35 @@ public class MainActivity extends AppCompatActivity {
                     tab,
                     dedupeKey
             );
+        }
+
+        @JavascriptInterface
+        public void pinProgressNotification(String jsonStr) {
+            if (jsonStr == null || jsonStr.isEmpty()) return;
+            try {
+                AgyNotifier.pinAndShowLiveProgress(MainActivity.this, new JSONObject(jsonStr));
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public void updateProgressNotification(String jsonStr) {
+            if (jsonStr == null || jsonStr.isEmpty()) return;
+            try {
+                AgyNotifier.updateLiveProgressIfPinned(MainActivity.this, new JSONObject(jsonStr));
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public void unpinProgressNotification(String conversationId) {
+            if (conversationId == null || conversationId.trim().isEmpty()) return;
+            AgyNotifier.cancelLiveProgressNotification(MainActivity.this, conversationId.trim());
+        }
+
+        @JavascriptInterface
+        public String getPinnedProgressIds() {
+            return AgyNotifier.getPinnedProgressIdsJson(MainActivity.this);
         }
 
         @JavascriptInterface

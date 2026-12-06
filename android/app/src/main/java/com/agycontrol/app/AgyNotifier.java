@@ -17,11 +17,16 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Shared notification channel setup, preference store, deep-link PendingIntent builder,
- * and semantic SSE event formatter for both MainActivity and AgyEventMonitorService.
+ * live ongoing progress notification manager, and semantic SSE event formatter for both
+ * MainActivity and AgyEventMonitorService.
  */
 final class AgyNotifier {
 
@@ -37,16 +42,21 @@ final class AgyNotifier {
     static final String KEY_SOUND = "sound";
     static final String KEY_VIBRATE = "vibrate";
     static final String KEY_LAST_EVENT_ID = "last_event_id";
+    static final String KEY_PINNED_PROGRESS_IDS = "pinned_progress_ids";
 
     static final String CH_TASKS = "agy_tasks_v1";
     static final String CH_TASKS_SILENT = "agy_tasks_silent_v1";
     static final String CH_ALERTS = "agy_alerts_v1";
+    static final String CH_PROGRESS = "agy_live_progress_v1";
     static final String CH_MONITOR = "agy_bg_monitor_v1";
 
     static final String EXTRA_NAV_CONV = "agy_nav_conv";
     static final String EXTRA_NAV_TAB = "agy_nav_tab";
+    static final String EXTRA_UNPIN_PROGRESS_CONV = "agy_unpin_progress_conv";
+    static final String ACTION_UNPIN_PROGRESS = "com.agycontrol.app.ACTION_UNPIN_PROGRESS";
 
     static final int MONITOR_NOTIFICATION_ID = 41001;
+    static final int LIVE_PROGRESS_ID_BASE = 41500;
 
     static volatile boolean appInForeground = false;
 
@@ -96,6 +106,17 @@ final class AgyNotifier {
         alerts.setDescription("계정 인증 만료, 할당량 부족, 전송 실패 경고");
         alerts.enableVibration(true);
         nm.createNotificationChannel(alerts);
+
+        NotificationChannel progress = new NotificationChannel(
+                CH_PROGRESS,
+                "작업 진행상황 고정 알림",
+                NotificationManager.IMPORTANCE_DEFAULT
+        );
+        progress.setDescription("길게 눌러 고정한 작업의 실시간 진행 단계를 알림창에 표시합니다");
+        progress.setShowBadge(false);
+        progress.enableVibration(false);
+        progress.setSound(null, null);
+        nm.createNotificationChannel(progress);
 
         NotificationChannel monitor = new NotificationChannel(
                 CH_MONITOR,
@@ -307,6 +328,164 @@ final class AgyNotifier {
         if ("account.quota_updated".equals(type) && payload != null && payload.optBoolean("lowQuotaWarning", false)) {
             if (!p.getBoolean(KEY_ACCOUNT_ALERTS, true)) return;
             showNotification(ctx, "alert", "할당량 부족 경고", summary.isEmpty() ? "활성 계정의 잔여 할당량이 부족합니다." : summary, "", "usage", "quota-low");
+        }
+    }
+
+    static int progressNotifId(@NonNull String conversationId) {
+        return LIVE_PROGRESS_ID_BASE + Math.abs(conversationId.hashCode() % 400);
+    }
+
+    static List<String> getPinnedProgressIds(@NonNull Context ctx) {
+        List<String> list = new ArrayList<>();
+        String raw = prefs(ctx).getString(KEY_PINNED_PROGRESS_IDS, "[]");
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                String id = arr.optString(i, "").trim();
+                if (!id.isEmpty() && !list.contains(id)) {
+                    list.add(id);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return list;
+    }
+
+    static String getPinnedProgressIdsJson(@NonNull Context ctx) {
+        JSONArray arr = new JSONArray();
+        for (String id : getPinnedProgressIds(ctx)) {
+            arr.put(id);
+        }
+        return arr.toString();
+    }
+
+    private static void savePinnedProgressIds(@NonNull Context ctx, @NonNull List<String> ids) {
+        JSONArray arr = new JSONArray();
+        for (String id : ids) {
+            if (id != null && !id.trim().isEmpty()) {
+                arr.put(id.trim());
+            }
+        }
+        prefs(ctx).edit().putString(KEY_PINNED_PROGRESS_IDS, arr.toString()).apply();
+    }
+
+    static void addPinnedProgressId(@NonNull Context ctx, @NonNull String conversationId) {
+        String cid = conversationId.trim();
+        if (cid.isEmpty()) return;
+        List<String> ids = getPinnedProgressIds(ctx);
+        if (!ids.contains(cid)) {
+            ids.add(cid);
+            savePinnedProgressIds(ctx, ids);
+        }
+    }
+
+    static void removePinnedProgressId(@NonNull Context ctx, @NonNull String conversationId) {
+        String cid = conversationId.trim();
+        if (cid.isEmpty()) return;
+        List<String> ids = getPinnedProgressIds(ctx);
+        if (ids.remove(cid)) {
+            savePinnedProgressIds(ctx, ids);
+        }
+    }
+
+    static void pinAndShowLiveProgress(@NonNull Context ctx, @NonNull JSONObject obj) {
+        String cid = obj.optString("conversationId", "").trim();
+        if (cid.isEmpty()) return;
+        addPinnedProgressId(ctx, cid);
+        showLiveProgressFromJson(ctx, obj);
+        syncMonitorService(ctx);
+    }
+
+    static void updateLiveProgressIfPinned(@NonNull Context ctx, @NonNull JSONObject obj) {
+        String cid = obj.optString("conversationId", "").trim();
+        if (cid.isEmpty()) return;
+        if (!getPinnedProgressIds(ctx).contains(cid)) return;
+        showLiveProgressFromJson(ctx, obj);
+    }
+
+    static void showLiveProgressFromJson(@NonNull Context ctx, @NonNull JSONObject obj) {
+        String cid = obj.optString("conversationId", "").trim();
+        if (cid.isEmpty() || !hasPermission(ctx)) return;
+        ensureChannels(ctx);
+
+        String title = obj.optString("title", "").trim();
+        String focus = obj.optString("focus", "").trim();
+        String activeStep = obj.optString("activeStepTitle", "").trim();
+        int doneCount = Math.max(0, obj.optInt("doneCount", 0));
+        int totalCount = Math.max(0, obj.optInt("totalCount", 0));
+        int percent = Math.max(0, Math.min(100, obj.optInt("percent", 0)));
+        boolean isRunning = obj.optBoolean("isRunning", false);
+        boolean hasError = obj.optBoolean("hasError", false);
+        String stepsSummary = obj.optString("stepsSummary", "").trim();
+
+        String statusTag = hasError
+                ? "오류"
+                : isRunning
+                    ? "진행 중"
+                    : (totalCount > 0 && doneCount >= totalCount ? "완료" : "대기");
+        String displayTitle = !title.isEmpty() ? title : (!focus.isEmpty() ? focus : "작업 진행상황");
+        String notifTitle = totalCount > 0
+                ? statusTag + " · " + displayTitle + " (" + doneCount + "/" + totalCount + " · " + percent + "%)"
+                : statusTag + " · " + displayTitle;
+
+        String singleLine = !activeStep.isEmpty()
+                ? activeStep
+                : (!focus.isEmpty() ? focus : (isRunning ? "작업을 처리하고 있습니다…" : "단계 확인"));
+        String bigBody = !stepsSummary.isEmpty() ? stepsSummary : singleLine;
+
+        int notifId = progressNotifId(cid);
+
+        Intent openIntent = new Intent(ctx, MainActivity.class);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        openIntent.putExtra(EXTRA_NAV_CONV, cid);
+        openIntent.putExtra(EXTRA_NAV_TAB, "conversations");
+        PendingIntent contentIntent = PendingIntent.getActivity(
+                ctx,
+                notifId,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        Intent unpinIntent = new Intent(ctx, AgyActionReceiver.class);
+        unpinIntent.setAction(ACTION_UNPIN_PROGRESS);
+        unpinIntent.putExtra(EXTRA_UNPIN_PROGRESS_CONV, cid);
+        PendingIntent unpinPending = PendingIntent.getBroadcast(
+                ctx,
+                notifId + 1000,
+                unpinIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        boolean indeterminate = isRunning && totalCount <= 0;
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CH_PROGRESS)
+                .setSmallIcon(R.drawable.ic_stat_agy)
+                .setColor(0xFF121212)
+                .setContentTitle(notifTitle)
+                .setContentText(singleLine)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(bigBody))
+                .setProgress(100, percent, indeterminate)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setShowWhen(true)
+                .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setContentIntent(contentIntent)
+                .addAction(0, "알림에서 해제", unpinPending);
+
+        try {
+            NotificationManagerCompat.from(ctx).notify(notifId, builder.build());
+        } catch (SecurityException ignored) {
+        }
+    }
+
+    static void cancelLiveProgressNotification(@NonNull Context ctx, @NonNull String conversationId) {
+        String cid = conversationId.trim();
+        if (cid.isEmpty()) return;
+        removePinnedProgressId(ctx, cid);
+        try {
+            NotificationManagerCompat.from(ctx).cancel(progressNotifId(cid));
+        } catch (Exception ignored) {
         }
     }
 }

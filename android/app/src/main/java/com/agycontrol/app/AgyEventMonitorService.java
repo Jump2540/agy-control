@@ -10,23 +10,28 @@ import android.os.IBinder;
 import androidx.annotation.Nullable;
 import androidx.core.app.ServiceCompat;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 /**
  * Lightweight background SSE listener that watches Gateway events while AGY Control
- * is minimized or the screen is off, delivering instant native notifications.
+ * is minimized or the screen is off, delivering instant native notifications and keeping
+ * pinned live-progress notifications up to date.
  */
 public class AgyEventMonitorService extends Service {
 
     private volatile boolean running = false;
     private volatile HttpURLConnection activeConn = null;
     private Thread workerThread = null;
+    private Thread progressPollThread = null;
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -56,6 +61,9 @@ public class AgyEventMonitorService extends Service {
             workerThread = new Thread(this::runSseLoop, "agy-bg-sse");
             workerThread.setDaemon(true);
             workerThread.start();
+            progressPollThread = new Thread(this::runPinnedProgressLoop, "agy-bg-progress");
+            progressPollThread.setDaemon(true);
+            progressPollThread.start();
         }
         return START_STICKY;
     }
@@ -79,6 +87,10 @@ public class AgyEventMonitorService extends Service {
         if (workerThread != null) {
             workerThread.interrupt();
             workerThread = null;
+        }
+        if (progressPollThread != null) {
+            progressPollThread.interrupt();
+            progressPollThread = null;
         }
         super.onDestroy();
     }
@@ -194,8 +206,136 @@ public class AgyEventMonitorService extends Service {
             // foreground app dispatches context-aware notifications without duplicating.
             if (!AgyNotifier.appInForeground) {
                 AgyNotifier.formatAndNotifyEvent(this, ev);
+                String type = ev.optString("type", "");
+                JSONObject payload = ev.optJSONObject("payload");
+                String cid = payload != null ? payload.optString("conversationId", "").trim() : "";
+                if (!cid.isEmpty()
+                        && type.startsWith("conversation.")
+                        && AgyNotifier.getPinnedProgressIds(this).contains(cid)) {
+                    refreshSinglePinnedProgress(cid);
+                }
             }
         } catch (Exception ignored) {
+        }
+    }
+
+    private void runPinnedProgressLoop() {
+        while (running) {
+            try {
+                Thread.sleep(5000);
+            } catch (InterruptedException ie) {
+                return;
+            }
+            if (!running) return;
+            if (AgyNotifier.appInForeground) continue;
+            List<String> pinned = AgyNotifier.getPinnedProgressIds(this);
+            if (pinned.isEmpty()) continue;
+            for (String cid : pinned) {
+                if (!running || AgyNotifier.appInForeground) break;
+                refreshSinglePinnedProgress(cid);
+            }
+        }
+    }
+
+    private void refreshSinglePinnedProgress(String cid) {
+        SharedPreferences p = AgyNotifier.prefs(this);
+        String baseUrl = p.getString(AgyNotifier.KEY_BASE_URL, "").replaceAll("/+$", "");
+        String token = p.getString(AgyNotifier.KEY_TOKEN, "");
+        if (baseUrl.isEmpty() || token.isEmpty() || !AgyNotifier.hasPermission(this)) return;
+
+        HttpURLConnection conn = null;
+        try {
+            String urlStr = baseUrl + "/api/v1/conversations/"
+                    + URLEncoder.encode(cid, "UTF-8") + "/transcript?limit=1";
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(8000);
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return;
+
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8)
+            )) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    sb.append(line);
+                }
+            }
+            JSONObject root = new JSONObject(sb.toString());
+            JSONObject tx = root.has("data") && root.optJSONObject("data") != null
+                    ? root.optJSONObject("data")
+                    : root;
+            if (tx == null) return;
+
+            JSONObject liveTask = tx.optJSONObject("liveTask");
+            String runState = tx.optString("runState", "");
+            boolean isRunning = "RUN_STATE_RUNNING".equals(runState);
+            String title = tx.optString("title", "").trim();
+            if (title.isEmpty()) title = tx.optString("summary", "").trim();
+
+            String focus = liveTask != null ? liveTask.optString("focus", "").trim() : "";
+            JSONArray steps = liveTask != null ? liveTask.optJSONArray("steps") : null;
+            int totalCount = steps != null ? steps.length() : 0;
+            int doneCount = 0;
+            boolean hasError = false;
+            String activeStep = "";
+            StringBuilder summaryLines = new StringBuilder();
+
+            if (steps != null) {
+                for (int i = 0; i < totalCount; i++) {
+                    JSONObject st = steps.optJSONObject(i);
+                    if (st == null) continue;
+                    String status = st.optString("status", "pending");
+                    String stTitle = st.optString("title", "").trim();
+                    if ("done".equals(status) || "skipped".equals(status)) {
+                        doneCount++;
+                    } else if ("failed".equals(status)) {
+                        hasError = true;
+                    } else if ("in_progress".equals(status) && activeStep.isEmpty()) {
+                        activeStep = stTitle;
+                    } else if ("pending".equals(status) && activeStep.isEmpty() && !isRunning) {
+                        activeStep = stTitle;
+                    }
+                    if (summaryLines.length() > 0) summaryLines.append('\n');
+                    String mark = "done".equals(status) ? "✓"
+                            : "skipped".equals(status) ? "–"
+                            : "failed".equals(status) ? "✕"
+                            : "in_progress".equals(status) ? "▶" : "○";
+                    summaryLines.append(mark).append(' ').append(stTitle);
+                }
+            }
+
+            if (liveTask == null && !isRunning) {
+                activeStep = "작업 완료";
+            }
+            int percent = totalCount > 0
+                    ? Math.round((doneCount * 100f) / totalCount)
+                    : (isRunning ? 36 : 100);
+
+            JSONObject progressObj = new JSONObject();
+            progressObj.put("conversationId", cid);
+            progressObj.put("title", title);
+            progressObj.put("focus", focus);
+            progressObj.put("activeStepTitle", activeStep.isEmpty() ? focus : activeStep);
+            progressObj.put("doneCount", doneCount);
+            progressObj.put("totalCount", totalCount);
+            progressObj.put("percent", percent);
+            progressObj.put("isRunning", isRunning);
+            progressObj.put("hasError", hasError);
+            progressObj.put("stepsSummary", summaryLines.toString());
+
+            AgyNotifier.updateLiveProgressIfPinned(this, progressObj);
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Exception ignored2) {
+                }
+            }
         }
     }
 }

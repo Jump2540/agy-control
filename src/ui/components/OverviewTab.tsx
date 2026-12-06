@@ -22,6 +22,7 @@ import type {
   AccountQuotaData,
   AccountsSystemSnapshot,
   ConversationItem,
+  ConversationLiveTask,
   LocalSessionSummary,
   SystemOverview,
   TabId,
@@ -53,6 +54,8 @@ export function OverviewTab({
   notifPromptDismissed,
   onEnableNotifications,
   onDismissNotifPrompt,
+  pinnedProgressIds,
+  onTogglePinProgress,
 }: {
   overview: SystemOverview | null;
   quota?: AccountQuotaData | null;
@@ -70,6 +73,13 @@ export function OverviewTab({
   notifPromptDismissed?: boolean;
   onEnableNotifications?: () => void;
   onDismissNotifPrompt?: () => void;
+  pinnedProgressIds?: string[];
+  onTogglePinProgress?: (opts: {
+    conversationId: string;
+    title?: string;
+    liveTask: ConversationLiveTask;
+    isRunning?: boolean;
+  }) => void;
 }) {
   const [prompt, setPrompt] = useState('');
   const [modelTier, setModelTier] = useState('flash');
@@ -280,10 +290,10 @@ export function OverviewTab({
           !notifPromptDismissed &&
           onEnableNotifications && (
             <div className="v6-notif-banner">
-              <div className="row" style={{ gap: 8, minWidth: 0, flex: 1 }}>
+              <div className="v6-notif-banner-lead">
                 <Bell size={14} style={{ flexShrink: 0 }} />
-                <span className="line-clamp-1" style={{ fontSize: 12.5 }}>
-                  작업 완료·대기열 전송 푸시 알림 켜기
+                <span className="nav-title-ellipsis" style={{ fontSize: 12.5 }}>
+                  작업 완료 푸시 알림 받기
                 </span>
               </div>
               <div className="row" style={{ gap: 6, flexShrink: 0 }}>
@@ -322,6 +332,18 @@ export function OverviewTab({
             <LiveTaskCard
               liveTask={activeTaskConv.liveTask}
               isRunning={activeTaskConv.runState === 'RUN_STATE_RUNNING'}
+              isPinnedToNotif={pinnedProgressIds?.includes(activeTaskConv.id)}
+              onTogglePinToNotif={
+                onTogglePinProgress
+                  ? () =>
+                      onTogglePinProgress({
+                        conversationId: activeTaskConv.id,
+                        title: activeTaskConv.title || activeTaskConv.summary,
+                        liveTask: activeTaskConv.liveTask!,
+                        isRunning: activeTaskConv.runState === 'RUN_STATE_RUNNING',
+                      })
+                  : undefined
+              }
             />
           </div>
         )}

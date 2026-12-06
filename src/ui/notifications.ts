@@ -1,4 +1,9 @@
-import type { AccountQuotaData, AgyEvent, TabId } from '../shared/types.js';
+import type {
+  AccountQuotaData,
+  AgyEvent,
+  ConversationLiveTask,
+  TabId,
+} from '../shared/types.js';
 import { triggerHaptic } from './feedback.js';
 
 export interface AppNotificationPrefs {
@@ -58,11 +63,16 @@ interface AgyAndroidNotifBridge {
     dedupeKey: string,
   ) => void;
   consumePendingNavTarget?: () => string;
+  pinProgressNotification?: (jsonStr: string) => void;
+  updateProgressNotification?: (jsonStr: string) => void;
+  unpinProgressNotification?: (conversationId: string) => void;
+  getPinnedProgressIds?: () => string;
 }
 
 const PREFS_KEY = 'agy_control_notif_prefs_v1';
 const FEED_KEY = 'agy_control_notif_feed_v1';
 const DISMISS_BANNER_KEY = 'agy_control_notif_banner_dismissed_v1';
+const PINNED_PROGRESS_KEY = 'agy_control_pinned_progress_v1';
 const MAX_FEED_ITEMS = 30;
 
 export const DEFAULT_NOTIFICATION_PREFS: AppNotificationPrefs = {
@@ -529,4 +539,222 @@ export function checkLowQuotaNotification(
 
 export function triggerNotificationFeedback(kind: 'task' | 'alert' | 'system'): void {
   triggerHaptic(kind === 'alert' ? 'error' : 'success');
+}
+
+export interface LiveProgressNotificationPayload {
+  conversationId: string;
+  title: string;
+  focus: string;
+  activeStepTitle: string;
+  doneCount: number;
+  totalCount: number;
+  percent: number;
+  isRunning: boolean;
+  hasError: boolean;
+  stepsSummary: string;
+  signature: string;
+}
+
+const webLiveProgressNotifs = new Map<string, Notification>();
+
+export function loadPinnedProgressIds(): string[] {
+  const android = getAndroidBridge();
+  if (android?.getPinnedProgressIds) {
+    try {
+      const parsed = JSON.parse(android.getPinnedProgressIds());
+      if (Array.isArray(parsed)) {
+        const clean = parsed
+          .map((x) => String(x || '').trim())
+          .filter(Boolean);
+        savePinnedProgressIds(clean);
+        return clean;
+      }
+    } catch {
+      // fall through to localStorage
+    }
+  }
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(PINNED_PROGRESS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.map((x) => String(x || '').trim()).filter(Boolean)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePinnedProgressIds(ids: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PINNED_PROGRESS_KEY, JSON.stringify(ids));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function buildLiveProgressPayload(opts: {
+  conversationId: string;
+  title?: string;
+  liveTask: ConversationLiveTask;
+  isRunning?: boolean;
+}): LiveProgressNotificationPayload {
+  const steps = opts.liveTask.steps ?? [];
+  const totalCount = steps.length;
+  const doneCount = steps.filter(
+    (s) => s.status === 'done' || s.status === 'skipped',
+  ).length;
+  const hasError = steps.some((s) => s.status === 'failed');
+  const isRunning = Boolean(opts.isRunning);
+  const percent =
+    totalCount > 0
+      ? Math.round((doneCount / totalCount) * 100)
+      : isRunning
+        ? 36
+        : 100;
+  const activeStep =
+    steps.find((s) => s.status === 'in_progress') ??
+    steps.find((s) => s.status === 'pending') ??
+    null;
+  const focus = (opts.liveTask.focus ?? '').trim();
+  const activeStepTitle =
+    activeStep?.title?.trim() ||
+    focus ||
+    (totalCount > 0 && doneCount >= totalCount
+      ? '모든 단계 완료'
+      : isRunning
+        ? '작업을 진행하고 있습니다…'
+        : '작업 진행단계');
+  const stepsSummary = steps
+    .map((s) => {
+      const mark =
+        s.status === 'done'
+          ? '✓'
+          : s.status === 'skipped'
+            ? '–'
+            : s.status === 'failed'
+              ? '✕'
+              : s.status === 'in_progress'
+                ? '▶'
+                : '○';
+      return `${mark} ${s.title}`;
+    })
+    .join('\n');
+  const title = (opts.title ?? '').trim() || focus || '작업 진행상황';
+  const signature = `${opts.conversationId}:${isRunning ? 1 : 0}:${title}:${focus}:${doneCount}/${totalCount}:${hasError ? 1 : 0}:${steps.map((s) => `${s.status}:${s.title}`).join('|')}`;
+  return {
+    conversationId: opts.conversationId,
+    title,
+    focus,
+    activeStepTitle,
+    doneCount,
+    totalCount,
+    percent,
+    isRunning,
+    hasError,
+    stepsSummary,
+    signature,
+  };
+}
+
+function showWebLiveProgressNotification(
+  payload: LiveProgressNotificationPayload,
+): boolean {
+  if (
+    typeof window === 'undefined' ||
+    !('Notification' in window) ||
+    window.Notification.permission !== 'granted'
+  ) {
+    return false;
+  }
+  const statusTag = payload.hasError
+    ? '오류'
+    : payload.isRunning
+      ? '진행 중'
+      : payload.totalCount > 0 && payload.doneCount >= payload.totalCount
+        ? '완료'
+        : '대기';
+  const title =
+    payload.totalCount > 0
+      ? `${statusTag} · ${payload.title} (${payload.doneCount}/${payload.totalCount} · ${payload.percent}%)`
+      : `${statusTag} · ${payload.title}`;
+  const body = payload.stepsSummary
+    ? `${payload.activeStepTitle}\n${payload.stepsSummary}`
+    : payload.activeStepTitle;
+  try {
+    const n = new window.Notification(title, {
+      body,
+      icon: '/icon.svg',
+      tag: `live-progress:${payload.conversationId}`,
+      silent: true,
+    });
+    n.onclick = () => {
+      try {
+        window.focus();
+      } catch {
+        // ignore
+      }
+      window.dispatchEvent(
+        new CustomEvent('agy:navigate', {
+          detail: { conversationId: payload.conversationId, tab: 'conversations' },
+        }),
+      );
+    };
+    webLiveProgressNotifs.set(payload.conversationId, n);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function pinOsLiveProgress(
+  payload: LiveProgressNotificationPayload,
+): boolean {
+  const android = getAndroidBridge();
+  if (android?.pinProgressNotification) {
+    try {
+      android.pinProgressNotification(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return showWebLiveProgressNotification(payload);
+}
+
+export function updateOsLiveProgress(
+  payload: LiveProgressNotificationPayload,
+): boolean {
+  const android = getAndroidBridge();
+  if (android?.updateProgressNotification) {
+    try {
+      android.updateProgressNotification(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return showWebLiveProgressNotification(payload);
+}
+
+export function unpinOsLiveProgress(conversationId: string): void {
+  const android = getAndroidBridge();
+  if (android?.unpinProgressNotification) {
+    try {
+      android.unpinProgressNotification(conversationId);
+    } catch {
+      // ignore
+    }
+  }
+  const existing = webLiveProgressNotifs.get(conversationId);
+  if (existing) {
+    try {
+      existing.close();
+    } catch {
+      // ignore
+    }
+    webLiveProgressNotifs.delete(conversationId);
+  }
 }

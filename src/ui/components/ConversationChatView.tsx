@@ -34,7 +34,6 @@ import {
   RotateCcw,
   Search,
   SlidersHorizontal,
-  Sparkles,
   SquarePen,
   Terminal,
   ThumbsDown,
@@ -47,6 +46,7 @@ import type {
   AgyEvent,
   ChatMediaItem,
   ChatTurn,
+  ConversationLiveTask,
   ConversationMessageQueueState,
   ConversationTranscriptResult,
   MessageQueueManageAction,
@@ -460,6 +460,9 @@ export function ConversationChatView({
   lsConnected,
   sseConnected = true,
   lastSseEvent,
+  isPinnedToNotif,
+  onTogglePinToNotif,
+  onLiveTaskChange,
   onBack,
   onToggleSidebar,
   onNewChat,
@@ -472,6 +475,17 @@ export function ConversationChatView({
   lsConnected: boolean;
   sseConnected?: boolean;
   lastSseEvent?: AgyEvent | null;
+  isPinnedToNotif?: boolean;
+  onTogglePinToNotif?: (opts: {
+    title?: string;
+    liveTask: ConversationLiveTask;
+    isRunning?: boolean;
+  }) => void;
+  onLiveTaskChange?: (
+    liveTask: ConversationLiveTask | null,
+    isRunning: boolean,
+    title?: string,
+  ) => void;
   onBack: () => void;
   onToggleSidebar?: () => void;
   onNewChat?: () => void;
@@ -697,9 +711,32 @@ export function ConversationChatView({
   }, [lastSseEvent, conversationId, loadTranscript, app]);
 
   useEffect(() => {
-    if (!viewMenuOpen) return;
+    if (!viewMenuOpen && !searchOpen) return;
+    const win =
+      typeof window !== 'undefined'
+        ? (window as unknown as {
+            __agyCloseActiveOverlay?: (() => boolean) | null;
+          })
+        : null;
+    const prevOverlay = win?.__agyCloseActiveOverlay;
+    if (win) {
+      win.__agyCloseActiveOverlay = () => {
+        if (viewMenuOpen) {
+          setViewMenuOpen(false);
+          return true;
+        }
+        if (searchOpen) {
+          setChatQuery('');
+          setSearchOpen(false);
+          return true;
+        }
+        return false;
+      };
+    }
+
     function onMouseDown(e: MouseEvent) {
       if (
+        viewMenuOpen &&
         viewMenuRef.current &&
         !viewMenuRef.current.contains(e.target as Node)
       ) {
@@ -707,15 +744,24 @@ export function ConversationChatView({
       }
     }
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') setViewMenuOpen(false);
+      if (e.key === 'Escape') {
+        if (viewMenuOpen) setViewMenuOpen(false);
+        else if (searchOpen) {
+          setChatQuery('');
+          setSearchOpen(false);
+        }
+      }
     }
     document.addEventListener('mousedown', onMouseDown);
     document.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('mousedown', onMouseDown);
       document.removeEventListener('keydown', onKeyDown);
+      if (win && win.__agyCloseActiveOverlay) {
+        win.__agyCloseActiveOverlay = prevOverlay ?? null;
+      }
     };
-  }, [viewMenuOpen]);
+  }, [viewMenuOpen, searchOpen]);
 
   const turnsList = transcript?.turns ?? [];
   const turnCount = turnsList.length;
@@ -1136,6 +1182,10 @@ export function ConversationChatView({
     `${conversationId.slice(0, 8)}…`;
   const isRunning = transcript?.runState === 'RUN_STATE_RUNNING';
 
+  useEffect(() => {
+    onLiveTaskChange?.(transcript?.liveTask ?? null, isRunning, title);
+  }, [onLiveTaskChange, transcript?.liveTask, isRunning, title]);
+
   const displayTurns = useMemo(
     () =>
       buildDisplayTurns(transcript?.turns ?? [], {
@@ -1364,39 +1414,15 @@ export function ConversationChatView({
           >
             <ArrowLeft size={18} />
           </button>
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <div
-              className="item-title"
-              style={{
-                lineHeight: 1.25,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {title}
-            </div>
-            <div
-              className="row muted"
-              style={{
-                fontSize: 11,
-                marginTop: 1,
-                flexWrap: 'nowrap',
-                overflow: 'hidden',
-              }}
-            >
+          <div className="v6-chat-title-wrap">
+            <div className="v6-chat-title">{title}</div>
+            <div className="v6-chat-subtitle muted">
               {isRunning ? (
-                <span
-                  style={{
-                    color: 'var(--fg-success)',
-                    fontWeight: 600,
-                    whiteSpace: 'nowrap',
-                  }}
-                >
+                <span className="v6-chat-sub-running">
                   ● 응답 생성 중
                 </span>
               ) : (
-                <span className="mono" style={{ whiteSpace: 'nowrap' }}>
+                <span className="mono" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
                   {conversationId.slice(0, 8)}
                 </span>
               )}
@@ -1629,6 +1655,17 @@ export function ConversationChatView({
                 <button
                   type="button"
                   className="v6-pop-item"
+                  onClick={() => {
+                    setViewMenuOpen(false);
+                    void loadTranscript(false);
+                  }}
+                >
+                  <span>대화 새로고침</span>
+                  <RefreshCw size={13} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="v6-pop-item"
                   onClick={handleExportJson}
                 >
                   <span>대화 JSON 저장</span>
@@ -1661,7 +1698,7 @@ export function ConversationChatView({
           </button>
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn v6-chat-refresh-btn"
             onClick={() => void loadTranscript(false)}
             disabled={loading}
             title="새로고침"
@@ -1730,7 +1767,7 @@ export function ConversationChatView({
           <div className="chat-answer">
             <div className="chat-assistant-head">
               <span className="chat-assistant-mini" aria-hidden="true">
-                <Sparkles size={13} />
+                <BrandGlyph size={14} />
               </span>
               <span className="chat-assistant-name">Antigravity</span>
             </div>
@@ -1752,7 +1789,7 @@ export function ConversationChatView({
           <div className="chat-card chat-empty-card">
             <div className="chat-assistant-head" style={{ marginBottom: 8 }}>
               <span className="chat-assistant-mini" aria-hidden="true">
-                <Sparkles size={13} />
+                <BrandGlyph size={14} />
               </span>
               <span className="chat-assistant-name">새 대화</span>
             </div>
@@ -2233,7 +2270,7 @@ export function ConversationChatView({
           <div className="chat-answer chat-generating">
             <div className="chat-assistant-head">
               <span className="chat-assistant-mini" aria-hidden="true">
-                <Sparkles size={13} />
+                <BrandGlyph size={14} />
               </span>
               <span className="chat-assistant-name">Antigravity</span>
             </div>
@@ -2278,7 +2315,21 @@ export function ConversationChatView({
       </div>
 
       {transcript?.liveTask && (
-        <LiveTaskCard liveTask={transcript.liveTask} isRunning={isRunning} />
+        <LiveTaskCard
+          liveTask={transcript.liveTask}
+          isRunning={isRunning}
+          isPinnedToNotif={isPinnedToNotif}
+          onTogglePinToNotif={
+            onTogglePinToNotif
+              ? () =>
+                  onTogglePinToNotif({
+                    title,
+                    liveTask: transcript.liveTask!,
+                    isRunning,
+                  })
+              : undefined
+          }
+        />
       )}
 
       {/* ChatGPT Floating Pill Composer + Message Queue Tray */}
@@ -2563,7 +2614,7 @@ export function ConversationChatView({
             }}
           />
           <div className="chatgpt-pill-actions">
-            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <div className="v6-composer-left">
               <button
                 type="button"
                 className="v6-attach-img-btn"
@@ -2609,7 +2660,7 @@ export function ConversationChatView({
                 </span>
               )}
             </div>
-            <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+            <div className="v6-composer-right">
               {lsConnected && !isRunning && queueItems.length === 0 && (
                 <button
                   type="button"
@@ -2620,7 +2671,7 @@ export function ConversationChatView({
                   onClick={() => void enqueueMessage()}
                 >
                   <ListPlus size={14} />
-                  <span>대기</span>
+                  <span className="v6-queue-add-label">대기</span>
                 </button>
               )}
               <button

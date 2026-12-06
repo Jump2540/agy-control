@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
+  BellRing,
   Edit3,
   MessageSquare,
   Paperclip,
@@ -17,6 +18,7 @@ import type {
   AgyEvent,
   ConversationItem,
   ConversationListResult,
+  ConversationLiveTask,
   ProjectItem,
 } from '../../shared/types.js';
 import {
@@ -30,6 +32,91 @@ import {
 import { triggerHaptic } from '../feedback.js';
 import { Modal, SegmentedControl } from './UiPrimitives.js';
 import { ConversationChatView } from './ConversationChatView.js';
+import {
+  ProgressPinContextMenu,
+  useLongPressHandlers,
+} from './LiveTaskCard.js';
+
+function LiveProgressMiniStrip({
+  conversationId,
+  title,
+  liveTask,
+  isRunning,
+  isPinned,
+  onOpen,
+  onTogglePin,
+}: {
+  conversationId: string;
+  title?: string;
+  liveTask: ConversationLiveTask;
+  isRunning?: boolean;
+  isPinned: boolean;
+  onOpen: () => void;
+  onTogglePin?: () => void;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const canPin = Boolean(onTogglePin);
+  const longPress = useLongPressHandlers(() => {
+    if (canPin) setMenuOpen(true);
+  }, canPin);
+
+  const steps = liveTask.steps ?? [];
+  const doneCount = steps.filter(
+    (st) => st.status === 'done' || st.status === 'skipped',
+  ).length;
+  const headline =
+    steps.find((st) => st.status === 'in_progress')?.title ||
+    liveTask.focus ||
+    steps[0]?.title ||
+    '작업 진행 중';
+
+  return (
+    <>
+      <div
+        className={`live-task-mini-strip ${isPinned ? 'is-pinned' : ''}`}
+        onClick={(e) => {
+          if (longPress.consumeTriggered() || menuOpen) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+          onOpen();
+        }}
+        onTouchStart={longPress.onTouchStart}
+        onTouchMove={longPress.onTouchMove}
+        onTouchEnd={longPress.onTouchEnd}
+        onTouchCancel={longPress.onTouchCancel}
+        onContextMenu={longPress.onContextMenu}
+        title={canPin ? '탭: 대화 열기 · 길게 누르기: 알림에 표시' : undefined}
+      >
+        <span className={`live-task-mini-dot ${isRunning ? 'running' : ''}`} />
+        <span className="nav-title-ellipsis" style={{ flex: 1 }}>
+          {headline}
+        </span>
+        {isPinned && (
+          <span className="live-task-pinned-badge" title="상단 알림에 표시 중">
+            <BellRing size={10} />
+          </span>
+        )}
+        {steps.length > 0 && (
+          <span className="mono muted">
+            {doneCount}/{steps.length}
+          </span>
+        )}
+      </div>
+      {canPin && onTogglePin && (
+        <ProgressPinContextMenu
+          open={menuOpen}
+          title={title || headline}
+          subtitle={steps.length > 0 ? `${doneCount}/${steps.length}` : undefined}
+          isPinned={isPinned}
+          onTogglePin={onTogglePin}
+          onClose={() => setMenuOpen(false)}
+        />
+      )}
+    </>
+  );
+}
 
 export function ConversationsTab({
   app,
@@ -41,6 +128,9 @@ export function ConversationsTab({
   selectedChat,
   sseConnected,
   lastSseEvent,
+  pinnedProgressIds,
+  onTogglePinProgress,
+  onActiveLiveTaskChange,
   onSelectChat,
   onToggleSidebar,
   onNewChat,
@@ -56,6 +146,21 @@ export function ConversationsTab({
   selectedChat?: { id: string; title?: string } | null;
   sseConnected?: boolean;
   lastSseEvent?: AgyEvent | null;
+  pinnedProgressIds?: string[];
+  onTogglePinProgress?: (opts: {
+    conversationId: string;
+    title?: string;
+    liveTask: ConversationLiveTask;
+    isRunning?: boolean;
+  }) => void;
+  onActiveLiveTaskChange?: (
+    next: {
+      conversationId: string;
+      title?: string;
+      liveTask: ConversationLiveTask | null;
+      isRunning?: boolean;
+    } | null,
+  ) => void;
   onSelectChat?: (chat: { id: string; title?: string } | null) => void;
   onToggleSidebar?: () => void;
   onNewChat?: () => void;
@@ -214,7 +319,25 @@ export function ConversationsTab({
         lsConnected={Boolean(data?.lsConnected)}
         sseConnected={sseConnected}
         lastSseEvent={lastSseEvent}
+        isPinnedToNotif={pinnedProgressIds?.includes(activeChat.id)}
+        onTogglePinToNotif={
+          onTogglePinProgress
+            ? (opts) => onTogglePinProgress({ ...opts, conversationId: activeChat.id })
+            : undefined
+        }
+        onLiveTaskChange={
+          onActiveLiveTaskChange
+            ? (liveTask, isRunning, title) =>
+                onActiveLiveTaskChange({
+                  conversationId: activeChat.id,
+                  title,
+                  liveTask,
+                  isRunning,
+                })
+            : undefined
+        }
         onBack={() => {
+          onActiveLiveTaskChange?.(null);
           setActiveChat(null);
           onReload(includeArchived);
         }}
@@ -333,28 +456,31 @@ export function ConversationsTab({
                     )}
                   </div>
                   {s.liveTask && (
-                    <div
-                      className="live-task-mini-strip"
-                      onClick={() => setActiveChat({ id: s.id })}
-                    >
-                      <span className="live-task-mini-dot" />
-                      <span className="nav-title-ellipsis" style={{ flex: 1 }}>
-                        {s.liveTask.steps.find((st) => st.status === 'in_progress')
-                          ?.title ||
-                          s.liveTask.focus ||
-                          s.liveTask.steps[0]?.title}
-                      </span>
-                      {s.liveTask.steps.length > 0 && (
-                        <span className="mono muted">
-                          {
-                            s.liveTask.steps.filter(
-                              (st) => st.status === 'done' || st.status === 'skipped',
-                            ).length
-                          }
-                          /{s.liveTask.steps.length}
-                        </span>
+                    <LiveProgressMiniStrip
+                      conversationId={s.id}
+                      title={s.liveTask.focus || `로컬 세션 ${s.id.slice(0, 8)}`}
+                      liveTask={s.liveTask}
+                      isRunning={s.liveTask.steps.some(
+                        (st) => st.status === 'in_progress',
                       )}
-                    </div>
+                      isPinned={Boolean(pinnedProgressIds?.includes(s.id))}
+                      onOpen={() => setActiveChat({ id: s.id })}
+                      onTogglePin={
+                        onTogglePinProgress
+                          ? () =>
+                              onTogglePinProgress({
+                                conversationId: s.id,
+                                title:
+                                  s.liveTask?.focus ||
+                                  `로컬 세션 ${s.id.slice(0, 8)}`,
+                                liveTask: s.liveTask!,
+                                isRunning: s.liveTask!.steps.some(
+                                  (st) => st.status === 'in_progress',
+                                ),
+                              })
+                          : undefined
+                      }
+                    />
                   )}
                 </div>
               ))}
@@ -470,34 +596,27 @@ export function ConversationsTab({
 
                     {conv.liveTask &&
                       (conv.liveTask.steps.length > 0 || conv.liveTask.focus) && (
-                        <div
-                          className="live-task-mini-strip"
-                          onClick={() =>
+                        <LiveProgressMiniStrip
+                          conversationId={conv.id}
+                          title={displayTitle}
+                          liveTask={conv.liveTask}
+                          isRunning={isRunning}
+                          isPinned={Boolean(pinnedProgressIds?.includes(conv.id))}
+                          onOpen={() =>
                             setActiveChat({ id: conv.id, title: displayTitle })
                           }
-                        >
-                          <span
-                            className={`live-task-mini-dot ${isRunning ? 'running' : ''}`}
-                          />
-                          <span className="nav-title-ellipsis" style={{ flex: 1 }}>
-                            {conv.liveTask.steps.find(
-                              (st) => st.status === 'in_progress',
-                            )?.title ||
-                              conv.liveTask.focus ||
-                              conv.liveTask.steps[0]?.title}
-                          </span>
-                          {conv.liveTask.steps.length > 0 && (
-                            <span className="mono muted">
-                              {
-                                conv.liveTask.steps.filter(
-                                  (st) =>
-                                    st.status === 'done' || st.status === 'skipped',
-                                ).length
-                              }
-                              /{conv.liveTask.steps.length}
-                            </span>
-                          )}
-                        </div>
+                          onTogglePin={
+                            onTogglePinProgress
+                              ? () =>
+                                  onTogglePinProgress({
+                                    conversationId: conv.id,
+                                    title: displayTitle,
+                                    liveTask: conv.liveTask!,
+                                    isRunning,
+                                  })
+                              : undefined
+                          }
+                        />
                       )}
 
                     {/* Clean Compact Footer + Icon Actions */}
