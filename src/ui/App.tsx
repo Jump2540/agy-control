@@ -159,7 +159,7 @@ function McpAppShell() {
   );
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'AGY Control', version: '1.3.1' },
+    appInfo: { name: 'AGY Control', version: '1.3.2' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -1530,58 +1530,65 @@ function DashboardWorkspace({
           className={`main-scroll ${isFullHeightChat ? 'no-outer-scroll' : ''}`}
         >
           {activeTab === 'overview' && (
-            <OverviewTab
-              overview={overview}
-              quota={quotaBadge}
-              accounts={accountsData}
-              runtimes={runtimesData}
-              conversations={conversationsData?.conversations}
-              loading={Boolean(loadingTab.overview)}
-              canMessage={canMessage}
-              standalone={standalone}
-              onRefresh={() => {
-                void loadOverview();
-                void loadProjects();
-                void loadQuotaHeader(false);
-                void loadAccounts(true);
-                void loadRuntimes(false);
-              }}
-              onNavigate={navigateToTab}
-              onOpenConversation={openRecentChat}
-              onQuickPrompt={handleQuickPrompt}
-              onSwitchRuntime={handleSwitchRuntime}
-            />
+            <div key="view-overview" className="view-enter view-enter-full">
+              <OverviewTab
+                overview={overview}
+                quota={quotaBadge}
+                accounts={accountsData}
+                runtimes={runtimesData}
+                conversations={conversationsData?.conversations}
+                loading={Boolean(loadingTab.overview)}
+                canMessage={canMessage}
+                standalone={standalone}
+                onRefresh={() => {
+                  void loadOverview();
+                  void loadProjects();
+                  void loadQuotaHeader(false);
+                  void loadAccounts(true);
+                  void loadRuntimes(false);
+                }}
+                onNavigate={navigateToTab}
+                onOpenConversation={openRecentChat}
+                onQuickPrompt={handleQuickPrompt}
+                onSwitchRuntime={handleSwitchRuntime}
+              />
+            </div>
           )}
 
           {activeTab === 'conversations' && selectedChat && (
-            <ConversationsTab
-              app={bridge}
-              data={conversationsData}
-              projects={projects}
-              runtimes={runtimesData}
-              loading={Boolean(loadingTab.conversations)}
-              canMessage={canMessage}
-              canUpdateContext={canUpdateContext}
-              selectedChat={selectedChat}
-              onSelectChat={setSelectedChat}
-              onToggleSidebar={() => {
-                if (window.innerWidth <= 860) {
-                  setMobileDrawerOpen((o) => !o);
-                } else {
-                  setDesktopCollapsed((c) => !c);
-                }
-              }}
-              onNewChat={() => {
-                setSelectedChat(null);
-                setActiveTab('overview');
-              }}
-              onReload={(inc) => void loadConversations(inc)}
-              onToast={showToast}
-            />
+            <div
+              key={`view-chat-${selectedChat.id}`}
+              className="view-enter view-enter-full"
+            >
+              <ConversationsTab
+                app={bridge}
+                data={conversationsData}
+                projects={projects}
+                runtimes={runtimesData}
+                loading={Boolean(loadingTab.conversations)}
+                canMessage={canMessage}
+                canUpdateContext={canUpdateContext}
+                selectedChat={selectedChat}
+                onSelectChat={setSelectedChat}
+                onToggleSidebar={() => {
+                  if (window.innerWidth <= 860) {
+                    setMobileDrawerOpen((o) => !o);
+                  } else {
+                    setDesktopCollapsed((c) => !c);
+                  }
+                }}
+                onNewChat={() => {
+                  setSelectedChat(null);
+                  setActiveTab('overview');
+                }}
+                onReload={(inc) => void loadConversations(inc)}
+                onToast={showToast}
+              />
+            </div>
           )}
 
           {!isFullHeightChat && (
-            <div className="page-container">
+            <div key={`view-${activeTab}`} className="page-container view-enter">
               {activeTab === 'conversations' && !selectedChat && (
                 <ConversationsTab
                   app={bridge}

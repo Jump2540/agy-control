@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
 
 export interface ToastState {
@@ -16,7 +16,7 @@ export function Toast({
 }) {
   if (!toast) return null;
   return (
-    <div className={`toast-banner ${toast.kind}`} role="status">
+    <div key={toast.id} className={`toast-banner ${toast.kind}`} role="status">
       <span>{toast.message}</span>
       <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="닫기">
         <X size={14} />
@@ -36,13 +36,24 @@ export function Modal({
   onClose: () => void;
   children: React.ReactNode;
 }) {
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
       <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <strong>{title}</strong>
-          <button className="btn btn-ghost btn-sm" onClick={onClose}>
+          <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="창 닫기">
             <X size={15} />
           </button>
         </div>

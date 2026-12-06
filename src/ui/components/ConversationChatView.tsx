@@ -361,6 +361,15 @@ export function ConversationChatView({
             );
           })
         )}
+        {isRunning && (
+          <div className="chat-bubble-row assistant">
+            <div className="typing-dots" aria-label="응답 생성 중">
+              <span />
+              <span />
+              <span />
+            </div>
+          </div>
+        )}
         <div ref={bottomRef} />
       </div>
 

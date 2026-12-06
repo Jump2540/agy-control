@@ -137,15 +137,17 @@ export function UsageTab({
           </button>
         </div>
 
-        <AllAccountsQuotaPanel
-          summary={allAccountsQuota ?? null}
-          loading={Boolean(loadingAllAccountsQuota)}
-          refreshing={Boolean(refreshingAllAccounts)}
-          switchingRuntimeId={switchingRuntimeId}
-          onRefresh={(force) => onRefreshAllAccounts?.(force)}
-          onSwitchRuntime={onSwitchRuntime}
-          onOpenAccountsTab={onOpenAccountsTab}
-        />
+        <div key="sub-all" className="view-enter">
+          <AllAccountsQuotaPanel
+            summary={allAccountsQuota ?? null}
+            loading={Boolean(loadingAllAccountsQuota)}
+            refreshing={Boolean(refreshingAllAccounts)}
+            switchingRuntimeId={switchingRuntimeId}
+            onRefresh={(force) => onRefreshAllAccounts?.(force)}
+            onSwitchRuntime={onSwitchRuntime}
+            onOpenAccountsTab={onOpenAccountsTab}
+          />
+        </div>
       </div>
     );
   }
@@ -169,7 +171,7 @@ export function UsageTab({
             현재 계정 · 14일 토큰 통계
           </button>
         </div>
-        <div className="empty-state">
+        <div key="sub-tel-empty" className="empty-state view-enter">
           {loading ? '남은 할당량과 사용량 데이터를 불러오는 중...' : '사용량 데이터를 불러오지 못했습니다.'}
         </div>
       </div>
@@ -237,7 +239,7 @@ export function UsageTab({
       </div>
 
       {/* Live Antigravity Remaining Quota Section */}
-      <div className="card">
+      <div key="sub-tel" className="card view-enter">
         <div className="item-title-row" style={{ marginBottom: 10 }}>
           <div className="row">
             <Gauge size={16} />

@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
-  ChevronUp,
   Circle,
   MinusCircle,
   XCircle,
@@ -101,29 +100,36 @@ export function LiveTaskCard({
                 {doneCount}/{steps.length}
               </span>
             )}
-            {hasSteps &&
-              (expanded ? (
-                <ChevronDown size={14} className="muted" />
-              ) : (
-                <ChevronUp size={14} className="muted" />
-              ))}
+            {hasSteps && (
+              <ChevronDown
+                size={14}
+                className={`muted live-task-chevron ${expanded ? 'rotated' : ''}`}
+              />
+            )}
           </span>
         </button>
 
-        {/* Antigravity Step Checklist Body */}
-        {expanded && hasSteps && (
-          <div className="live-task-list">
-            {steps.map((step, idx) => (
-              <div
-                key={`${idx}-${step.title}`}
-                className={`live-task-row live-task-row-${step.status}`}
-              >
-                <span className="live-task-step-glyph">
-                  <StepIcon status={step.status} />
-                </span>
-                <span className="live-task-step-title">{step.title}</span>
+        {/* Smooth CSS-Grid Collapsible Step Checklist Body */}
+        {hasSteps && (
+          <div
+            className={`live-task-collapse ${expanded ? 'open' : ''}`}
+            aria-hidden={!expanded}
+          >
+            <div className="live-task-collapse-inner">
+              <div className="live-task-list">
+                {steps.map((step, idx) => (
+                  <div
+                    key={`${idx}-${step.title}`}
+                    className={`live-task-row live-task-row-${step.status}`}
+                  >
+                    <span className="live-task-step-glyph">
+                      <StepIcon status={step.status} />
+                    </span>
+                    <span className="live-task-step-title">{step.title}</span>
+                  </div>
+                ))}
               </div>
-            ))}
+            </div>
           </div>
         )}
       </div>

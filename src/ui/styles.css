@@ -33,6 +33,13 @@
 
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+
+  /* Motion & Spring Tokens */
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-smooth: cubic-bezier(0.25, 0.8, 0.25, 1);
+  --dur-fast: 140ms;
+  --dur-base: 240ms;
+  --dur-slow: 420ms;
 }
 
 :root[data-theme='light'] {
@@ -99,6 +106,7 @@ body,
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   overscroll-behavior: contain;
+  transition: background-color 220ms ease, color 180ms ease;
 }
 
 button,
@@ -149,7 +157,12 @@ textarea {
   flex-direction: column;
   padding-top: var(--safe-top);
   padding-bottom: var(--safe-bottom);
-  transition: width 0.2s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    width var(--dur-base) var(--ease-spring),
+    transform 260ms var(--ease-spring),
+    background-color 220ms ease,
+    border-color 180ms ease;
+  will-change: transform;
   z-index: 50;
   overflow: hidden;
 }
@@ -242,7 +255,14 @@ textarea {
   width: 100%;
   font-size: 13.5px;
   font-weight: 500;
-  transition: background 0.14s ease;
+  transition:
+    background var(--dur-fast) ease,
+    color var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.nav-tab:active {
+  transform: scale(0.975);
 }
 
 .nav-tab:hover {
@@ -266,6 +286,13 @@ textarea {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition:
+    background var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.topbar-title-pill:active {
+  transform: scale(0.97);
 }
 
 .nav-count {
@@ -349,6 +376,14 @@ textarea {
   cursor: pointer;
   position: relative;
   flex-shrink: 0;
+  transition:
+    background var(--dur-fast) ease,
+    color var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.icon-btn:active {
+  transform: scale(0.92);
 }
 
 .icon-btn:hover {
@@ -371,6 +406,13 @@ textarea {
   max-width: 100%;
   overflow: hidden;
   white-space: nowrap;
+  transition:
+    background var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.topbar-title-pill:active {
+  transform: scale(0.97);
 }
 
 .topbar-brand-name {
@@ -386,6 +428,13 @@ textarea {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition:
+    background var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.topbar-title-pill:active {
+  transform: scale(0.97);
 }
 
 @media (max-width: 400px) {
@@ -516,12 +565,22 @@ textarea {
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease;
+  transition:
+    background var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring),
+    box-shadow var(--dur-base) ease;
 }
 
 .chatgpt-chip:hover {
   background: var(--bg-tertiary);
   border-color: rgba(255, 255, 255, 0.2);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+}
+
+.chatgpt-chip:active {
+  transform: scale(0.965);
 }
 
 .chatgpt-status-strip {
@@ -551,6 +610,15 @@ textarea {
   flex-direction: column;
   gap: 6px;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
+  transition:
+    border-color var(--dur-fast) ease,
+    box-shadow var(--dur-base) var(--ease-spring),
+    background-color 220ms ease;
+}
+
+.chatgpt-pill-box:focus-within {
+  border-color: rgba(16, 163, 127, 0.48);
+  box-shadow: 0 6px 26px rgba(16, 163, 127, 0.16);
 }
 
 .chatgpt-pill-textarea {
@@ -769,16 +837,25 @@ textarea {
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
+  transition:
+    background-color 220ms ease,
+    border-color 180ms ease,
+    box-shadow 200ms var(--ease-spring),
+    transform 180ms var(--ease-spring);
 }
 
 .card.clickable {
   cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
 }
 
 .card.clickable:hover {
   border-color: var(--ring-primary);
   background: var(--bg-tertiary);
+  transform: translateY(-1px);
+}
+
+.card.clickable:active {
+  transform: scale(0.988);
 }
 
 .kpi-label {
@@ -825,7 +902,16 @@ textarea {
   white-space: nowrap;
   flex-shrink: 0;
   max-width: 100%;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition:
+    background var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    color var(--dur-fast) ease,
+    opacity var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.96);
 }
 
 .btn-wrap {
@@ -953,6 +1039,15 @@ textarea {
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
+  transition:
+    background var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    color var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.subtab:active {
+  transform: scale(0.965);
 }
 
 .subtab:hover {
@@ -977,12 +1072,17 @@ textarea {
   background: var(--bg-primary);
   color: var(--fg-primary);
   outline: none;
+  transition:
+    border-color var(--dur-fast) ease,
+    box-shadow var(--dur-fast) ease,
+    background-color 180ms ease;
 }
 
 .input:focus,
 .select:focus,
 .textarea:focus {
   border-color: var(--ring-primary);
+  box-shadow: 0 0 0 2px rgba(16, 163, 127, 0.2);
 }
 
 .textarea {
@@ -1107,6 +1207,11 @@ textarea {
   height: 100%;
   border-radius: 999px;
   background: var(--ring-primary);
+  transform-origin: left center;
+  transition:
+    width 520ms var(--ease-spring),
+    background-color 220ms ease;
+  animation: agy-bar-grow 520ms var(--ease-spring) both;
 }
 
 .progress-fill.success {
@@ -1139,11 +1244,13 @@ textarea {
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.62);
+  backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 16px;
   z-index: 60;
+  animation: agy-backdrop-in 180ms ease both;
 }
 
 .modal-panel {
@@ -1156,6 +1263,7 @@ textarea {
   border-radius: var(--radius-lg);
   padding: 18px;
   box-shadow: 0 20px 52px rgba(0, 0, 0, 0.5);
+  animation: agy-modal-pop 260ms var(--ease-spring) both;
 }
 
 @media (max-width: 600px) {
@@ -1169,6 +1277,7 @@ textarea {
     border-bottom-left-radius: 0;
     border-bottom-right-radius: 0;
     padding-bottom: calc(20px + var(--safe-bottom));
+    animation: agy-sheet-up 280ms var(--ease-spring) both;
   }
 }
 
@@ -1197,6 +1306,7 @@ textarea {
   justify-content: space-between;
   gap: 10px;
   font-size: 12.5px;
+  animation: agy-toast-in 240ms var(--ease-spring) both;
 }
 
 @media (max-width: 600px) {
@@ -1282,7 +1392,9 @@ textarea {
   display: flex;
   align-items: flex-end;
   border-radius: 4px 4px 0 0;
-  transition: height 0.2s ease;
+  transform-origin: bottom center;
+  transition: height 420ms var(--ease-spring);
+  animation: agy-bar-rise 460ms var(--ease-spring) both;
 }
 
 .usage-bar-fresh {
@@ -1296,6 +1408,13 @@ textarea {
   color: var(--fg-tertiary);
   font-family: var(--font-mono-stack);
   white-space: nowrap;
+  transition:
+    background var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.topbar-title-pill:active {
+  transform: scale(0.97);
 }
 
 @media (max-width: 600px) {
@@ -1467,6 +1586,13 @@ textarea {
   font-size: 11.5px;
   overflow-x: auto;
   white-space: nowrap;
+  transition:
+    background var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.topbar-title-pill:active {
+  transform: scale(0.97);
 }
 
 .fsm-state-grid {
@@ -1559,6 +1685,13 @@ textarea {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition:
+    background var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.topbar-title-pill:active {
+  transform: scale(0.97);
 }
 
 .live-task-header-right {
@@ -1743,6 +1876,13 @@ textarea {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition:
+    background var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.topbar-title-pill:active {
+  transform: scale(0.97);
 }
 
 .wizard-step-chip.done {
@@ -1979,5 +2119,265 @@ textarea {
 
   .all-quota-sort {
     width: 100%;
+  }
+}
+
+/* Global Motion System, View Transitions, Accordion & Chat Motion */
+.spin {
+  animation: agy-spin 0.9s linear infinite;
+}
+
+.update-badge-dot {
+  animation: agy-pulse-ring 2s ease-in-out infinite;
+}
+
+.view-enter {
+  animation: agy-view-enter var(--dur-base) var(--ease-spring) both;
+}
+
+.view-enter-full {
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chatgpt-emblem {
+  animation: agy-card-enter 340ms var(--ease-spring) both;
+}
+
+.chatgpt-greeting-title {
+  animation: agy-card-enter 360ms var(--ease-spring) 40ms both;
+}
+
+.chatgpt-chips {
+  animation: agy-card-enter 380ms var(--ease-spring) 80ms both;
+}
+
+.chatgpt-status-strip {
+  animation: agy-card-enter 400ms var(--ease-spring) 120ms both;
+}
+
+.all-quota-kpi-box,
+.all-quota-card,
+.quota-bucket-card {
+  animation: agy-card-enter 280ms var(--ease-spring) both;
+}
+
+.all-quota-grid > :nth-child(2),
+.all-quota-kpi-grid > :nth-child(2),
+.quota-grid > :nth-child(2) {
+  animation-delay: 35ms;
+}
+
+.all-quota-grid > :nth-child(3),
+.all-quota-kpi-grid > :nth-child(3),
+.quota-grid > :nth-child(3) {
+  animation-delay: 70ms;
+}
+
+.all-quota-grid > :nth-child(4),
+.all-quota-kpi-grid > :nth-child(4),
+.quota-grid > :nth-child(4) {
+  animation-delay: 105ms;
+}
+
+.all-quota-grid > :nth-child(5),
+.quota-grid > :nth-child(5) {
+  animation-delay: 140ms;
+}
+
+.all-quota-grid > :nth-child(6),
+.quota-grid > :nth-child(6) {
+  animation-delay: 175ms;
+}
+
+.all-quota-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+}
+
+.live-task-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--dur-base) var(--ease-spring),
+    opacity 180ms ease;
+}
+
+.live-task-collapse.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.live-task-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.live-task-chevron {
+  transition: transform var(--dur-base) var(--ease-spring);
+}
+
+.live-task-chevron.rotated {
+  transform: rotate(180deg);
+}
+
+.chat-bubble-row {
+  animation: agy-msg-in 220ms var(--ease-spring) both;
+}
+
+.typing-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-secondary);
+}
+
+.typing-dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fg-info);
+  animation: agy-dot-bounce 1.2s ease-in-out infinite;
+}
+
+.typing-dots span:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.typing-dots span:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+@keyframes agy-view-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.994);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes agy-card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes agy-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes agy-modal-pop {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes agy-sheet-up {
+  from {
+    opacity: 0.4;
+    transform: translateY(36px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes agy-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes agy-msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes agy-bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes agy-bar-rise {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes agy-pulse-ring {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(16, 163, 127, 0.5);
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(16, 163, 127, 0);
+  }
+}
+
+@keyframes agy-dot-bounce {
+  0%,
+  80%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
