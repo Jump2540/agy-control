@@ -88,6 +88,7 @@ import {
   type AppNotificationEntry,
   type AppNotificationPermission,
   type AppNotificationPrefs,
+  type LiveProgressNotificationPayload,
   buildLiveProgressPayload,
   checkLowQuotaNotification,
   consumePendingAndroidNavTarget,
@@ -105,11 +106,17 @@ import {
   savePinnedProgressIds,
   setNotifPromptDismissed,
   shouldSendOsPopupForEntry,
+  shouldShowInAppBannerForEntry,
   syncAndroidNotificationConfig,
   triggerNotificationFeedback,
   unpinOsLiveProgress,
   updateOsLiveProgress,
 } from './notifications.js';
+import {
+  type InAppBannerItem,
+  InAppBannerStack,
+  NotificationCenterModal,
+} from './components/NotificationCenter.js';
 import {
   AccountAvatar,
   BrandGlyph,
@@ -359,11 +366,12 @@ function StandaloneAppShell() {
   const lastSseActivityRef = useRef(0);
   const failoverInFlightRef = useRef(false);
 
+  const toastSeqRef = useRef(0);
   const showToast = useCallback(
     (kind: 'info' | 'success' | 'error', message: string) => {
       if (kind === 'success') triggerHaptic('success');
       else if (kind === 'error') triggerHaptic('error');
-      const id = Date.now();
+      const id = ++toastSeqRef.current;
       setToast({ id, kind, message });
       window.setTimeout(() => {
         setToast((cur) => (cur?.id === id ? null : cur));
@@ -714,8 +722,7 @@ function StandaloneAppShell() {
                 if (
                   ev.type === 'account.switched' ||
                   ev.type === 'account.logout' ||
-                  ev.type === 'account.auth_state' ||
-                  ev.type.startsWith('worker.')
+                  (ev.type.startsWith('worker.') && ev.type !== 'worker.reauth_required')
                 ) {
                   showToast('info', `[실시간] ${ev.summary}`);
                 }
@@ -1440,6 +1447,7 @@ function DashboardWorkspace({
     loadNotificationFeed(),
   );
   const [notifModalOpen, setNotifModalOpen] = useState(false);
+  const [inAppBanners, setInAppBanners] = useState<InAppBannerItem[]>([]);
   const [pinnedProgressIds, setPinnedProgressIds] = useState<string[]>(() =>
     loadPinnedProgressIds(),
   );
@@ -1450,38 +1458,99 @@ function DashboardWorkspace({
     isRunning?: boolean;
   } | null>(null);
   const lastProgressSigRef = useRef<Map<string, string>>(new Map());
+  const seenNotifIdsRef = useRef<Set<string>>(
+    new Set(notifFeed.map((it) => it.id)),
+  );
   const lastNotifiedSseIdRef = useRef<string | null>(null);
   const lastLowQuotaKeyRef = useRef<string | null>(null);
   const notifiedUpdateVerRef = useRef<string | null>(null);
 
-  const pushNotifEntry = useCallback(
-    (
-      entry: Omit<AppNotificationEntry, 'read'>,
-      options?: { forceOs?: boolean },
-    ) => {
+  const dismissInAppBanner = useCallback((id: string) => {
+    setInAppBanners((prev) => prev.filter((b) => b.id !== id));
+  }, []);
+
+  const markNotifReadAndNavigate = useCallback(
+    (item: AppNotificationEntry) => {
       setNotifFeed((prev) => {
-        if (prev.some((it) => it.id === entry.id)) return prev;
-        const next: AppNotificationEntry[] = [
-          { ...entry, read: false },
-          ...prev,
-        ].slice(0, 30);
+        const next = prev.map((x) =>
+          x.id === item.id ? { ...x, read: true } : x,
+        );
         saveNotificationFeed(next);
         return next;
       });
-      triggerNotificationFeedback(entry.kind);
+      dismissInAppBanner(item.id);
+      setNotifModalOpen(false);
+      if (item.conversationId) {
+        const matched = conversationsData?.conversations?.find(
+          (c) => c.id === item.conversationId,
+        );
+        setSelectedChat({
+          id: item.conversationId,
+          title:
+            matched?.title ||
+            matched?.summary ||
+            item.conversationId.slice(0, 10),
+        });
+        setActiveTab('conversations');
+        return;
+      }
+      if (item.tab) {
+        setActiveTab(item.tab);
+      }
+    },
+    [conversationsData, dismissInAppBanner],
+  );
+
+  const pushNotifEntry = useCallback(
+    (
+      entry: Omit<AppNotificationEntry, 'read'>,
+      options?: { forceOs?: boolean; forceBanner?: boolean },
+    ) => {
+      if (seenNotifIdsRef.current.has(entry.id)) return;
+      seenNotifIdsRef.current.add(entry.id);
+      if (seenNotifIdsRef.current.size > 120) {
+        const recent = Array.from(seenNotifIdsRef.current).slice(-60);
+        seenNotifIdsRef.current = new Set(recent);
+      }
+
+      const fullEntry: AppNotificationEntry = { ...entry, read: false };
+      setNotifFeed((prev) => {
+        if (prev.some((it) => it.id === entry.id)) return prev;
+        const next = [fullEntry, ...prev].slice(0, 30);
+        saveNotificationFeed(next);
+        return next;
+      });
+
+      const isVisible =
+        typeof document === 'undefined' ||
+        document.visibilityState === 'visible';
+      const ctx = {
+        activeTab,
+        selectedChatId: selectedChat?.id ?? null,
+        isVisible,
+      };
+
+      triggerNotificationFeedback(entry.kind, {
+        vibrate: notifPrefs.vibrate,
+        sound: notifPrefs.sound && isVisible,
+      });
+
+      if (
+        options?.forceBanner ||
+        shouldShowInAppBannerForEntry(entry, ctx, notifPrefs)
+      ) {
+        const durationMs = entry.kind === 'alert' ? 7600 : 5200;
+        setInAppBanners((prev) =>
+          [{ ...fullEntry, durationMs }, ...prev.filter((b) => b.id !== entry.id)].slice(
+            0,
+            3,
+          ),
+        );
+      }
+
       const shouldOs =
         options?.forceOs ||
-        shouldSendOsPopupForEntry(
-          entry,
-          {
-            activeTab,
-            selectedChatId: selectedChat?.id ?? null,
-            isVisible:
-              typeof document === 'undefined' ||
-              document.visibilityState === 'visible',
-          },
-          notifPrefs,
-        );
+        shouldSendOsPopupForEntry(entry, ctx, notifPrefs);
       if (shouldOs) {
         fireOsNotification({
           kind: entry.kind,
@@ -1589,14 +1658,11 @@ function DashboardWorkspace({
       timestamp: new Date().toISOString(),
       tab: 'integrations',
     };
-    pushNotifEntry(testEntry, { forceOs: true });
-    showToast(
-      perm === 'granted' ? 'success' : 'info',
-      perm === 'granted'
-        ? 'OS 알림 및 인앱 알림 테스트를 전송했습니다.'
-        : '인앱 알림 내역에 기록되었습니다. OS 배너를 보려면 알림 권한을 허용하세요.',
-    );
-  }, [pushNotifEntry, showToast]);
+    pushNotifEntry(testEntry, { forceOs: true, forceBanner: true });
+    if (!notifPrefs.enabled || !notifPrefs.inAppBanners) {
+      showToast('info', '인앱 알림 내역에 테스트 알림을 추가했습니다.');
+    }
+  }, [pushNotifEntry, showToast, notifPrefs.enabled, notifPrefs.inAppBanners]);
 
   useEffect(() => {
     if (requestedTab) setActiveTab(requestedTab);
@@ -1753,9 +1819,9 @@ function DashboardWorkspace({
     };
   }, [conversationsData]);
 
-  // Keep all pinned progress notifications synced in real time while foregrounded
-  useEffect(() => {
-    if (pinnedProgressIds.length === 0) return;
+  const pinnedProgressPayloads = useMemo(() => {
+    if (pinnedProgressIds.length === 0) return [];
+    const list: LiveProgressNotificationPayload[] = [];
     for (const cid of pinnedProgressIds) {
       let title: string | undefined;
       let liveTask: ConversationLiveTask | null | undefined;
@@ -1782,18 +1848,28 @@ function DashboardWorkspace({
       }
 
       if (!liveTask) continue;
-      const payload = buildLiveProgressPayload({
-        conversationId: cid,
-        title,
-        liveTask,
-        isRunning,
-      });
+      list.push(
+        buildLiveProgressPayload({
+          conversationId: cid,
+          title,
+          liveTask,
+          isRunning,
+        }),
+      );
+    }
+    return list;
+  }, [pinnedProgressIds, conversationsData, activeChatLiveTask]);
+
+  // Keep all pinned progress notifications synced in real time while foregrounded
+  useEffect(() => {
+    for (const payload of pinnedProgressPayloads) {
+      const cid = payload.conversationId;
       if (lastProgressSigRef.current.get(cid) !== payload.signature) {
         lastProgressSigRef.current.set(cid, payload.signature);
         updateOsLiveProgress(payload);
       }
     }
-  }, [pinnedProgressIds, conversationsData, activeChatLiveTask]);
+  }, [pinnedProgressPayloads]);
 
   // Dispatch contextual notifications for incoming SSE events
   useEffect(() => {
@@ -2905,14 +2981,17 @@ function DashboardWorkspace({
 
               <button
                 type="button"
-                className="icon-btn"
+                className="icon-btn v6-bell-btn"
                 onClick={() => setNotifModalOpen(true)}
                 title="알림 센터"
                 aria-label="알림 센터"
-                style={{ position: 'relative' }}
               >
                 <Bell size={18} />
-                {unreadNotifCount > 0 && <span className="update-badge-dot" />}
+                {unreadNotifCount > 0 && (
+                  <span className="v6-bell-count">
+                    {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
+                  </span>
+                )}
               </button>
 
               {updateResult?.updateAvailable && (
@@ -3196,142 +3275,69 @@ function DashboardWorkspace({
         </div>
       </div>
 
+      {/* Floating Heads-Up In-App Notification Banners */}
+      <InAppBannerStack
+        banners={inAppBanners}
+        onOpenBanner={markNotifReadAndNavigate}
+        onDismissBanner={dismissInAppBanner}
+      />
+
       {/* Notification Center & Quick Controls Modal */}
       {notifModalOpen && (
-        <Modal
+        <NotificationCenterModal
           open={notifModalOpen}
-          title={`알림 센터${unreadNotifCount > 0 ? ` (${unreadNotifCount})` : ''}`}
           onClose={() => setNotifModalOpen(false)}
-        >
-          <div className="list-stack" style={{ gap: 10 }}>
-            <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-              <span
-                className={`pill ${
-                  notifPerm === 'granted'
-                    ? 'pill-success'
-                    : notifPerm === 'denied'
-                      ? 'pill-danger'
-                      : 'pill-warning'
-                }`}
-              >
-                {notifPerm === 'granted'
-                  ? 'OS 푸시 허용됨'
-                  : notifPerm === 'denied'
-                    ? 'OS 권한 차단됨'
-                    : notifPerm === 'unsupported'
-                      ? '인앱 알림만 활성'
-                      : '권한 요청 대기'}
-              </span>
-              <div className="row" style={{ gap: 6 }}>
-                {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => void handleRequestNotifPermission()}
-                  >
-                    권한 허용
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void handleSendTestNotification()}
-                >
-                  테스트
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ghost"
-                  onClick={() => {
-                    setNotifModalOpen(false);
-                    navigateToTab('integrations');
-                  }}
-                >
-                  상세 설정
-                </button>
-              </div>
-            </div>
-
-            {notifFeed.length > 0 && (
-              <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ghost"
-                  onClick={() => {
-                    setNotifFeed((prev) => {
-                      const next = prev.map((it) => ({ ...it, read: true }));
-                      saveNotificationFeed(next);
-                      return next;
-                    });
-                  }}
-                >
-                  모두 읽음
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ghost"
-                  onClick={() => {
-                    setNotifFeed([]);
-                    saveNotificationFeed([]);
-                  }}
-                >
-                  기록 비우기
-                </button>
-              </div>
-            )}
-
-            {notifFeed.length === 0 ? (
-              <div className="empty-state" style={{ padding: '24px 12px' }}>
-                수신된 작업·시스템 알림이 아직 없습니다.
-              </div>
-            ) : (
-              <div className="list-stack" style={{ gap: 6, maxHeight: 360, overflowY: 'auto' }}>
-                {notifFeed.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`v6-notif-feed-row ${item.read ? '' : 'is-unread'}`}
-                    onClick={() => {
-                      setNotifFeed((prev) => {
-                        const next = prev.map((x) =>
-                          x.id === item.id ? { ...x, read: true } : x,
-                        );
-                        saveNotificationFeed(next);
-                        return next;
-                      });
-                      setNotifModalOpen(false);
-                      if (item.conversationId) {
-                        const matched = conversationsData?.conversations?.find(
-                          (c) => c.id === item.conversationId,
-                        );
-                        setSelectedChat({
-                          id: item.conversationId,
-                          title:
-                            matched?.title ||
-                            matched?.summary ||
-                            item.conversationId.slice(0, 10),
-                        });
-                        setActiveTab('conversations');
-                      } else if (item.tab) {
-                        navigateToTab(item.tab);
-                      }
-                    }}
-                  >
-                    <div className="row" style={{ justifyContent: 'space-between', width: '100%' }}>
-                      <strong style={{ fontSize: 12.5 }}>{item.title}</strong>
-                      <span className="muted mono" style={{ fontSize: 10.5 }}>
-                        {formatRelativeTime(item.timestamp)}
-                      </span>
-                    </div>
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      {item.body}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </Modal>
+          notifPerm={notifPerm}
+          unreadCount={unreadNotifCount}
+          notifFeed={notifFeed}
+          pinnedEntries={pinnedProgressPayloads}
+          onRequestPermission={() => void handleRequestNotifPermission()}
+          onSendTest={() => void handleSendTestNotification()}
+          onOpenSettings={() => {
+            setNotifModalOpen(false);
+            navigateToTab('integrations');
+          }}
+          onMarkAllRead={() => {
+            setNotifFeed((prev) => {
+              const next = prev.map((it) => ({ ...it, read: true }));
+              saveNotificationFeed(next);
+              return next;
+            });
+          }}
+          onClearRead={() => {
+            setNotifFeed((prev) => {
+              const next = prev.filter((it) => !it.read);
+              saveNotificationFeed(next);
+              return next;
+            });
+          }}
+          onClearAll={() => {
+            setNotifFeed([]);
+            saveNotificationFeed([]);
+          }}
+          onDeleteEntry={(id) => {
+            setNotifFeed((prev) => {
+              const next = prev.filter((it) => it.id !== id);
+              saveNotificationFeed(next);
+              return next;
+            });
+          }}
+          onOpenEntry={markNotifReadAndNavigate}
+          onOpenPinnedConversation={(cid, title) => {
+            setNotifModalOpen(false);
+            setSelectedChat({ id: cid, title: title || cid.slice(0, 10) });
+            setActiveTab('conversations');
+          }}
+          onUnpinProgress={(cid) => {
+            const next = pinnedProgressIds.filter((id) => id !== cid);
+            setPinnedProgressIds(next);
+            savePinnedProgressIds(next);
+            lastProgressSigRef.current.delete(cid);
+            unpinOsLiveProgress(cid);
+            triggerHaptic('light');
+            showToast('info', '알림에서 진행상황 표시를 해제했습니다.');
+          }}
+        />
       )}
 
       {/* GitHub Auto-Update Modal */}

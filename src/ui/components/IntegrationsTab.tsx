@@ -466,6 +466,18 @@ const unsubscribe = agy.subscribeEvents((ev) => {
               <label className="v6-notif-toggle">
                 <input
                   type="checkbox"
+                  checked={notifPrefs.inAppBanners}
+                  disabled={!notifPrefs.enabled}
+                  onChange={(e) =>
+                    onUpdateNotifPrefs({ inAppBanners: e.target.checked })
+                  }
+                />
+                <span>인앱 상단 팝업 배너 표시</span>
+              </label>
+
+              <label className="v6-notif-toggle">
+                <input
+                  type="checkbox"
                   checked={notifPrefs.onlyWhenInactive}
                   disabled={!notifPrefs.enabled}
                   onChange={(e) =>

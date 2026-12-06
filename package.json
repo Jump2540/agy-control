@@ -1,6 +1,6 @@
 {
   "name": "agy-control",
-  "version": "1.5.10",
+  "version": "1.5.11",
   "description": "Antigravity Management System — MCP App plugin for conversations, customizations, automations, orchestration, and project governance",
   "private": true,
   "type": "module",

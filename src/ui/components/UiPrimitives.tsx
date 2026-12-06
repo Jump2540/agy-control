@@ -37,6 +37,14 @@ export function Toast({
   toast: ToastState | null;
   onClose: () => void;
 }) {
+  const [dragX, setDragX] = React.useState(0);
+  const startXRef = React.useRef<number | null>(null);
+
+  useEffect(() => {
+    setDragX(0);
+    startXRef.current = null;
+  }, [toast?.id]);
+
   if (!toast) return null;
   const Icon =
     toast.kind === 'success'
@@ -45,19 +53,49 @@ export function Toast({
         ? AlertCircle
         : Info;
   return (
-    <div key={toast.id} className={`toast-banner ${toast.kind}`} role="status">
+    <div
+      key={toast.id}
+      className={`toast-banner ${toast.kind}`}
+      role={toast.kind === 'error' ? 'alert' : 'status'}
+      style={
+        dragX !== 0
+          ? {
+              transform: `translate3d(${dragX}px, 0, 0)`,
+              opacity: Math.max(0.25, 1 - Math.abs(dragX) / 140),
+            }
+          : undefined
+      }
+      onTouchStart={(e) => {
+        if (e.touches.length === 1) startXRef.current = e.touches[0].clientX;
+      }}
+      onTouchMove={(e) => {
+        if (startXRef.current !== null && e.touches.length === 1) {
+          setDragX(e.touches[0].clientX - startXRef.current);
+        }
+      }}
+      onTouchEnd={() => {
+        if (Math.abs(dragX) > 54) {
+          triggerHaptic('light');
+          onClose();
+        } else {
+          setDragX(0);
+        }
+        startXRef.current = null;
+      }}
+    >
       <span className="toast-icon" aria-hidden="true">
         <Icon size={16} />
       </span>
-      <span style={{ flex: 1, minWidth: 0 }}>{toast.message}</span>
+      <span className="toast-msg">{toast.message}</span>
       <button
         type="button"
-        className="btn btn-ghost btn-sm"
+        className="toast-close-btn"
         onClick={onClose}
         aria-label="닫기"
       >
-        <X size={14} />
+        <X size={13} />
       </button>
+      <div className="toast-timer-bar" aria-hidden="true" />
     </div>
   );
 }

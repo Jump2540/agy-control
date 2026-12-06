@@ -9,6 +9,7 @@ import { triggerHaptic } from './feedback.js';
 export interface AppNotificationPrefs {
   enabled: boolean;
   backgroundServiceEnabled: boolean;
+  inAppBanners: boolean;
   taskCompleted: boolean;
   queueUpdates: boolean;
   accountAlerts: boolean;
@@ -78,6 +79,7 @@ const MAX_FEED_ITEMS = 30;
 export const DEFAULT_NOTIFICATION_PREFS: AppNotificationPrefs = {
   enabled: true,
   backgroundServiceEnabled: true,
+  inAppBanners: true,
   taskCompleted: true,
   queueUpdates: true,
   accountAlerts: true,
@@ -108,6 +110,8 @@ export function loadNotificationPrefs(): AppNotificationPrefs {
       backgroundServiceEnabled:
         parsed.backgroundServiceEnabled ??
         DEFAULT_NOTIFICATION_PREFS.backgroundServiceEnabled,
+      inAppBanners:
+        parsed.inAppBanners ?? DEFAULT_NOTIFICATION_PREFS.inAppBanners,
       taskCompleted:
         parsed.taskCompleted ?? DEFAULT_NOTIFICATION_PREFS.taskCompleted,
       queueUpdates:
@@ -537,8 +541,78 @@ export function checkLowQuotaNotification(
   };
 }
 
-export function triggerNotificationFeedback(kind: 'task' | 'alert' | 'system'): void {
-  triggerHaptic(kind === 'alert' ? 'error' : 'success');
+export function shouldShowInAppBannerForEntry(
+  entry: Omit<AppNotificationEntry, 'read'>,
+  ctx: {
+    activeTab: TabId;
+    selectedChatId?: string | null;
+    isVisible: boolean;
+  },
+  prefs: AppNotificationPrefs,
+): boolean {
+  if (!prefs.enabled || !prefs.inAppBanners || !ctx.isVisible) return false;
+  if (entry.kind === 'alert') return true;
+  if (
+    prefs.onlyWhenInactive &&
+    entry.conversationId &&
+    ctx.activeTab === 'conversations' &&
+    ctx.selectedChatId === entry.conversationId
+  ) {
+    return false;
+  }
+  return true;
+}
+
+let sharedAudioCtx: AudioContext | null = null;
+
+export function playInAppNotificationSound(kind: 'task' | 'alert' | 'system'): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtor) return;
+    const ctx = sharedAudioCtx ?? new AudioCtor();
+    sharedAudioCtx = ctx;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+    const now = ctx.currentTime;
+    const tones =
+      kind === 'alert'
+        ? [523.25, 392.0]
+        : kind === 'task'
+          ? [523.25, 659.25]
+          : [440.0, 554.37];
+    tones.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.085);
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.085);
+      gain.gain.exponentialRampToValueAtTime(0.032, now + idx * 0.085 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.085 + 0.14);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.085);
+      osc.stop(now + idx * 0.085 + 0.15);
+    });
+  } catch {
+    // Web Audio may be blocked before user interaction; fail silently
+  }
+}
+
+export function triggerNotificationFeedback(
+  kind: 'task' | 'alert' | 'system',
+  opts?: { vibrate?: boolean; sound?: boolean },
+): void {
+  if (opts?.vibrate !== false) {
+    triggerHaptic(kind === 'alert' ? 'error' : 'success');
+  }
+  if (opts?.sound) {
+    playInAppNotificationSound(kind);
+  }
 }
 
 export interface LiveProgressNotificationPayload {
