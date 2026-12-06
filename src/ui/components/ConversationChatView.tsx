@@ -1,17 +1,33 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowUp,
   BrainCircuit,
   Check,
+  ChevronDown,
+  ChevronRight,
   Code2,
   Copy,
   CornerDownLeft,
+  Download,
+  FileDiff,
+  ListTree,
+  Loader2,
   Menu,
   RefreshCw,
+  Search,
+  SlidersHorizontal,
   Sparkles,
   SquarePen,
+  Terminal,
   ThumbsDown,
   ThumbsUp,
   Wrench,
@@ -23,10 +39,201 @@ import type {
 } from '../../shared/types.js';
 import { type AppOrBridge, callTool, formatRelativeTime } from '../api.js';
 import { triggerHaptic } from '../feedback.js';
+import {
+  deriveFollowUpQuestions,
+  extractResponseOutline,
+  summarizeToolRunGroup,
+  type ResponseOutlineEntry,
+  type ToolRunGroupSummary,
+} from '../lib/chat-markdown.js';
 import { LiveTaskCard } from './LiveTaskCard.js';
-import { MarkdownResponse } from './MarkdownResponse.js';
+import { FollowUpChipBar, MarkdownResponse } from './MarkdownResponse.js';
 
 type TurnVote = 'like' | 'dislike';
+type ComposerMode = 'agent' | 'plan' | 'ask';
+
+interface ChatViewPrefs {
+  adaptiveGrouping: boolean;
+  showTools: boolean;
+  showFollowUps: boolean;
+  instantFollowUpSend: boolean;
+}
+
+const DEFAULT_CHAT_VIEW_PREFS: ChatViewPrefs = {
+  adaptiveGrouping: true,
+  showTools: true,
+  showFollowUps: true,
+  instantFollowUpSend: true,
+};
+
+const VIEW_PREFS_STORAGE_KEY = 'agy_chat_view_prefs_v6';
+
+function loadChatViewPrefs(): ChatViewPrefs {
+  try {
+    const raw = localStorage.getItem(VIEW_PREFS_STORAGE_KEY);
+    if (!raw) return DEFAULT_CHAT_VIEW_PREFS;
+    const parsed = JSON.parse(raw) as Partial<ChatViewPrefs>;
+    return {
+      adaptiveGrouping:
+        typeof parsed.adaptiveGrouping === 'boolean'
+          ? parsed.adaptiveGrouping
+          : true,
+      showTools:
+        typeof parsed.showTools === 'boolean' ? parsed.showTools : true,
+      showFollowUps:
+        typeof parsed.showFollowUps === 'boolean' ? parsed.showFollowUps : true,
+      instantFollowUpSend:
+        typeof parsed.instantFollowUpSend === 'boolean'
+          ? parsed.instantFollowUpSend
+          : true,
+    };
+  } catch {
+    return DEFAULT_CHAT_VIEW_PREFS;
+  }
+}
+
+interface DisplayChatTurn {
+  turn: ChatTurn;
+  mergedThinking: string[];
+  mergedToolCalls: Array<{ name: string; args?: unknown }>;
+  mergedStepIndices: number[];
+  hasError: boolean;
+}
+
+function detectTurnError(
+  text: string,
+  toolCalls: Array<{ name: string; args?: unknown }>,
+): boolean {
+  for (const tc of toolCalls) {
+    try {
+      const s =
+        typeof tc.args === 'string' ? tc.args : JSON.stringify(tc.args || '');
+      if (
+        /"(?:isError|failed|error)"\s*:\s*true\b/i.test(s) ||
+        /"exitCode"\s*:\s*[1-9]\d*/.test(s)
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore serialization issues
+    }
+  }
+  const clean = (text || '').trim();
+  if (!clean) return false;
+  return /(?:^|\n)(?:Error:|FAIL\b|Exit\s+[1-9]\d*|❌\s|⚠️\s*오류)/m.test(
+    clean,
+  );
+}
+
+function buildDisplayTurns(
+  turns: ChatTurn[],
+  options: { showTools: boolean; adaptiveGrouping: boolean },
+): DisplayChatTurn[] {
+  if (!options.adaptiveGrouping) {
+    return turns
+      .filter((t) => options.showTools || Boolean(t.text?.trim()))
+      .map((t) => {
+        const toolCalls = t.toolCalls ?? [];
+        return {
+          turn: t,
+          mergedThinking: t.thinking ? [t.thinking] : [],
+          mergedToolCalls: toolCalls,
+          mergedStepIndices: [t.stepIndex],
+          hasError: detectTurnError(t.text, toolCalls),
+        };
+      });
+  }
+
+  const result: DisplayChatTurn[] = [];
+  let pendingThinking: string[] = [];
+  let pendingTools: Array<{ name: string; args?: unknown }> = [];
+  let pendingSteps: number[] = [];
+  let lastToolTurn: ChatTurn | null = null;
+
+  const flushPendingStandalone = () => {
+    if (!lastToolTurn) return;
+    if (options.showTools && (pendingTools.length > 0 || pendingThinking.length > 0)) {
+      result.push({
+        turn: lastToolTurn,
+        mergedThinking: pendingThinking,
+        mergedToolCalls: pendingTools,
+        mergedStepIndices: pendingSteps,
+        hasError: detectTurnError(lastToolTurn.text, pendingTools),
+      });
+    }
+    pendingThinking = [];
+    pendingTools = [];
+    pendingSteps = [];
+    lastToolTurn = null;
+  };
+
+  for (const t of turns) {
+    if (t.role === 'user') {
+      flushPendingStandalone();
+      if (t.text?.trim() || (t.toolCalls && t.toolCalls.length > 0)) {
+        const toolCalls = t.toolCalls ?? [];
+        result.push({
+          turn: t,
+          mergedThinking: [],
+          mergedToolCalls: toolCalls,
+          mergedStepIndices: [t.stepIndex],
+          hasError: false,
+        });
+      }
+      continue;
+    }
+
+    if (t.thinking?.trim()) pendingThinking.push(t.thinking);
+    if (t.toolCalls && t.toolCalls.length > 0) {
+      pendingTools.push(...t.toolCalls);
+    }
+    pendingSteps.push(t.stepIndex);
+    lastToolTurn = t;
+
+    if (t.text?.trim()) {
+      const mergedTools = pendingTools;
+      const mergedThoughts = pendingThinking;
+      const mergedIds = pendingSteps;
+      result.push({
+        turn: t,
+        mergedThinking: mergedThoughts,
+        mergedToolCalls: mergedTools,
+        mergedStepIndices: mergedIds,
+        hasError: detectTurnError(t.text, mergedTools),
+      });
+      pendingThinking = [];
+      pendingTools = [];
+      pendingSteps = [];
+      lastToolTurn = null;
+    }
+  }
+
+  flushPendingStandalone();
+  return result;
+}
+
+function renderRunGroupIcon(kind: ToolRunGroupSummary['iconKind']) {
+  switch (kind) {
+    case 'diff':
+      return <FileDiff size={14} aria-hidden="true" />;
+    case 'terminal':
+      return <Terminal size={14} aria-hidden="true" />;
+    case 'search':
+      return <Search size={14} aria-hidden="true" />;
+    default:
+      return <Wrench size={14} aria-hidden="true" />;
+  }
+}
+
+function buildPrefixedMessage(text: string, mode: ComposerMode): string {
+  if (mode === 'plan' && !text.startsWith('[계획 먼저]')) {
+    return `[계획 먼저] 수정이나 실행 전 단계별 계획과 변경 대상을 먼저 정리해줘.\n\n${text}`;
+  }
+  if (mode === 'ask' && !text.startsWith('[설명 · 분석]')) {
+    return `[설명 · 분석] 파일을 변경하지 말고 원인·구조 중심으로 설명해줘.\n\n${text}`;
+  }
+  return text;
+}
 
 function voteStorageKey(conversationId: string): string {
   return `agy_turn_votes:${conversationId}`;
@@ -100,13 +307,17 @@ export function ConversationChatView({
   const [transcript, setTranscript] =
     useState<ConversationTranscriptResult | null>(null);
   const [loading, setLoading] = useState(true);
-  const [showTools, setShowTools] = useState(true);
+  const [prefs, setPrefs] = useState<ChatViewPrefs>(() => loadChatViewPrefs());
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [expandedThinking, setExpandedThinking] = useState<
     Record<number, boolean>
   >({});
   const [expandedTools, setExpandedTools] = useState<Record<number, boolean>>(
     {},
   );
+  const [expandedToolItems, setExpandedToolItems] = useState<
+    Record<string, boolean>
+  >({});
   const [rawTurns, setRawTurns] = useState<Record<number, boolean>>({});
   const [copiedTurn, setCopiedTurn] = useState<number | null>(null);
   const [votes, setVotes] = useState<Record<number, TurnVote>>(() =>
@@ -116,6 +327,7 @@ export function ConversationChatView({
 
   const [draft, setDraft] = useState('');
   const [modelTier, setModelTier] = useState('flash');
+  const [composerMode, setComposerMode] = useState<ComposerMode>('agent');
   const [sending, setSending] = useState(false);
   const [crossProjectPrompt, setCrossProjectPrompt] = useState<string | null>(
     null,
@@ -125,6 +337,23 @@ export function ConversationChatView({
   const messagesRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const viewMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const updatePref = useCallback(
+    <K extends keyof ChatViewPrefs>(key: K, value: ChatViewPrefs[K]) => {
+      triggerHaptic('light');
+      setPrefs((prev) => {
+        const next = { ...prev, [key]: value };
+        try {
+          localStorage.setItem(VIEW_PREFS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota issues
+        }
+        return next;
+      });
+    },
+    [],
+  );
 
   const loadTranscript = useCallback(
     async (silent = false) => {
@@ -152,11 +381,34 @@ export function ConversationChatView({
     setCrossProjectPrompt(null);
     setExpandedThinking({});
     setExpandedTools({});
+    setExpandedToolItems({});
     setRawTurns({});
+    setViewMenuOpen(false);
     setVotes(loadTurnVotes(conversationId));
     setShowScrollBottom(false);
     void loadTranscript(false);
   }, [conversationId, loadTranscript]);
+
+  useEffect(() => {
+    if (!viewMenuOpen) return;
+    function onMouseDown(e: MouseEvent) {
+      if (
+        viewMenuRef.current &&
+        !viewMenuRef.current.contains(e.target as Node)
+      ) {
+        setViewMenuOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setViewMenuOpen(false);
+    }
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [viewMenuOpen]);
 
   const turnCount = transcript?.turns.length ?? 0;
   useEffect(() => {
@@ -243,11 +495,23 @@ export function ConversationChatView({
     }, 30);
   }
 
-  async function submitMessage(allowContinueFallback = false) {
-    const text = (
-      allowContinueFallback && crossProjectPrompt ? crossProjectPrompt : draft
-    ).trim();
-    if (!text || sending) return;
+  async function submitMessage(
+    allowContinueFallback = false,
+    overridePrompt?: string,
+  ) {
+    const rawInput =
+      overridePrompt !== undefined
+        ? overridePrompt
+        : allowContinueFallback && crossProjectPrompt
+          ? crossProjectPrompt
+          : draft;
+    const trimmed = rawInput.trim();
+    if (!trimmed || sending) return;
+
+    const messagePayload =
+      overridePrompt !== undefined
+        ? trimmed
+        : buildPrefixedMessage(trimmed, composerMode);
 
     triggerHaptic('medium');
     try {
@@ -257,7 +521,7 @@ export function ConversationChatView({
         'app_send_conversation_message',
         {
           conversationId,
-          message: text,
+          message: messagePayload,
           model: modelTier,
           allowContinueFallback,
         },
@@ -265,7 +529,7 @@ export function ConversationChatView({
 
       if (!res.ok) {
         if (res.crossProjectBlocked) {
-          setCrossProjectPrompt(text);
+          setCrossProjectPrompt(messagePayload);
           onToast(
             'info',
             '다른 프로젝트 대화입니다. 아래 버튼으로 맥락을 이어 새 대화로 계속할 수 있습니다.',
@@ -277,7 +541,9 @@ export function ConversationChatView({
       }
 
       setCrossProjectPrompt(null);
-      setDraft('');
+      if (overridePrompt === undefined) {
+        setDraft('');
+      }
 
       if (res.mode === 'continued_conversation' && res.newConversationId) {
         onToast('success', '이전 맥락을 이어 새 대화를 시작했습니다.');
@@ -301,10 +567,151 @@ export function ConversationChatView({
     `${conversationId.slice(0, 8)}…`;
   const isRunning = transcript?.runState === 'RUN_STATE_RUNNING';
 
-  const visibleTurns = (transcript?.turns ?? []).filter((t) => {
-    if (showTools) return true;
-    return Boolean(t.text);
-  });
+  const displayTurns = useMemo(
+    () =>
+      buildDisplayTurns(transcript?.turns ?? [], {
+        showTools: prefs.showTools,
+        adaptiveGrouping: prefs.adaptiveGrouping,
+      }),
+    [transcript?.turns, prefs.showTools, prefs.adaptiveGrouping],
+  );
+
+  const lastAssistantDisplayIdx = useMemo(() => {
+    for (let i = displayTurns.length - 1; i >= 0; i -= 1) {
+      if (displayTurns[i].turn.role === 'assistant') return i;
+    }
+    return -1;
+  }, [displayTurns]);
+
+  const latestFollowUps = useMemo(() => {
+    if (!prefs.showFollowUps || lastAssistantDisplayIdx < 0) return [];
+    const target = displayTurns[lastAssistantDisplayIdx];
+    if (!target.turn.text?.trim()) return [];
+    return deriveFollowUpQuestions({
+      text: target.turn.text,
+      toolCalls: target.mergedToolCalls,
+    });
+  }, [prefs.showFollowUps, displayTurns, lastAssistantDisplayIdx]);
+
+  const totalToolCount = useMemo(
+    () => displayTurns.reduce((sum, dt) => sum + dt.mergedToolCalls.length, 0),
+    [displayTurns],
+  );
+  const assistantTurnCount = useMemo(
+    () => displayTurns.filter((dt) => dt.turn.role === 'assistant').length,
+    [displayTurns],
+  );
+
+  const outlineEntries = useMemo(() => {
+    const items: Array<{
+      domId: string;
+      turnStep: number;
+      entry: ResponseOutlineEntry;
+    }> = [];
+    const assistantTurns = displayTurns.filter(
+      (dt) => dt.turn.role === 'assistant' && Boolean(dt.turn.text?.trim()),
+    );
+    for (const dt of assistantTurns.slice(-3)) {
+      const headings = extractResponseOutline(dt.turn.text);
+      headings.forEach((entry, hIdx) => {
+        items.push({
+          domId: `outline-${dt.turn.stepIndex}-${hIdx}`,
+          turnStep: dt.turn.stepIndex,
+          entry,
+        });
+      });
+    }
+    return items.slice(-10);
+  }, [displayTurns]);
+
+  function handleFollowUpAction(prompt: string) {
+    const clean = prompt.trim();
+    if (!clean) return;
+    if (lsConnected && prefs.instantFollowUpSend && !sending && !isRunning) {
+      void submitMessage(false, clean);
+      return;
+    }
+    setDraft(clean);
+    onToast(
+      'info',
+      lsConnected
+        ? '입력창에 연관 질문을 채웠습니다.'
+        : '게이트웨이 연결 대기 중: 입력창에 연관 질문을 채웠습니다.',
+    );
+    window.setTimeout(() => {
+      textareaRef.current?.focus();
+    }, 30);
+  }
+
+  function handleExpandCollapseAll(expand: boolean) {
+    triggerHaptic('light');
+    if (!expand) {
+      setExpandedTools({});
+      setExpandedThinking({});
+      setExpandedToolItems({});
+      setViewMenuOpen(false);
+      return;
+    }
+    const nextTools: Record<number, boolean> = {};
+    const nextThinking: Record<number, boolean> = {};
+    for (const dt of displayTurns) {
+      if (dt.mergedToolCalls.length > 0) nextTools[dt.turn.stepIndex] = true;
+      if (dt.mergedThinking.length > 0) nextThinking[dt.turn.stepIndex] = true;
+    }
+    setExpandedTools(nextTools);
+    setExpandedThinking(nextThinking);
+    setViewMenuOpen(false);
+  }
+
+  function handleExportJson() {
+    if (!transcript) {
+      onToast('error', '내보낼 대화 내역이 아직 없습니다.');
+      return;
+    }
+    try {
+      triggerHaptic('success');
+      const payload = {
+        conversationId,
+        title,
+        projectName: transcript.projectName || null,
+        runState: transcript.runState,
+        exportedAt: new Date().toISOString(),
+        turns: transcript.turns,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `agy-chat-${conversationId.slice(0, 8)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setViewMenuOpen(false);
+      onToast('success', '대화 내역을 JSON으로 저장했습니다.');
+    } catch {
+      onToast('error', 'JSON 내보내기에 실패했습니다.');
+    }
+  }
+
+  function handleJumpToOutline(domId: string) {
+    setViewMenuOpen(false);
+    const el = document.getElementById(domId);
+    if (!el) {
+      onToast('info', '해당 섹션을 현재 뷰에서 찾을 수 없습니다.');
+      return;
+    }
+    triggerHaptic('light');
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.remove('v6-jump-highlight');
+    void el.offsetWidth;
+    el.classList.add('v6-jump-highlight');
+    window.setTimeout(() => {
+      el.classList.remove('v6-jump-highlight');
+    }, 1500);
+  }
 
   return (
     <div className="chat-shell">
@@ -376,16 +783,138 @@ export function ConversationChatView({
         </div>
 
         <div className="topbar-right">
-          <button
-            type="button"
-            className={`btn btn-sm ${showTools ? 'btn-primary' : 'btn-ghost'}`}
-            onClick={() => setShowTools((v) => !v)}
-            title="도구 실행 내역 표시/숨김"
-            aria-label="도구 실행 내역 표시/숨김"
-          >
-            <Wrench size={13} />
-            <span className="chat-tool-label">도구</span>
-          </button>
+          <div ref={viewMenuRef} className="v6-session-menu">
+            <button
+              type="button"
+              className={`btn btn-sm ${viewMenuOpen ? 'btn-primary' : 'btn-ghost'}`}
+              onClick={() => {
+                triggerHaptic('light');
+                setViewMenuOpen((v) => !v);
+              }}
+              aria-expanded={viewMenuOpen}
+              aria-haspopup="menu"
+              title="대화 보기·아웃라인·저장 메뉴"
+            >
+              <SlidersHorizontal size={13} />
+              <span className="chat-tool-label">보기</span>
+            </button>
+            {viewMenuOpen && (
+              <div className="v6-pop" role="menu" aria-label="세션 보기 설정">
+                <div className="v6-pop-label">표시 및 흐름 옵션</div>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={prefs.adaptiveGrouping}
+                  className="v6-pop-item"
+                  onClick={() =>
+                    updatePref('adaptiveGrouping', !prefs.adaptiveGrouping)
+                  }
+                >
+                  <span>연속 도구 로그 자동 묶기</span>
+                  <span className="v6-pop-check">
+                    {prefs.adaptiveGrouping ? '✓' : ''}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={prefs.showTools}
+                  className="v6-pop-item"
+                  onClick={() => updatePref('showTools', !prefs.showTools)}
+                >
+                  <span>도구 실행 내역 표시</span>
+                  <span className="v6-pop-check">
+                    {prefs.showTools ? '✓' : ''}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={prefs.showFollowUps}
+                  className="v6-pop-item"
+                  onClick={() =>
+                    updatePref('showFollowUps', !prefs.showFollowUps)
+                  }
+                >
+                  <span>연관 질문 제안 표시</span>
+                  <span className="v6-pop-check">
+                    {prefs.showFollowUps ? '✓' : ''}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={prefs.instantFollowUpSend}
+                  className="v6-pop-item"
+                  onClick={() =>
+                    updatePref(
+                      'instantFollowUpSend',
+                      !prefs.instantFollowUpSend,
+                    )
+                  }
+                >
+                  <span>연관 질문 클릭 시 바로 전송</span>
+                  <span className="v6-pop-check">
+                    {prefs.instantFollowUpSend ? '✓' : ''}
+                  </span>
+                </button>
+
+                <div className="v6-pop-sep" />
+                <div className="v6-pop-label">로그 일괄 제어</div>
+                <div className="v6-pop-row-actions">
+                  <button
+                    type="button"
+                    className="v6-pop-mini-btn"
+                    onClick={() => handleExpandCollapseAll(true)}
+                  >
+                    모두 펼치기
+                  </button>
+                  <button
+                    type="button"
+                    className="v6-pop-mini-btn"
+                    onClick={() => handleExpandCollapseAll(false)}
+                  >
+                    모두 접기
+                  </button>
+                </div>
+
+                {outlineEntries.length > 0 && (
+                  <>
+                    <div className="v6-pop-sep" />
+                    <div className="v6-pop-label">
+                      <ListTree size={11} style={{ marginRight: 4 }} />
+                      <span>응답 아웃라인</span>
+                    </div>
+                    <div className="v6-pop-outline">
+                      {outlineEntries.map((item) => (
+                        <button
+                          key={item.domId}
+                          type="button"
+                          className={`v6-pop-outline-item lv-${item.entry.level}`}
+                          onClick={() => handleJumpToOutline(item.domId)}
+                        >
+                          <span className="v6-pop-outline-dot" />
+                          <span className="v6-pop-outline-text">
+                            {item.entry.text}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                <div className="v6-pop-sep" />
+                <button
+                  type="button"
+                  className="v6-pop-item"
+                  onClick={handleExportJson}
+                >
+                  <span>대화 JSON 저장</span>
+                  <Download size={13} aria-hidden="true" />
+                </button>
+              </div>
+            )}
+          </div>
           <button
             type="button"
             className="icon-btn"
@@ -438,7 +967,7 @@ export function ConversationChatView({
               <div className="chat-skeleton" style={{ width: '48%' }} />
             </div>
           </div>
-        ) : visibleTurns.length === 0 ? (
+        ) : displayTurns.length === 0 ? (
           <div className="chat-card chat-empty-card">
             <div className="chat-assistant-head" style={{ marginBottom: 8 }}>
               <span className="chat-assistant-mini" aria-hidden="true">
@@ -453,12 +982,14 @@ export function ConversationChatView({
             </p>
           </div>
         ) : (
-          visibleTurns.map((turn: ChatTurn) => {
+          displayTurns.map((dt, dtIdx) => {
+            const { turn, mergedThinking, mergedToolCalls, hasError } = dt;
             const isUser = turn.role === 'user';
             const thinkingOpen = Boolean(expandedThinking[turn.stepIndex]);
             const toolsOpen = Boolean(expandedTools[turn.stepIndex]);
             const isRaw = Boolean(rawTurns[turn.stepIndex]);
             const vote = votes[turn.stepIndex];
+            const isLatestAssistant = dtIdx === lastAssistantDisplayIdx;
 
             if (isUser) {
               return (
@@ -481,13 +1012,16 @@ export function ConversationChatView({
               );
             }
 
-            const hasTools =
-              showTools && turn.toolCalls && turn.toolCalls.length > 0;
+            const hasTools = prefs.showTools && mergedToolCalls.length > 0;
+            const combinedThinking = mergedThinking.join('\n\n---\n\n');
+            const runSummary = hasTools
+              ? summarizeToolRunGroup(mergedToolCalls)
+              : null;
 
             return (
               <article
                 key={`${turn.stepIndex}-${turn.role}`}
-                className="chat-bubble-row assistant chat-answer"
+                className={`chat-bubble-row assistant chat-answer ${hasError ? 'v5-critical' : ''}`}
               >
                 <div className="chat-assistant-head">
                   <span
@@ -505,97 +1039,172 @@ export function ConversationChatView({
                       · {formatRelativeTime(turn.timestamp)}
                     </span>
                   )}
+                  <span
+                    className={`v6-turn-status ${
+                      isLatestAssistant && isRunning
+                        ? 'is-running'
+                        : hasError
+                          ? 'is-err'
+                          : 'is-ok'
+                    }`}
+                  >
+                    {isLatestAssistant && isRunning ? (
+                      <>
+                        <Loader2 size={12} className="spin" aria-hidden="true" />
+                        <span>진행 중</span>
+                      </>
+                    ) : hasError ? (
+                      <>
+                        <AlertTriangle size={12} aria-hidden="true" />
+                        <span>오류 확인</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check size={12} aria-hidden="true" />
+                        <span>완료</span>
+                      </>
+                    )}
+                  </span>
                 </div>
 
-                {turn.thinking && (
-                  <div className="chat-details chat-meta-accordion">
-                    <button
-                      type="button"
-                      className="chat-details-summary"
-                      aria-expanded={thinkingOpen}
-                      onClick={() => {
-                        triggerHaptic('light');
-                        setExpandedThinking((p) => ({
-                          ...p,
-                          [turn.stepIndex]: !thinkingOpen,
-                        }));
-                      }}
-                    >
-                      <span className="chat-details-title">
-                        <BrainCircuit size={13} />
-                        <span>생각 과정</span>
-                        <span className="chat-badge mono">
-                          {turn.thinking.length.toLocaleString()}자
-                        </span>
-                      </span>
-                      <span className="chat-details-plus" aria-hidden="true">
-                        {thinkingOpen ? '−' : '+'}
-                      </span>
-                    </button>
-                    {thinkingOpen && (
-                      <div className="chat-details-body chat-thinking-body">
-                        <pre className="chat-thinking-pre">{turn.thinking}</pre>
+                {(combinedThinking || runSummary) && (
+                  <div className="v6-flow-logs">
+                    {combinedThinking && (
+                      <div className="v6-run-group">
+                        <button
+                          type="button"
+                          className="v6-run-btn"
+                          aria-expanded={thinkingOpen}
+                          onClick={() => {
+                            triggerHaptic('light');
+                            setExpandedThinking((p) => ({
+                              ...p,
+                              [turn.stepIndex]: !thinkingOpen,
+                            }));
+                          }}
+                        >
+                          <span className="v6-run-chev" aria-hidden="true">
+                            {thinkingOpen ? (
+                              <ChevronDown size={13} />
+                            ) : (
+                              <ChevronRight size={13} />
+                            )}
+                          </span>
+                          <span className="v6-run-icon" aria-hidden="true">
+                            <BrainCircuit size={14} />
+                          </span>
+                          <span className="v6-run-label">추론 과정</span>
+                          <span className="v6-run-meta mono">
+                            {combinedThinking.length.toLocaleString()}자
+                          </span>
+                        </button>
+                        {thinkingOpen && (
+                          <div className="v6-run-body">
+                            <pre className="chat-thinking-pre">
+                              {combinedThinking}
+                            </pre>
+                          </div>
+                        )}
                       </div>
                     )}
-                  </div>
-                )}
 
-                {hasTools && (
-                  <div className="chat-details chat-meta-accordion">
-                    <button
-                      type="button"
-                      className="chat-details-summary"
-                      aria-expanded={toolsOpen}
-                      onClick={() => {
-                        triggerHaptic('light');
-                        setExpandedTools((p) => ({
-                          ...p,
-                          [turn.stepIndex]: !toolsOpen,
-                        }));
-                      }}
-                    >
-                      <span className="chat-details-title">
-                        <Wrench size={13} />
-                        <span>도구 {turn.toolCalls!.length}개 실행</span>
-                        <span className="chat-tool-preview-pills">
-                          {turn.toolCalls!.slice(0, 3).map((tc, idx) => (
-                            <span key={idx} className="chat-badge mono">
-                              {tc.name}
-                            </span>
-                          ))}
-                          {turn.toolCalls!.length > 3 && (
-                            <span className="chat-badge mono">
-                              +{turn.toolCalls!.length - 3}
-                            </span>
-                          )}
-                        </span>
-                      </span>
-                      <span className="chat-details-plus" aria-hidden="true">
-                        {toolsOpen ? '−' : '+'}
-                      </span>
-                    </button>
-                    {toolsOpen && (
-                      <div className="chat-details-body">
-                        <div className="chat-timeline">
-                          {turn.toolCalls!.map((tc, idx) => {
-                            const argsPreview = formatToolArgsPreview(tc.args);
-                            return (
-                              <div key={idx} className="chat-step">
-                                <div className="chat-step-num mono">
-                                  {String(idx + 1).padStart(2, '0')}
-                                </div>
-                                <div className="chat-step-text">
-                                  <strong className="mono">{tc.name}</strong>
-                                  {argsPreview && (
-                                    <pre className="chat-tool-args-pre">
+                    {runSummary && (
+                      <div className="v6-run-group">
+                        <button
+                          type="button"
+                          className="v6-run-btn"
+                          aria-expanded={toolsOpen}
+                          onClick={() => {
+                            triggerHaptic('light');
+                            setExpandedTools((p) => ({
+                              ...p,
+                              [turn.stepIndex]: !toolsOpen,
+                            }));
+                          }}
+                        >
+                          <span className="v6-run-chev" aria-hidden="true">
+                            {toolsOpen ? (
+                              <ChevronDown size={13} />
+                            ) : (
+                              <ChevronRight size={13} />
+                            )}
+                          </span>
+                          <span className="v6-run-icon" aria-hidden="true">
+                            {renderRunGroupIcon(runSummary.iconKind)}
+                          </span>
+                          <span className="v6-run-label">
+                            {runSummary.label}
+                          </span>
+                          <span className="v6-run-meta">
+                            도구 {runSummary.toolCount}회
+                            {runSummary.fileCount > 0
+                              ? ` · 파일 ${runSummary.fileCount}개`
+                              : ''}
+                          </span>
+                          <span
+                            className={`v6-run-state ${hasError ? 'is-err' : 'is-ok'}`}
+                            aria-hidden="true"
+                          >
+                            {hasError ? '!' : '✓'}
+                          </span>
+                        </button>
+                        {toolsOpen && (
+                          <div className="v6-run-body">
+                            {mergedToolCalls.map((tc, idx) => {
+                              const itemSummary = runSummary.items[idx];
+                              const itemKey = `${turn.stepIndex}:${idx}`;
+                              const itemOpen = Boolean(
+                                expandedToolItems[itemKey],
+                              );
+                              const argsPreview = formatToolArgsPreview(
+                                tc.args,
+                              );
+                              return (
+                                <div key={idx} className="v6-tool-fold">
+                                  <button
+                                    type="button"
+                                    className="v6-tool-fold-btn"
+                                    aria-expanded={itemOpen}
+                                    disabled={!argsPreview}
+                                    onClick={() => {
+                                      if (!argsPreview) return;
+                                      triggerHaptic('light');
+                                      setExpandedToolItems((prev) => ({
+                                        ...prev,
+                                        [itemKey]: !itemOpen,
+                                      }));
+                                    }}
+                                  >
+                                    <span className="v6-tool-idx mono">
+                                      {String(idx + 1).padStart(2, '0')}
+                                    </span>
+                                    <span className="v6-tool-name mono">
+                                      {tc.name}
+                                    </span>
+                                    {itemSummary?.target && (
+                                      <span className="v6-tool-target mono">
+                                        {itemSummary.target}
+                                      </span>
+                                    )}
+                                    {argsPreview && (
+                                      <span
+                                        className="v6-tool-toggle"
+                                        aria-hidden="true"
+                                      >
+                                        {itemOpen ? '−' : '+'}
+                                      </span>
+                                    )}
+                                  </button>
+                                  {itemOpen && argsPreview && (
+                                    <pre className="chat-tool-args-pre v6-tool-args">
                                       {argsPreview}
                                     </pre>
                                   )}
                                 </div>
-                              </div>
-                            );
-                          })}
-                        </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -614,17 +1223,23 @@ export function ConversationChatView({
                   ) : (
                     <MarkdownResponse
                       text={turn.text}
+                      turnId={String(turn.stepIndex)}
                       app={app}
                       onToast={onToast}
-                      onFollowUp={(prompt) => {
-                        setDraft(prompt);
-                        onToast('info', '입력창에 후속 질문을 채웠습니다.');
-                        window.setTimeout(() => {
-                          textareaRef.current?.focus();
-                        }, 30);
-                      }}
+                      onFollowUp={handleFollowUpAction}
                     />
                   ))}
+
+                {isLatestAssistant &&
+                  !isRunning &&
+                  latestFollowUps.length > 0 && (
+                    <FollowUpChipBar
+                      items={latestFollowUps}
+                      onFollowUp={handleFollowUpAction}
+                      disabled={sending}
+                      title="연관 질문"
+                    />
+                  )}
 
                 {turn.text && (
                   <div className="chat-actions">
@@ -792,23 +1407,37 @@ export function ConversationChatView({
             }}
           />
           <div className="chatgpt-pill-actions">
-            <div className="row" style={{ gap: 6 }}>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
               <select
-                className="pill mono"
-                style={{
-                  border: '1px solid var(--border-primary)',
-                  background: 'var(--bg-secondary)',
-                  cursor: 'pointer',
-                  padding: '3px 8px',
-                }}
+                className="pill mono v6-composer-select"
                 value={modelTier}
                 onChange={(e) => setModelTier(e.target.value)}
                 title="모델 티어 선택"
+                aria-label="모델 티어 선택"
               >
                 <option value="flash_lite">Flash Lite</option>
                 <option value="flash">Flash</option>
                 <option value="pro">Pro</option>
               </select>
+              <select
+                className="pill v6-composer-select"
+                value={composerMode}
+                onChange={(e) =>
+                  setComposerMode(e.target.value as ComposerMode)
+                }
+                title="응답 모드 선택"
+                aria-label="응답 모드 선택"
+              >
+                <option value="agent">Agent</option>
+                <option value="plan">계획 먼저</option>
+                <option value="ask">설명 · 분석</option>
+              </select>
+              {assistantTurnCount > 0 && (
+                <span className="v6-toolbar-meta mono">
+                  응답 {assistantTurnCount}턴
+                  {totalToolCount > 0 ? ` · 도구 ${totalToolCount}회` : ''}
+                </span>
+              )}
             </div>
             <button
               type="submit"

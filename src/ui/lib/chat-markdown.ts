@@ -2130,3 +2130,290 @@ export function tokenizeCodeLines(
     return { lineNumber, tokens };
   });
 }
+
+export interface ToolRunItemSummary {
+  name: string;
+  target: string;
+  category: 'search' | 'edit' | 'cmd' | 'other';
+}
+
+export interface ToolRunGroupSummary {
+  label: string;
+  iconKind: 'diff' | 'terminal' | 'search' | 'wrench';
+  toolCount: number;
+  fileCount: number;
+  items: ToolRunItemSummary[];
+}
+
+export interface FollowUpSuggestion {
+  label: string;
+  prompt: string;
+}
+
+export interface ResponseOutlineEntry {
+  level: 1 | 2 | 3 | 4;
+  text: string;
+}
+
+function classifyToolCategory(name: string): ToolRunItemSummary['category'] {
+  const n = name.trim().toLowerCase();
+  if (
+    /write|edit|patch|replace|create_file|delete_file|modify/.test(n)
+  ) {
+    return 'edit';
+  }
+  if (/command|terminal|exec|shell|bash|powershell|test|build/.test(n)) {
+    return 'cmd';
+  }
+  if (/read|view|list|search|grep|find|glob|fetch|browse|quota|overview/.test(n)) {
+    return 'search';
+  }
+  return 'other';
+}
+
+/**
+ * Extracts a compact target identifier (filename, command snippet, search query) from tool args.
+ */
+export function extractToolTargetHint(args: unknown): string {
+  if (!args || typeof args !== 'object') {
+    if (typeof args === 'string') {
+      const s = args.trim();
+      return s.length > 48 ? `${s.slice(0, 48)}…` : s;
+    }
+    return '';
+  }
+  const obj = args as Record<string, unknown>;
+  const pathVal = obj.Path ?? obj.path ?? obj.filePath ?? obj.AbsolutePath ?? obj.target ?? obj.TargetFile;
+  if (typeof pathVal === 'string' && pathVal.trim()) {
+    const clean = pathVal.trim().replace(/\\/g, '/');
+    const base = clean.split('/').pop() || clean;
+    return base.length > 44 ? `${base.slice(0, 44)}…` : base;
+  }
+  const cmdVal = obj.CommandLine ?? obj.command ?? obj.query ?? obj.Query ?? obj.focus ?? obj.url;
+  if (typeof cmdVal === 'string' && cmdVal.trim()) {
+    const clean = cmdVal.trim().replace(/^["']|["']$/g, '').replace(/\s+/g, ' ');
+    return clean.length > 46 ? `${clean.slice(0, 46)}…` : clean;
+  }
+  const convVal = obj.conversationId;
+  if (typeof convVal === 'string' && convVal.trim()) {
+    return convVal.slice(0, 8);
+  }
+  return '';
+}
+
+/**
+ * Groups consecutive tool calls into a quiet v6-style summary row (`변경 및 검증`, `프로젝트 탐색`, etc.).
+ */
+export function summarizeToolRunGroup(
+  toolCalls: Array<{ name: string; args?: unknown }>,
+): ToolRunGroupSummary {
+  const items: ToolRunItemSummary[] = toolCalls.map((tc) => ({
+    name: tc.name,
+    target: extractToolTargetHint(tc.args),
+    category: classifyToolCategory(tc.name),
+  }));
+
+  const changedFiles = new Set<string>();
+  let hasEdit = false;
+  let hasCmd = false;
+  let hasSearch = false;
+
+  for (const it of items) {
+    if (it.category === 'edit') {
+      hasEdit = true;
+      if (it.target) changedFiles.add(it.target);
+    } else if (it.category === 'cmd') {
+      hasCmd = true;
+    } else if (it.category === 'search') {
+      hasSearch = true;
+    }
+  }
+
+  let label = '도구 실행 기록';
+  let iconKind: ToolRunGroupSummary['iconKind'] = 'wrench';
+  if (hasEdit) {
+    label = hasCmd ? '변경 및 검증' : '코드 변경';
+    iconKind = 'diff';
+  } else if (hasCmd && !hasSearch) {
+    label = '명령 및 검증';
+    iconKind = 'terminal';
+  } else if (hasSearch) {
+    label = hasCmd ? '탐색 및 실행' : '프로젝트 탐색';
+    iconKind = 'search';
+  }
+
+  return {
+    label,
+    iconKind,
+    toolCount: items.length,
+    fileCount: changedFiles.size,
+    items,
+  };
+}
+
+/**
+ * Extracts markdown headings for quick navigation outline (excluding inside code blocks).
+ */
+export function extractResponseOutline(text: string): ResponseOutlineEntry[] {
+  const blocks = parseMarkdownBlocks(text);
+  const headings: ResponseOutlineEntry[] = [];
+  for (const b of blocks) {
+    if (b.type === 'heading') {
+      const label = inlineNodesToPlainText(b.children).trim();
+      if (label) {
+        headings.push({ level: b.level, text: label });
+      }
+    }
+  }
+  return headings;
+}
+
+/**
+ * Derives up to 3 genuinely contextual follow-up questions/actions from an assistant turn,
+ * enabling interactive one-tap follow-up chips even when raw Markdown doesn't include a `followups` block.
+ */
+export function deriveFollowUpQuestions(input: {
+  text: string;
+  toolCalls?: Array<{ name: string; args?: unknown }>;
+}): FollowUpSuggestion[] {
+  const text = (input.text || '').trim();
+  if (!text) return [];
+
+  const blocks = parseMarkdownBlocks(text);
+  // If explicit ```followups block exists in the turn, let it render natively without duplicating
+  if (blocks.some((b) => b.type === 'followups')) {
+    return [];
+  }
+
+  const candidates: FollowUpSuggestion[] = [];
+  const seenLabels = new Set<string>();
+  const addSuggestion = (label: string, prompt: string) => {
+    const cleanLabel = label.trim();
+    const cleanPrompt = prompt.trim();
+    if (!cleanLabel || !cleanPrompt || seenLabels.has(cleanLabel)) return;
+    seenLabels.add(cleanLabel);
+    candidates.push({ label: cleanLabel, prompt: cleanPrompt });
+  };
+
+  // 1. Check trailing section titled "연관 질문 / 후속 질문 / 다음 단계"
+  for (let idx = 0; idx < blocks.length - 1; idx += 1) {
+    const cur = blocks[idx];
+    const next = blocks[idx + 1];
+    if (cur.type === 'heading') {
+      const hText = inlineNodesToPlainText(cur.children);
+      if (/(?:연관\s*질문|관련\s*질문|후속\s*질문|다음\s*단계)/.test(hText) && next.type === 'list') {
+        for (const li of next.items.slice(0, 3)) {
+          const itemText = inlineNodesToPlainText(li.children).trim();
+          if (itemText && itemText.length <= 72) {
+            const shortLabel =
+              itemText.length > 26 ? `${itemText.slice(0, 25)}…` : itemText;
+            addSuggestion(shortLabel, itemText);
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Pending checklist items (- [ ] ...)
+  for (const b of blocks) {
+    if (b.type === 'list') {
+      const unchecked = b.items.find((it) => it.checked === false);
+      if (unchecked) {
+        const task = inlineNodesToPlainText(unchecked.children).trim();
+        if (task) {
+          addSuggestion(
+            '남은 작업 진행',
+            `체크리스트의 남은 항목("${task}")을 바로 진행해줘.`,
+          );
+        }
+        break;
+      }
+    }
+  }
+
+  // 3. Error / build failure diagnostics
+  const hasErrorSignal =
+    /(?:error\s+TS\d+|Command exited with code [1-9]|\bFAIL\b|실패|오류\s*발생)/i.test(text) ||
+    blocks.some(
+      (b) =>
+        (b.type === 'callout' && (b.kind === 'caution' || b.kind === 'warning')) ||
+        (b.type === 'code' && detectTerminalExitStatus(b.code, b.language)?.ok === false),
+    );
+  if (hasErrorSignal) {
+    addSuggestion(
+      '원인 · 수정안 정리',
+      '발견된 오류의 정확한 원인과 단계별 수정 방법을 정리해줘.',
+    );
+  }
+
+  // 4. Edited files / referenced source code
+  const editedFiles: string[] = [];
+  for (const tc of input.toolCalls ?? []) {
+    if (classifyToolCategory(tc.name) === 'edit') {
+      const target = extractToolTargetHint(tc.args);
+      if (target && !editedFiles.includes(target)) editedFiles.push(target);
+    }
+  }
+  const hasCodeOrDiff = blocks.some((b) => b.type === 'code');
+  if (editedFiles.length > 0) {
+    const firstFile = editedFiles[0];
+    addSuggestion(
+      '변경사항 설명',
+      `${firstFile}${editedFiles.length > 1 ? ` 외 ${editedFiles.length - 1}개 파일` : ''} 변경 내용과 핵심 동작을 간단히 설명해줘.`,
+    );
+    addSuggestion(
+      '엣지 케이스 점검',
+      '방금 수정한 코드에서 놓친 예외 처리나 잠재적 회귀 이슈가 없는지 점검해줘.',
+    );
+  } else if (hasCodeOrDiff) {
+    addSuggestion(
+      '코드 상세 해설',
+      '방금 보여준 코드와 동작 흐름을 핵심 위주로 쉽게 풀어서 설명해줘.',
+    );
+  }
+
+  // 5. Data tables / release / test summaries
+  const hasTableOrChart = blocks.some(
+    (b) => b.type === 'table' || b.type === 'chart' || b.type === 'donut',
+  );
+  if (hasTableOrChart) {
+    addSuggestion(
+      '핵심 결론 요약',
+      '위 표와 수치 결과를 기준으로 가장 중요한 결론과 권장 조치를 3줄로 요약해줘.',
+    );
+  }
+
+  // 6. Test / APK / Build verification
+  if (/test|테스트|apk|릴리스|release|build/i.test(text) && !hasErrorSignal) {
+    addSuggestion(
+      '회귀 테스트 제안',
+      '이번 변경을 확실히 검증하기 위해 추가하면 좋은 테스트 케이스를 제안해줘.',
+    );
+  }
+
+  // 7. Generic high-utility contextual fallback (max 3 total)
+  const firstHeading = blocks.find((b) => b.type === 'heading');
+  const topic = firstHeading
+    ? inlineNodesToPlainText((firstHeading as Extract<MarkdownBlock, { type: 'heading' }>).children)
+        .replace(/\(.*\)$/, '')
+        .trim()
+    : '';
+
+  if (candidates.length < 3) {
+    addSuggestion(
+      '3줄 핵심 요약',
+      topic
+        ? `'${topic}' 내용을 핵심만 3줄로 요약해줘.`
+        : '방금 답변의 핵심 내용만 3줄로 깔끔하게 요약해줘.',
+    );
+  }
+  if (candidates.length < 3) {
+    addSuggestion(
+      '다음 작업 추천',
+      '현재 상태를 기준으로 이어서 진행하면 좋을 다음 작업을 제안해줘.',
+    );
+  }
+
+  return candidates.slice(0, 3);
+}
+

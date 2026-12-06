@@ -2,11 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   classifyHref,
+  deriveFollowUpQuestions,
   detectTerminalExitStatus,
   extractMermaidFlowNodes,
+  extractResponseOutline,
+  extractToolTargetHint,
   formatMathForDisplay,
   parseInline,
   parseMarkdownBlocks,
+  summarizeToolRunGroup,
   tokenizeCodeLines,
 } from '../src/ui/lib/chat-markdown.js';
 
@@ -287,5 +291,92 @@ test('parseMarkdownBlocks handles multiline agent-embed, spec_list card promotio
   assert.equal(
     blocks[2].items[1].href,
     'https://github.com/Jump2540/agy-control/releases/tag/v1.4.6',
+  );
+});
+
+test('summarizeToolRunGroup summarizes tool categories, file counts, and compact targets', () => {
+  assert.equal(
+    extractToolTargetHint({ Path: 'd:\\세빈\\src\\ui\\styles.css' }),
+    'styles.css',
+  );
+  assert.equal(
+    extractToolTargetHint({ CommandLine: 'npm test && npm run build' }),
+    'npm test && npm run build',
+  );
+
+  const summary = summarizeToolRunGroup([
+    { name: 'read_file', args: { Path: 'd:\\세빈\\src\\ui\\App.tsx' } },
+    { name: 'edit_file', args: { Path: 'd:\\세빈\\src\\ui\\styles.css' } },
+    { name: 'write_file', args: { Path: 'd:\\세빈\\src\\ui\\lib\\chat-markdown.ts' } },
+    { name: 'run_command', args: { CommandLine: 'npm run typecheck' } },
+  ]);
+
+  assert.equal(summary.label, '변경 및 검증');
+  assert.equal(summary.iconKind, 'diff');
+  assert.equal(summary.toolCount, 4);
+  assert.equal(summary.fileCount, 2);
+  assert.equal(summary.items[0].category, 'search');
+  assert.equal(summary.items[1].category, 'edit');
+  assert.equal(summary.items[3].category, 'cmd');
+  assert.equal(summary.items[3].target, 'npm run typecheck');
+});
+
+test('extractResponseOutline collects headings outside fenced code blocks', () => {
+  const md = [
+    '# v1.4.8 응답 UI',
+    '',
+    '```markdown',
+    '# 코드블록 내부 제목은 무시',
+    '```',
+    '',
+    '## 변경 요약',
+    '',
+    '### 세부 항목 (`MarkdownResponse`)',
+  ].join('\n');
+
+  const outline = extractResponseOutline(md);
+  assert.deepEqual(outline, [
+    { level: 1, text: 'v1.4.8 응답 UI' },
+    { level: 2, text: '변경 요약' },
+    { level: 3, text: '세부 항목 (MarkdownResponse)' },
+  ]);
+});
+
+test('deriveFollowUpQuestions generates up to 3 contextual followups unless explicit block exists', () => {
+  const withExplicit = [
+    '# 보고서',
+    '',
+    '```followups',
+    '- 첫 번째 질문',
+    '- 두 번째 질문',
+    '```',
+  ].join('\n');
+  assert.deepEqual(deriveFollowUpQuestions({ text: withExplicit }), []);
+
+  const contextualMd = [
+    '# APK 빌드 및 UI 개선 완료',
+    '',
+    '- [x] `ConversationChatView.tsx` 수정',
+    '- [ ] 모바일 `390px` 실기기 최종 점검',
+    '',
+    '```bash',
+    'npm test',
+    '```',
+    '',
+    'https://github.com/Jump2540/agy-control/releases/tag/v1.4.8',
+  ].join('\n');
+
+  const suggestions = deriveFollowUpQuestions({
+    text: contextualMd,
+    toolCalls: [
+      { name: 'edit_file', args: { Path: 'd:\\세빈\\src\\ui\\styles.css' } },
+      { name: 'run_command', args: { CommandLine: 'npm test' } },
+    ],
+  });
+
+  assert.ok(suggestions.length >= 2 && suggestions.length <= 3);
+  assert.ok(suggestions.some((s) => s.label.includes('남은 작업')));
+  assert.ok(
+    suggestions.every((s) => s.label.length > 0 && s.prompt.length > 0),
   );
 });

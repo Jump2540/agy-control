@@ -2,7 +2,6 @@ import React, { useEffect, useId, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
-  ArrowRight,
   ArrowUpDown,
   Check,
   CheckCircle2,
@@ -25,6 +24,7 @@ import {
   type CalloutKind,
   type ChartDataPoint,
   type FileArtifactItem,
+  type FollowUpSuggestion,
   type InlineNode,
   type ListItemAst,
   type MarkdownBlock,
@@ -616,9 +616,11 @@ function SourceListCard({ items }: { items: SourceLinkItem[] }) {
 function ChecklistBlock({
   items,
   onToast,
+  onFollowUp,
 }: {
   items: ListItemAst[];
   onToast?: ToastFn;
+  onFollowUp?: (prompt: string) => void;
 }) {
   const [overrides, setOverrides] = useState<Record<number, boolean>>({});
 
@@ -627,8 +629,44 @@ function ChecklistBlock({
     setOverrides((prev) => ({ ...prev, [idx]: !currentChecked }));
   }
 
+  const checkedCount = items.reduce(
+    (acc, item, idx) =>
+      acc + ((overrides[idx] ?? Boolean(item.checked)) ? 1 : 0),
+    0,
+  );
+  const remainingItems = items
+    .map((item, idx) => ({
+      text: inlineNodesToPlainText(item.children).trim(),
+      done: overrides[idx] ?? Boolean(item.checked),
+    }))
+    .filter((entry) => !entry.done && entry.text.length > 0);
+
   return (
     <div className="chat-checklist">
+      <div className="v6-check-meta">
+        <span className="v6-check-count">
+          완료 <strong>{checkedCount}</strong> / {items.length}
+        </span>
+        {onFollowUp && remainingItems.length > 0 && (
+          <button
+            type="button"
+            className="v6-check-follow-btn"
+            onClick={() => {
+              triggerHaptic('light');
+              const preview = remainingItems
+                .slice(0, 3)
+                .map((it) => it.text)
+                .join(', ');
+              onFollowUp(
+                `남은 체크리스트 항목(${remainingItems.length}건: ${preview})을 이어서 진행해줘.`,
+              );
+            }}
+          >
+            <span>남은 항목 진행</span>
+            <span aria-hidden="true">↗</span>
+          </button>
+        )}
+      </div>
       {items.map((item, idx) => {
         const checked = overrides[idx] ?? Boolean(item.checked);
         return (
@@ -645,7 +683,11 @@ function ChecklistBlock({
             </label>
             {item.subBlocks && item.subBlocks.length > 0 && (
               <div className="chat-list-sub">
-                <BlockList blocks={item.subBlocks} onToast={onToast} />
+                <BlockList
+                  blocks={item.subBlocks}
+                  onToast={onToast}
+                  onFollowUp={onFollowUp}
+                />
               </div>
             )}
           </div>
@@ -827,18 +869,24 @@ function InlineRenderer({
 }
 
 function MetricsGridCard({ items }: { items: MetricCardItem[] }) {
-  const gridClass = items.length === 2 ? 'chat-grid2' : 'chat-grid3';
   return (
-    <div className={gridClass}>
+    <div
+      className="v6-compact-metrics"
+      style={{
+        gridTemplateColumns: `repeat(${Math.min(Math.max(items.length, 1), 3)}, minmax(0, 1fr))`,
+      }}
+    >
       {items.map((item, idx) => (
-        <div key={idx} className="chat-card chat-kpi-card">
+        <div key={idx} className="v6-cm-item">
           <div className="chat-metric">{item.label}</div>
-          <div className="chat-big">{item.value}</div>
-          {item.delta && (
-            <span className={`chat-delta tone-${item.tone ?? 'muted'}`}>
-              {item.delta}
-            </span>
-          )}
+          <div className="v6-cm-value-row">
+            <div className="chat-big">{item.value}</div>
+            {item.delta && (
+              <span className={`chat-delta tone-${item.tone ?? 'muted'}`}>
+                {item.delta}
+              </span>
+            )}
+          </div>
         </div>
       ))}
     </div>
@@ -1454,6 +1502,40 @@ function WidgetEmbedCard({
   );
 }
 
+export function FollowUpChipBar({
+  items,
+  onFollowUp,
+  title,
+  disabled,
+}: {
+  items: FollowUpSuggestion[];
+  onFollowUp?: (prompt: string) => void;
+  title?: string;
+  disabled?: boolean;
+}) {
+  if (!items || items.length === 0) return null;
+  return (
+    <div className="v6-follow" role="group" aria-label={title || '연관 질문 제안'}>
+      {items.map((item, idx) => (
+        <button
+          key={`${idx}-${item.label}`}
+          type="button"
+          className="v6-follow-btn"
+          title={item.prompt}
+          disabled={disabled}
+          onClick={() => {
+            triggerHaptic('light');
+            onFollowUp?.(item.prompt);
+          }}
+        >
+          <span>{item.label}</span>
+          <span className="v6-follow-arrow" aria-hidden="true">↗</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function FollowUpButtons({
   items,
   onFollowUp,
@@ -1461,24 +1543,11 @@ function FollowUpButtons({
   items: string[];
   onFollowUp?: (prompt: string) => void;
 }) {
-  return (
-    <div className="chat-followups">
-      {items.map((prompt, idx) => (
-        <button
-          key={idx}
-          type="button"
-          className="chat-followup-btn"
-          onClick={() => {
-            triggerHaptic('light');
-            onFollowUp?.(prompt);
-          }}
-        >
-          <span>{prompt}</span>
-          <ArrowRight size={14} aria-hidden="true" />
-        </button>
-      ))}
-    </div>
-  );
+  const mapped: FollowUpSuggestion[] = items.map((prompt) => ({
+    label: prompt,
+    prompt,
+  }));
+  return <FollowUpChipBar items={mapped} onFollowUp={onFollowUp} />;
 }
 
 function BlockList({
@@ -1486,40 +1555,49 @@ function BlockList({
   app,
   onToast,
   onFollowUp,
+  turnId,
 }: {
   blocks: MarkdownBlock[];
   app?: AppOrBridge;
   onToast?: ToastFn;
   onFollowUp?: (prompt: string) => void;
+  turnId?: string;
 }) {
+  let headingCounter = 0;
+
   return (
     <>
       {blocks.map((block, idx) => {
         switch (block.type) {
           case 'heading': {
+            const label = inlineNodesToPlainText(block.children).trim();
+            const headingDomId =
+              turnId && label
+                ? `outline-${turnId}-${headingCounter++}`
+                : undefined;
             if (block.level === 1) {
               return (
-                <h1 key={idx} className="chat-h1">
+                <h1 key={idx} id={headingDomId} className="chat-h1">
                   <InlineRenderer nodes={block.children} onToast={onToast} />
                 </h1>
               );
             }
             if (block.level === 2) {
               return (
-                <h2 key={idx} className="chat-h2">
+                <h2 key={idx} id={headingDomId} className="chat-h2">
                   <InlineRenderer nodes={block.children} onToast={onToast} />
                 </h2>
               );
             }
             if (block.level === 3) {
               return (
-                <h3 key={idx} className="chat-h3">
+                <h3 key={idx} id={headingDomId} className="chat-h3">
                   <InlineRenderer nodes={block.children} onToast={onToast} />
                 </h3>
               );
             }
             return (
-              <h4 key={idx} className="chat-h4">
+              <h4 key={idx} id={headingDomId} className="chat-h4">
                 <InlineRenderer nodes={block.children} onToast={onToast} />
               </h4>
             );
@@ -1705,7 +1783,42 @@ function BlockList({
                   key={idx}
                   items={block.items}
                   onToast={onToast}
+                  onFollowUp={onFollowUp}
                 />
+              );
+            }
+            const isProceduralTimeline =
+              block.ordered &&
+              block.start === 1 &&
+              block.items.length >= 2 &&
+              block.items.length <= 6 &&
+              block.items.every(
+                (it) => inlineNodesToPlainText(it.children).trim().length <= 160,
+              );
+            if (isProceduralTimeline) {
+              return (
+                <ol key={idx} className="chat-timeline chat-timeline-ol">
+                  {block.items.map((item, itemIdx) => (
+                    <li key={itemIdx} className="chat-step">
+                      <span className="chat-step-num">{itemIdx + 1}</span>
+                      <div className="chat-step-text">
+                        <InlineRenderer
+                          nodes={item.children}
+                          onToast={onToast}
+                        />
+                        {item.subBlocks && item.subBlocks.length > 0 && (
+                          <div className="chat-list-sub">
+                            <BlockList
+                              blocks={item.subBlocks}
+                              onToast={onToast}
+                              onFollowUp={onFollowUp}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ol>
               );
             }
             const Tag = block.ordered ? 'ol' : 'ul';
@@ -1720,7 +1833,11 @@ function BlockList({
                     <InlineRenderer nodes={item.children} onToast={onToast} />
                     {item.subBlocks && item.subBlocks.length > 0 && (
                       <div className="chat-list-sub">
-                        <BlockList blocks={item.subBlocks} onToast={onToast} />
+                        <BlockList
+                          blocks={item.subBlocks}
+                          onToast={onToast}
+                          onFollowUp={onFollowUp}
+                        />
                       </div>
                     )}
                   </li>
@@ -1739,11 +1856,13 @@ export function MarkdownResponse({
   app,
   onToast,
   onFollowUp,
+  turnId,
 }: {
   text: string;
   app?: AppOrBridge;
   onToast?: ToastFn;
   onFollowUp?: (prompt: string) => void;
+  turnId?: string;
 }) {
   const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
   return (
@@ -1753,6 +1872,7 @@ export function MarkdownResponse({
         app={app}
         onToast={onToast}
         onFollowUp={onFollowUp}
+        turnId={turnId}
       />
     </div>
   );
