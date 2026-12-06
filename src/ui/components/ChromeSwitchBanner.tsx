@@ -3,10 +3,12 @@ import {
   AlertTriangle,
   CheckCircle2,
   ExternalLink,
+  Loader2,
   RefreshCw,
   Send,
   XCircle,
 } from 'lucide-react';
+import { triggerHaptic } from '../feedback.js';
 import type { AuthFsmState, AuthSwitchSession } from '../../shared/types.js';
 import {
   type AppOrBridge,
@@ -66,8 +68,10 @@ export function useChromeSwitch({
   async function runAction(label: string, fn: () => Promise<void>) {
     try {
       setBusyAction(label);
+      triggerHaptic('medium');
       await fn();
     } catch (err) {
+      triggerHaptic('error');
       onToast('error', err instanceof Error ? err.message : String(err));
     } finally {
       setBusyAction(null);
@@ -307,8 +311,12 @@ export function ChromeSwitchBanner({
               disabled={Boolean(busyAction)}
               onClick={() => void handleConfirm()}
             >
-              <CheckCircle2 size={12} />
-              Chrome 로그인 계속
+              {busyAction === 'confirm-switch' ? (
+                <Loader2 size={12} className="spin" />
+              ) : (
+                <CheckCircle2 size={12} />
+              )}
+              {busyAction === 'confirm-switch' ? '진행 중...' : 'Chrome 로그인 계속'}
             </button>
             <button
               type="button"
@@ -316,8 +324,12 @@ export function ChromeSwitchBanner({
               disabled={Boolean(busyAction)}
               onClick={() => void handleCancel()}
             >
-              <XCircle size={12} />
-              취소
+              {busyAction === 'cancel-switch' ? (
+                <Loader2 size={12} className="spin" />
+              ) : (
+                <XCircle size={12} />
+              )}
+              {busyAction === 'cancel-switch' ? '취소 중...' : '취소'}
             </button>
           </div>
         </div>
@@ -353,8 +365,12 @@ export function ChromeSwitchBanner({
                 className="btn btn-sm btn-primary"
                 disabled={Boolean(busyAction) || !oobCodeDraft.trim()}
               >
-                <Send size={12} />
-                전달
+                {busyAction === 'submit-oob' ? (
+                  <Loader2 size={12} className="spin" />
+                ) : (
+                  <Send size={12} />
+                )}
+                {busyAction === 'submit-oob' ? '전달 중...' : '전달'}
               </button>
             </form>
           )}
@@ -372,8 +388,12 @@ export function ChromeSwitchBanner({
                   )
                 }
               >
-                <ExternalLink size={12} />
-                Chrome 열기
+                {busyAction === 'launch-chrome' ? (
+                  <Loader2 size={12} className="spin" />
+                ) : (
+                  <ExternalLink size={12} />
+                )}
+                {busyAction === 'launch-chrome' ? '여는 중...' : 'Chrome 열기'}
               </button>
             )}
             <button
@@ -382,8 +402,12 @@ export function ChromeSwitchBanner({
               disabled={Boolean(busyAction)}
               onClick={() => void onVerifySession()}
             >
-              <CheckCircle2 size={12} />
-              로그인 완료 · 지금 검증
+              {busyAction === 'verify' ? (
+                <Loader2 size={12} className="spin" />
+              ) : (
+                <CheckCircle2 size={12} />
+              )}
+              {busyAction === 'verify' ? '검증 중...' : '로그인 완료 · 지금 검증'}
             </button>
             <button
               type="button"
@@ -391,7 +415,8 @@ export function ChromeSwitchBanner({
               disabled={Boolean(busyAction)}
               onClick={() => void handleCancel()}
             >
-              취소
+              {busyAction === 'cancel-switch' && <Loader2 size={12} className="spin" />}
+              {busyAction === 'cancel-switch' ? '취소 중...' : '취소'}
             </button>
           </div>
         </div>

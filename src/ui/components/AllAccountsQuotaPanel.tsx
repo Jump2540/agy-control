@@ -5,6 +5,7 @@ import {
   Crown,
   Gauge,
   KeyRound,
+  Loader2,
   RefreshCw,
   Search,
   Sparkles,
@@ -610,8 +611,16 @@ export function AllAccountsQuotaPanel({
                           void startChromeSwitch('switch', switchTarget)
                         }
                       >
-                        <ArrowRightLeft size={11} />
-                        Chrome 전환
+                        {busyAction ===
+                        `switch-switch-${switchTarget.accountId ?? switchTarget.email ?? 'chrome'}` ? (
+                          <Loader2 size={11} className="spin" />
+                        ) : (
+                          <ArrowRightLeft size={11} />
+                        )}
+                        {busyAction ===
+                        `switch-switch-${switchTarget.accountId ?? switchTarget.email ?? 'chrome'}`
+                          ? '전환 중...'
+                          : 'Chrome 전환'}
                       </button>
                     )}
                   </div>

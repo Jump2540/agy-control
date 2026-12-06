@@ -160,20 +160,145 @@ async function fetchWithTimeout(
   }
 }
 
+export interface GatewayAuthCheckResult {
+  ok: boolean;
+  latencyMs: number;
+  status?: number;
+  version?: string;
+  lsConnected?: boolean;
+  sseClients?: number;
+  lanOrigins?: string[];
+  error?: string;
+}
+
+export interface SavedEndpointRecord {
+  url: string;
+  label?: string;
+  lastLatencyMs?: number;
+  lastConnectedAt: string;
+}
+
+export interface EndpointProbeResult extends GatewayAuthCheckResult {
+  url: string;
+}
+
+const ENDPOINTS_STORAGE_KEY = 'agy_control_endpoints_v1';
+const BOOT_CACHE_STORAGE_KEY = 'agy_control_boot_cache_v1';
+
+export function readSavedEndpoints(): SavedEndpointRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(ENDPOINTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is SavedEndpointRecord =>
+        Boolean(item && typeof item.url === 'string' && item.url.startsWith('http')),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function recordSavedEndpoint(
+  url: string,
+  meta?: { label?: string; latencyMs?: number },
+): SavedEndpointRecord[] {
+  if (typeof window === 'undefined') return [];
+  const cleanUrl = url.trim().replace(/\/+$/, '');
+  if (!cleanUrl.startsWith('http')) return readSavedEndpoints();
+  const existing = readSavedEndpoints();
+  const prev = existing.find((e) => e.url === cleanUrl);
+  const nextEntry: SavedEndpointRecord = {
+    url: cleanUrl,
+    label: meta?.label ?? prev?.label,
+    lastLatencyMs: meta?.latencyMs ?? prev?.lastLatencyMs,
+    lastConnectedAt: new Date().toISOString(),
+  };
+  const updated = [nextEntry, ...existing.filter((e) => e.url !== cleanUrl)].slice(0, 8);
+  try {
+    window.localStorage.setItem(ENDPOINTS_STORAGE_KEY, JSON.stringify(updated));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return updated;
+}
+
+export function removeSavedEndpoint(url: string): SavedEndpointRecord[] {
+  if (typeof window === 'undefined') return [];
+  const cleanUrl = url.trim().replace(/\/+$/, '');
+  const updated = readSavedEndpoints().filter((e) => e.url !== cleanUrl);
+  try {
+    window.localStorage.setItem(ENDPOINTS_STORAGE_KEY, JSON.stringify(updated));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return updated;
+}
+
+export function readCachedBootstrap<T = unknown>(
+  baseUrl: string,
+): { savedAt: string; data: T } | null {
+  if (typeof window === 'undefined') return null;
+  const cleanUrl = baseUrl.trim().replace(/\/+$/, '');
+  try {
+    const raw = window.localStorage.getItem(BOOT_CACHE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      baseUrl?: string;
+      savedAt?: string;
+      data?: T;
+    };
+    if (parsed.baseUrl !== cleanUrl || !parsed.savedAt || !parsed.data) {
+      return null;
+    }
+    const ageMs = Date.now() - Date.parse(parsed.savedAt);
+    if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > 24 * 60 * 60 * 1000) {
+      return null;
+    }
+    return { savedAt: parsed.savedAt, data: parsed.data };
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedBootstrap(baseUrl: string, data: unknown): void {
+  if (typeof window === 'undefined') return;
+  const cleanUrl = baseUrl.trim().replace(/\/+$/, '');
+  try {
+    const payload = JSON.stringify({
+      baseUrl: cleanUrl,
+      savedAt: new Date().toISOString(),
+      data,
+    });
+    if (payload.length <= 250_000) {
+      window.localStorage.setItem(BOOT_CACHE_STORAGE_KEY, payload);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearCachedBootstrap(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(BOOT_CACHE_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
 export async function checkGatewayAuth(
   baseUrl: string,
   token: string,
   timeoutMs = 8_000,
-): Promise<{
-  ok: boolean;
-  latencyMs: number;
-  status?: number;
-  error?: string;
-}> {
+): Promise<GatewayAuthCheckResult> {
   const cleanUrl = baseUrl.trim().replace(/\/+$/, '');
   const started = performance.now();
   const headers = { Authorization: `Bearer ${token.trim()}` };
   try {
+    let usedAuthCheck = true;
     let res = await fetchWithTimeout(
       `${cleanUrl}/api/v1/auth/check`,
       { headers },
@@ -182,6 +307,7 @@ export async function checkGatewayAuth(
     );
     // Fallback cleanly when connecting to a pre-1.4.2 gateway
     if (res.status === 404) {
+      usedAuthCheck = false;
       res = await fetchWithTimeout(
         `${cleanUrl}/api/v1/overview`,
         { headers },
@@ -191,7 +317,37 @@ export async function checkGatewayAuth(
     }
     const latencyMs = Math.max(1, Math.round(performance.now() - started));
     if (res.ok) {
-      return { ok: true, latencyMs, status: res.status };
+      let version: string | undefined;
+      let lsConnected: boolean | undefined;
+      let sseClients: number | undefined;
+      let lanOrigins: string[] | undefined;
+      if (usedAuthCheck) {
+        try {
+          const info = (await res.json()) as {
+            version?: string;
+            lsConnected?: boolean;
+            sseClients?: number;
+            lanOrigins?: string[];
+          };
+          version = typeof info.version === 'string' ? info.version : undefined;
+          lsConnected =
+            typeof info.lsConnected === 'boolean' ? info.lsConnected : undefined;
+          sseClients =
+            typeof info.sseClients === 'number' ? info.sseClients : undefined;
+          lanOrigins = Array.isArray(info.lanOrigins) ? info.lanOrigins : undefined;
+        } catch {
+          // Ignore malformed optional body
+        }
+      }
+      return {
+        ok: true,
+        latencyMs,
+        status: res.status,
+        version,
+        lsConnected,
+        sseClients,
+        lanOrigins,
+      };
     }
     return {
       ok: false,
@@ -213,14 +369,42 @@ export async function checkGatewayAuth(
   }
 }
 
+export async function probeGatewayEndpoints(
+  urls: string[],
+  token: string,
+  timeoutMs = 2_800,
+): Promise<EndpointProbeResult[]> {
+  const uniqueUrls = Array.from(
+    new Set(
+      urls
+        .map((u) => u.trim().replace(/\/+$/, ''))
+        .filter((u) => u.startsWith('http://') || u.startsWith('https://')),
+    ),
+  );
+  if (uniqueUrls.length === 0) return [];
+  const results = await Promise.all(
+    uniqueUrls.map(async (url): Promise<EndpointProbeResult> => {
+      const res = await checkGatewayAuth(url, token, timeoutMs);
+      return { url, ...res };
+    }),
+  );
+  return results.sort((a, b) => {
+    if (a.ok !== b.ok) return a.ok ? -1 : 1;
+    return a.latencyMs - b.latencyMs;
+  });
+}
+
 export function createStandaloneBridge(options: {
   baseUrl: string;
   token: string;
   onUnauthorized?: () => void;
   onOpenFilePreview?: (file: FilePreviewPayload) => void;
+  onLatencySample?: (latencyMs: number) => void;
+  onNetworkFailure?: (errorMessage: string) => void;
 }): AgyUiBridge {
   const baseUrl = options.baseUrl.replace(/\/+$/, '');
   const token = options.token;
+  const inflightReads = new Map<string, Promise<unknown>>();
 
   async function callToolHttp<T = unknown>(
     name: string,
@@ -230,6 +414,7 @@ export function createStandaloneBridge(options: {
       const qs = args.fast ? '?fast=1' : '';
       const maxAttempts = 2;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const started = performance.now();
         try {
           const res = await fetchWithTimeout(
             `${baseUrl}/api/v1/bootstrap${qs}`,
@@ -257,9 +442,14 @@ export function createStandaloneBridge(options: {
           if (!res.ok) {
             throw new Error(`Bootstrap failed (${res.status})`);
           }
-          return (await res.json()) as T;
+          const data = (await res.json()) as T;
+          options.onLatencySample?.(Math.max(1, Math.round(performance.now() - started)));
+          return data;
         } catch (err) {
-          if (attempt + 1 >= maxAttempts) throw err;
+          if (attempt + 1 >= maxAttempts) {
+            options.onNetworkFailure?.(err instanceof Error ? err.message : String(err));
+            throw err;
+          }
           await sleepMs(250);
         }
       }
@@ -268,68 +458,94 @@ export function createStandaloneBridge(options: {
 
     const timeoutMs = resolveToolTimeoutMs(name, args);
     const canRetry = isRetryableReadTool(name, args);
-    const maxAttempts = canRetry ? 3 : 1;
+    const dedupeKey = canRetry ? `${name}::${JSON.stringify(args)}` : null;
 
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      let res: Response;
-      try {
-        res = await fetchWithTimeout(
-          `${baseUrl}/api/v1/tools/${encodeURIComponent(name)}`,
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(args),
-          },
-          timeoutMs,
-          name,
-        );
-      } catch (err) {
-        if (canRetry && attempt + 1 < maxAttempts) {
-          await sleepMs(250 * (attempt + 1) + Math.floor(Math.random() * 120));
-          continue;
-        }
-        throw err;
+    if (dedupeKey) {
+      const existing = inflightReads.get(dedupeKey);
+      if (existing) {
+        return existing as Promise<T>;
       }
-
-      if (res.status === 401) {
-        options.onUnauthorized?.();
-        throw new Error('인증 토큰이 유효하지 않거나 만료되었습니다.');
-      }
-
-      if (
-        canRetry &&
-        (res.status === 502 || res.status === 503 || res.status === 504) &&
-        attempt + 1 < maxAttempts
-      ) {
-        await sleepMs(250 * (attempt + 1) + Math.floor(Math.random() * 120));
-        continue;
-      }
-
-      const bodyText = await res.text();
-      let parsed: Record<string, unknown> = {};
-      if (bodyText) {
-        try {
-          parsed = JSON.parse(bodyText) as Record<string, unknown>;
-        } catch {
-          throw new Error(bodyText);
-        }
-      }
-
-      if (!res.ok) {
-        throw new Error(
-          typeof parsed.error === 'string'
-            ? parsed.error
-            : `Request to '${name}' failed (${res.status})`,
-        );
-      }
-
-      return extractToolResult<T>(parsed as unknown as RawToolResult, name);
     }
 
-    throw new Error(`Request to '${name}' exhausted retries.`);
+    const execute = async (): Promise<T> => {
+      const maxAttempts = canRetry ? 3 : 1;
+
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        let res: Response;
+        const started = performance.now();
+        try {
+          res = await fetchWithTimeout(
+            `${baseUrl}/api/v1/tools/${encodeURIComponent(name)}`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify(args),
+            },
+            timeoutMs,
+            name,
+          );
+        } catch (err) {
+          if (canRetry && attempt + 1 < maxAttempts) {
+            await sleepMs(220 * (attempt + 1) + Math.floor(Math.random() * 110));
+            continue;
+          }
+          options.onNetworkFailure?.(err instanceof Error ? err.message : String(err));
+          throw err;
+        }
+
+        if (res.status === 401) {
+          options.onUnauthorized?.();
+          throw new Error('인증 토큰이 유효하지 않거나 만료되었습니다.');
+        }
+
+        if (
+          canRetry &&
+          (res.status === 502 || res.status === 503 || res.status === 504) &&
+          attempt + 1 < maxAttempts
+        ) {
+          await sleepMs(220 * (attempt + 1) + Math.floor(Math.random() * 110));
+          continue;
+        }
+
+        const bodyText = await res.text();
+        let parsed: Record<string, unknown> = {};
+        if (bodyText) {
+          try {
+            parsed = JSON.parse(bodyText) as Record<string, unknown>;
+          } catch {
+            throw new Error(bodyText);
+          }
+        }
+
+        if (!res.ok) {
+          throw new Error(
+            typeof parsed.error === 'string'
+              ? parsed.error
+              : `Request to '${name}' failed (${res.status})`,
+          );
+        }
+
+        options.onLatencySample?.(Math.max(1, Math.round(performance.now() - started)));
+        return extractToolResult<T>(parsed as unknown as RawToolResult, name);
+      }
+
+      throw new Error(`Request to '${name}' exhausted retries.`);
+    };
+
+    if (!dedupeKey) {
+      return execute();
+    }
+
+    const pending = execute().finally(() => {
+      if (inflightReads.get(dedupeKey) === pending) {
+        inflightReads.delete(dedupeKey);
+      }
+    });
+    inflightReads.set(dedupeKey, pending);
+    return pending;
   }
 
   return {

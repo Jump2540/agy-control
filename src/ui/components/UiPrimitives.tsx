@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Check, ChevronDown, Copy, Info, X } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, ChevronDown, Copy, Info, X } from 'lucide-react';
+import { triggerHaptic } from '../feedback.js';
 
 export interface ToastState {
   id: number;
@@ -15,10 +16,24 @@ export function Toast({
   onClose: () => void;
 }) {
   if (!toast) return null;
+  const Icon =
+    toast.kind === 'success'
+      ? CheckCircle2
+      : toast.kind === 'error'
+        ? AlertCircle
+        : Info;
   return (
     <div key={toast.id} className={`toast-banner ${toast.kind}`} role="status">
+      <span className="toast-icon" aria-hidden="true">
+        <Icon size={16} />
+      </span>
       <span style={{ flex: 1, minWidth: 0 }}>{toast.message}</span>
-      <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="닫기">
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm"
+        onClick={onClose}
+        aria-label="닫기"
+      >
         <X size={14} />
       </button>
     </div>
@@ -275,19 +290,21 @@ export function CopyField({
   async function handleCopy() {
     try {
       await navigator.clipboard.writeText(copyValue ?? value);
+      triggerHaptic('success');
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     } catch {
-      // Clipboard may be restricted in headless contexts
+      triggerHaptic('error');
     }
   }
 
   return (
-    <div className="copy-field" title={value}>
+    <div className={`copy-field ${copied ? 'copied' : ''}`} title={value}>
       {icon && <span className="copy-field-icon">{icon}</span>}
       {label && <span className="copy-field-label">{label}</span>}
       <span className={`copy-field-value ${mono ? 'mono' : ''}`}>{value}</span>
       {actionSlot}
+      {copied && <span className="copy-copied-badge">복사됨</span>}
       <button
         type="button"
         className="icon-btn icon-btn-xs"

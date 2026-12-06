@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -37,6 +38,43 @@ function timingSafeCompare(a: string, b: string): boolean {
 
 function paramStr(val: string | string[] | undefined): string {
   return Array.isArray(val) ? (val[0] ?? '') : (val ?? '');
+}
+
+function collectLanOrigins(port: number): string[] {
+  if (!port || port <= 0) return [];
+  const origins = new Set<string>([`http://127.0.0.1:${port}`]);
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const entries of Object.values(ifaces)) {
+      if (!entries) continue;
+      for (const entry of entries) {
+        if (entry.family === 'IPv4' && !entry.internal && entry.address) {
+          origins.add(`http://${entry.address}:${port}`);
+        }
+      }
+    }
+  } catch {
+    // Ignore restricted interface enumeration
+  }
+  return Array.from(origins).slice(0, 6);
+}
+
+function sendJsonMaybeGzip(
+  req: express.Request,
+  res: express.Response,
+  payload: unknown,
+): void {
+  const jsonText = JSON.stringify(payload);
+  const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  if (acceptEncoding.includes('gzip') && jsonText.length > 2048) {
+    const compressed = zlib.gzipSync(jsonText, { level: 6 });
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    res.send(compressed);
+    return;
+  }
+  res.send(jsonText);
 }
 
 export async function startGatewayServer(options: GatewayOptions = {}) {
@@ -123,19 +161,51 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
       .send('No built APK found yet. Run npm run build:apk first.');
   });
 
-  app.get('/', async (_req, res) => {
+  let cachedShell: {
+    uiPath: string;
+    mtimeMs: number;
+    size: number;
+    rawHtml: string;
+    gzipHtml: Buffer;
+  } | null = null;
+  let activeSseClients = 0;
+  let actualListenPort = port;
+
+  app.get('/', async (req, res) => {
     try {
       const uiPath = await resolveUiHtmlPath();
-      let html = await fs.readFile(uiPath, 'utf8');
-      const headInject =
-        '<link rel="icon" type="image/svg+xml" href="/icon.svg" />\n' +
-        '    <link rel="manifest" href="/manifest.webmanifest" />';
-      if (html.includes('</head>')) {
-        html = html.replace('</head>', `    ${headInject}\n  </head>`);
+      const stat = await fs.stat(uiPath);
+      if (
+        !cachedShell ||
+        cachedShell.uiPath !== uiPath ||
+        cachedShell.mtimeMs !== stat.mtimeMs ||
+        cachedShell.size !== stat.size
+      ) {
+        let html = await fs.readFile(uiPath, 'utf8');
+        const headInject =
+          '<link rel="icon" type="image/svg+xml" href="/icon.svg" />\n' +
+          '    <link rel="manifest" href="/manifest.webmanifest" />';
+        if (html.includes('</head>')) {
+          html = html.replace('</head>', `    ${headInject}\n  </head>`);
+        }
+        cachedShell = {
+          uiPath,
+          mtimeMs: stat.mtimeMs,
+          size: stat.size,
+          rawHtml: html,
+          gzipHtml: zlib.gzipSync(html, { level: 6 }),
+        };
       }
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.send(html);
+      const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
+      if (acceptEncoding.includes('gzip')) {
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.send(cachedShell.gzipHtml);
+        return;
+      }
+      res.send(cachedShell.rawHtml);
     } catch (err) {
       res
         .status(503)
@@ -290,7 +360,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
         res.status(400).json({ error: msg || `Tool '${toolName}' failed` });
         return;
       }
-      res.json(result);
+      sendJsonMaybeGzip(req, res, result);
     }),
   );
 
@@ -1040,7 +1110,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
         },
         'rest-api',
       );
-      res.json(result);
+      sendJsonMaybeGzip(req, res, result);
     }),
   );
 
@@ -1268,6 +1338,9 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
       authenticated: true,
       service: 'agy-control-gateway',
       version: APP_VERSION,
+      lsConnected: engine.api.isConfigured(),
+      sseClients: activeSseClients,
+      lanOrigins: collectLanOrigins(actualListenPort),
       timestamp: new Date().toISOString(),
     });
   });
@@ -1278,18 +1351,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
       const fast = req.query.fast === '1' || req.query.fast === 'true';
       const payload = await engine.getBootstrapSnapshot({ fast });
       res.setHeader('Cache-Control', 'no-store');
-      const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
-      const jsonText = JSON.stringify(payload);
-      if (acceptEncoding.includes('gzip') && jsonText.length > 2048) {
-        const compressed = zlib.gzipSync(jsonText, { level: 6 });
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.setHeader('Content-Encoding', 'gzip');
-        res.setHeader('Vary', 'Accept-Encoding');
-        res.send(compressed);
-        return;
-      }
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.send(jsonText);
+      sendJsonMaybeGzip(req, res, payload);
     }),
   );
 
@@ -1306,6 +1368,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     res.flushHeaders?.();
 
     let closed = false;
+    activeSseClients += 1;
     const safeWrite = (chunk: string) => {
       if (closed || res.writableEnded || res.destroyed) return;
       try {
@@ -1346,6 +1409,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      activeSseClients = Math.max(0, activeSseClients - 1);
       clearInterval(keepAlive);
       unsubscribe();
       if (!res.writableEnded && !res.destroyed) {
@@ -1403,6 +1467,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
 
   const addr = server.address();
   const actualPort = typeof addr === 'object' && addr ? addr.port : port;
+  actualListenPort = actualPort;
   const connectHost =
     host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
   const baseUrl = `http://${connectHost}:${actualPort}`;

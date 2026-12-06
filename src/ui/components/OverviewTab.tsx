@@ -9,6 +9,7 @@ import {
   FolderGit2,
   Gauge,
   HardDrive,
+  Loader2,
   MessageSquare,
   RefreshCw,
   Server,
@@ -27,6 +28,7 @@ import {
   formatQuotaWindowLabel,
 } from '../../shared/quota-utils.js';
 import { formatBytes } from '../api.js';
+import { triggerHaptic } from '../feedback.js';
 import { LiveTaskCard } from './LiveTaskCard.js';
 import { AccountAvatar, CopyField } from './UiPrimitives.js';
 
@@ -96,6 +98,7 @@ export function OverviewTab({
     e.preventDefault();
     const text = prompt.trim();
     if (!text || submitting) return;
+    triggerHaptic('medium');
     try {
       setSubmitting(true);
       await onQuickPrompt(text, modelTier);
@@ -419,7 +422,11 @@ export function OverviewTab({
               disabled={submitting || !prompt.trim()}
               aria-label="새 대화 시작"
             >
-              <ArrowUp size={18} strokeWidth={2.5} />
+              {submitting ? (
+                <Loader2 size={16} className="spin" />
+              ) : (
+                <ArrowUp size={18} strokeWidth={2.5} />
+              )}
             </button>
           </div>
         </form>

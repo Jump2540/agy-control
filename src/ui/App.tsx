@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   Bot,
+  CheckCircle2,
   Download,
   FolderGit2,
   KeyRound,
+  Loader2,
   LogOut,
   Menu,
   MessageSquare,
@@ -17,6 +19,8 @@ import {
   SquarePen,
   Sun,
   Users,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import {
   useApp,
@@ -43,14 +47,28 @@ import { formatQuotaWindowLabel } from '../shared/quota-utils.js';
 import {
   type AgyUiBridge,
   type AppOrBridge,
+  type EndpointProbeResult,
   type FilePreviewPayload,
+  type SavedEndpointRecord,
   callTool,
-  createStandaloneBridge,
   checkGatewayAuth,
+  clearCachedBootstrap,
+  createStandaloneBridge,
   formatBytes,
+  formatRelativeTime,
   getAllAccountsQuota,
+  probeGatewayEndpoints,
+  readCachedBootstrap,
+  readSavedEndpoints,
+  recordSavedEndpoint,
   sendChatMessage,
+  writeCachedBootstrap,
 } from './api.js';
+import {
+  readNativeNetworkState,
+  spawnTapRipple,
+  triggerHaptic,
+} from './feedback.js';
 import {
   type UpdaterProgressEvent,
   checkGitHubAppUpdate,
@@ -129,6 +147,28 @@ function readInitialStandaloneCreds(): StandaloneCreds {
 }
 
 export function App() {
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      const target = e.target;
+      if (!(target instanceof HTMLElement)) return;
+      const control = target.closest<HTMLElement>(
+        '.btn, .icon-btn, .nav-tab, .seg-btn, .topbar-title-pill, .connection-pill, .clickable',
+      );
+      if (!control) return;
+      if (
+        control.matches(':disabled, [aria-disabled="true"]') ||
+        (control as HTMLButtonElement).disabled
+      ) {
+        return;
+      }
+      spawnTapRipple(control, e.clientX, e.clientY);
+      triggerHaptic('light');
+    };
+    document.addEventListener('pointerdown', onPointerDown, { passive: true });
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, []);
+
   const isStandalone =
     typeof window !== 'undefined' &&
     window.parent === window &&
@@ -156,7 +196,7 @@ function McpAppShell() {
   );
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'AGY Control', version: '1.4.2' },
+    appInfo: { name: 'AGY Control', version: '1.4.3' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -222,7 +262,15 @@ function StandaloneAppShell() {
   const [inputToken, setInputToken] = useState(creds.token);
   const [rememberToken, setRememberToken] = useState(true);
   const [connecting, setConnecting] = useState(false);
+  const [testingProbe, setTestingProbe] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [probeBadge, setProbeBadge] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [savedEndpoints, setSavedEndpoints] = useState<SavedEndpointRecord[]>(() =>
+    readSavedEndpoints(),
+  );
 
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     if (typeof window === 'undefined') return 'dark';
@@ -233,6 +281,18 @@ function StandaloneAppShell() {
 
   const [toast, setToast] = useState<ToastState | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
+  const [latencyMs, setLatencyMs] = useState<number | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [networkState, setNetworkState] = useState<{
+    available: boolean;
+    transport: string;
+  }>(() => {
+    const nativeNet = readNativeNetworkState();
+    if (nativeNet) return nativeNet;
+    const online = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+    return { available: online, transport: online ? 'web' : 'none' };
+  });
   const [lastSseEvent, setLastSseEvent] = useState<AgyEvent | null>(null);
   const [filePreview, setFilePreview] = useState<FilePreviewPayload | null>(
     null,
@@ -241,9 +301,12 @@ function StandaloneAppShell() {
   const sseConnectedRef = useRef(false);
   const hadConnectedOnceRef = useRef(false);
   const lastSseActivityRef = useRef(0);
+  const failoverInFlightRef = useRef(false);
 
   const showToast = useCallback(
     (kind: 'info' | 'success' | 'error', message: string) => {
+      if (kind === 'success') triggerHaptic('success');
+      else if (kind === 'error') triggerHaptic('error');
       const id = Date.now();
       setToast({ id, kind, message });
       window.setTimeout(() => {
@@ -263,11 +326,29 @@ function StandaloneAppShell() {
 
   const disconnect = useCallback((reason?: string) => {
     window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+    clearCachedBootstrap();
     setCreds((c) => ({ ...c, token: '' }));
     setInputToken('');
     setSseConnected(false);
+    setReconnectAttempt(0);
+    setLatencyMs(null);
     if (reason) setAuthError(reason);
   }, []);
+
+  const persistWorkingEndpoints = useCallback(
+    (primaryUrl: string, latency?: number, lanOrigins?: string[]) => {
+      if (lanOrigins && lanOrigins.length > 0) {
+        for (const lanUrl of lanOrigins.slice(0, 5)) {
+          if (lanUrl !== primaryUrl) {
+            recordSavedEndpoint(lanUrl, { label: '자동 감지 LAN' });
+          }
+        }
+      }
+      const next = recordSavedEndpoint(primaryUrl, { latencyMs: latency });
+      setSavedEndpoints(next);
+    },
+    [],
+  );
 
   const bridge: AgyUiBridge | null = useMemo(() => {
     if (!creds.token) return null;
@@ -278,6 +359,13 @@ function StandaloneAppShell() {
         disconnect('Bearer 토큰이 거부되었거나 변경되었습니다. 다시 입력해 주세요.');
       },
       onOpenFilePreview: (file) => setFilePreview(file),
+      onLatencySample: (ms) => {
+        setLatencyMs(ms);
+        setLastSyncedAt(new Date().toISOString());
+      },
+      onNetworkFailure: () => {
+        setReconnectAttempt((n) => Math.max(n, 1));
+      },
     });
   }, [creds.baseUrl, creds.token, disconnect]);
 
@@ -361,10 +449,12 @@ function StandaloneAppShell() {
 
         const wasDisconnected = !sseConnectedRef.current && hadConnectedOnceRef.current;
         attempt = 0;
+        setReconnectAttempt(0);
         hadConnectedOnceRef.current = true;
         sseConnectedRef.current = true;
         lastSseActivityRef.current = Date.now();
         setSseConnected(true);
+        setLastSyncedAt(new Date().toISOString());
         if (wasDisconnected) {
           window.dispatchEvent(new CustomEvent('agy:sync'));
         }
@@ -432,6 +522,37 @@ function StandaloneAppShell() {
         sseConnectedRef.current = false;
         setSseConnected(false);
         attempt += 1;
+        setReconnectAttempt(attempt);
+        if (attempt === 2 && !failoverInFlightRef.current) {
+          const alts = readSavedEndpoints()
+            .map((e) => e.url)
+            .filter((u) => u !== creds.baseUrl);
+          if (alts.length > 0) {
+            failoverInFlightRef.current = true;
+            void probeGatewayEndpoints(alts, creds.token, 2_200)
+              .then((probes) => {
+                if (disposed || sseConnectedRef.current) return;
+                const winner = probes.find((p) => p.ok);
+                if (winner) {
+                  persistWorkingEndpoints(winner.url, winner.latencyMs, winner.lanOrigins);
+                  if (window.localStorage.getItem(STORAGE_TOKEN_KEY)) {
+                    window.localStorage.setItem(STORAGE_URL_KEY, winner.url);
+                  }
+                  setCreds((cur) =>
+                    cur.baseUrl === winner.url ? cur : { ...cur, baseUrl: winner.url },
+                  );
+                  setLatencyMs(winner.latencyMs);
+                  showToast(
+                    'info',
+                    `응답 가능한 서버 경로(${winner.latencyMs}ms)로 자동 전환했습니다.`,
+                  );
+                }
+              })
+              .finally(() => {
+                failoverInFlightRef.current = false;
+              });
+          }
+        }
         scheduleReconnect(false);
       }
     };
@@ -442,6 +563,7 @@ function StandaloneAppShell() {
       const staleSocket = Date.now() - lastSseActivityRef.current > 18_000;
       if (forceRecycle || !sseConnectedRef.current || staleSocket) {
         attempt = 0;
+        setReconnectAttempt(0);
         streamSeq += 1;
         if (currentAc) currentAc.abort();
         scheduleReconnect(true);
@@ -453,7 +575,30 @@ function StandaloneAppShell() {
       }
     };
 
-    const onOnline = () => triggerWakeSync(true);
+    const onOnline = () => {
+      setNetworkState((prev) => ({
+        available: true,
+        transport: prev.transport === 'none' ? 'web' : prev.transport,
+      }));
+      triggerWakeSync(true);
+    };
+    const onOffline = () => {
+      setNetworkState({ available: false, transport: 'none' });
+      sseConnectedRef.current = false;
+      setSseConnected(false);
+    };
+    const onNativeNetwork = (e: Event) => {
+      const detail = (e as CustomEvent<{ available?: boolean; transport?: string }>).detail;
+      const available = detail?.available !== false;
+      const transport = detail?.transport || (available ? 'unknown' : 'none');
+      setNetworkState({ available, transport });
+      if (available) {
+        triggerWakeSync(true);
+      } else {
+        sseConnectedRef.current = false;
+        setSseConnected(false);
+      }
+    };
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         triggerWakeSync(false);
@@ -463,6 +608,8 @@ function StandaloneAppShell() {
     const onManualReconnect = () => triggerWakeSync(true, true);
 
     window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('agy:network-change', onNativeNetwork as EventListener);
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('agy:app-resume', onAppResume);
     window.addEventListener('agy:manual-reconnect', onManualReconnect);
@@ -473,6 +620,8 @@ function StandaloneAppShell() {
       disposed = true;
       clearTimers();
       window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('agy:network-change', onNativeNetwork as EventListener);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('agy:app-resume', onAppResume);
       window.removeEventListener('agy:manual-reconnect', onManualReconnect);
@@ -480,7 +629,72 @@ function StandaloneAppShell() {
       sseConnectedRef.current = false;
       setSseConnected(false);
     };
-  }, [creds.baseUrl, creds.token, disconnect, showToast]);
+  }, [creds.baseUrl, creds.token, disconnect, persistWorkingEndpoints, showToast]);
+
+  async function handleTestConnection() {
+    const cleanUrl = inputUrl.trim().replace(/\/+$/, '');
+    const cleanToken = inputToken.trim();
+    if (!cleanUrl || !cleanToken) {
+      setAuthError('게이트웨이 URL과 Bearer 토큰을 입력하세요.');
+      triggerHaptic('error');
+      return;
+    }
+    try {
+      setTestingProbe(true);
+      setAuthError(null);
+      setProbeBadge(null);
+      const probe = await checkGatewayAuth(cleanUrl, cleanToken, 6_000);
+      if (!probe.ok) {
+        setProbeBadge({ ok: false, message: probe.error || '연결 실패' });
+        triggerHaptic('error');
+        return;
+      }
+      persistWorkingEndpoints(cleanUrl, probe.latencyMs, probe.lanOrigins);
+      setProbeBadge({
+        ok: true,
+        message: `${probe.latencyMs}ms 응답 확인${probe.lsConnected ? ' · LS 연결됨' : ''}`,
+      });
+      triggerHaptic('success');
+    } finally {
+      setTestingProbe(false);
+    }
+  }
+
+  async function handleAutoPickFastest() {
+    const cleanToken = inputToken.trim();
+    if (!cleanToken) {
+      setAuthError('자동 탐색 전에 Bearer 토큰을 먼저 입력해 주세요.');
+      triggerHaptic('error');
+      return;
+    }
+    const candidates = Array.from(
+      new Set([
+        inputUrl.trim().replace(/\/+$/, ''),
+        ...savedEndpoints.map((e) => e.url),
+        'http://127.0.0.1:3000',
+      ].filter(Boolean)),
+    );
+    try {
+      setTestingProbe(true);
+      setAuthError(null);
+      const results = await probeGatewayEndpoints(candidates, cleanToken, 2_800);
+      const best = results.find((r) => r.ok);
+      if (!best) {
+        setProbeBadge({ ok: false, message: '응답하는 저장 경로가 없습니다.' });
+        triggerHaptic('error');
+        return;
+      }
+      setInputUrl(best.url);
+      persistWorkingEndpoints(best.url, best.latencyMs, best.lanOrigins);
+      setProbeBadge({
+        ok: true,
+        message: `최적 경로 선택: ${best.url} (${best.latencyMs}ms)`,
+      });
+      triggerHaptic('success');
+    } finally {
+      setTestingProbe(false);
+    }
+  }
 
   async function handleConnect(e: React.FormEvent) {
     e.preventDefault();
@@ -488,6 +702,7 @@ function StandaloneAppShell() {
     const cleanToken = inputToken.trim();
     if (!cleanUrl || !cleanToken) {
       setAuthError('게이트웨이 URL과 Bearer 토큰을 입력하세요.');
+      triggerHaptic('error');
       return;
     }
 
@@ -504,10 +719,14 @@ function StandaloneAppShell() {
       } else {
         window.localStorage.removeItem(STORAGE_TOKEN_KEY);
       }
+      persistWorkingEndpoints(cleanUrl, probe.latencyMs, probe.lanOrigins);
+      setLatencyMs(probe.latencyMs);
+      setLastSyncedAt(new Date().toISOString());
       setCreds({ baseUrl: cleanUrl, token: cleanToken });
       showToast('success', `게이트웨이 연결 완료 (${probe.latencyMs}ms)`);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : String(err));
+      triggerHaptic('error');
     } finally {
       setConnecting(false);
     }
@@ -551,7 +770,7 @@ function StandaloneAppShell() {
               placeholder="http://<공인IP>:967 또는 http://192.168.45.113:3000"
               required
             />
-            <div className="row" style={{ marginTop: 6, gap: 6 }}>
+            <div className="row" style={{ marginTop: 6, gap: 6, flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className="btn btn-sm"
@@ -572,7 +791,57 @@ function StandaloneAppShell() {
               >
                 외부 포트포워딩 (:967)
               </button>
+              {savedEndpoints.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={testingProbe || connecting}
+                  onClick={() => void handleAutoPickFastest()}
+                >
+                  {testingProbe ? (
+                    <Loader2 size={11} className="spin" />
+                  ) : (
+                    <Wifi size={11} />
+                  )}
+                  빠른 경로 찾기
+                </button>
+              )}
             </div>
+            {savedEndpoints.length > 0 && (
+              <div className="row" style={{ marginTop: 6, gap: 5, flexWrap: 'wrap' }}>
+                {savedEndpoints.slice(0, 3).map((ep) => (
+                  <button
+                    key={ep.url}
+                    type="button"
+                    className={`btn btn-sm ${
+                      inputUrl.trim().replace(/\/+$/, '') === ep.url ? 'btn-primary' : 'btn-ghost'
+                    }`}
+                    onClick={() => setInputUrl(ep.url)}
+                    title={ep.label ?? ep.url}
+                  >
+                    <span className="mono">{ep.url.replace(/^https?:\/\//, '')}</span>
+                    {ep.lastLatencyMs ? (
+                      <span className="pill mono">{ep.lastLatencyMs}ms</span>
+                    ) : null}
+                  </button>
+                ))}
+              </div>
+            )}
+            {probeBadge && (
+              <div
+                className={`notice ${probeBadge.ok ? 'success' : 'danger'}`}
+                style={{ marginTop: 8, padding: '7px 10px', fontSize: 12 }}
+              >
+                <div className="row" style={{ gap: 6 }}>
+                  {probeBadge.ok ? (
+                    <CheckCircle2 size={14} style={{ color: 'var(--fg-success)' }} />
+                  ) : (
+                    <WifiOff size={14} style={{ color: 'var(--fg-danger)' }} />
+                  )}
+                  <span>{probeBadge.message}</span>
+                </div>
+              </div>
+            )}
           </div>
 
           <div>
@@ -599,15 +868,35 @@ function StandaloneAppShell() {
             이 기기에 접속 정보 저장
           </label>
 
-          <button
-            type="submit"
-            className="btn btn-primary"
-            disabled={connecting}
-            style={{ justifyContent: 'center', width: '100%', padding: '10px 14px' }}
-          >
-            <KeyRound size={15} />
-            {connecting ? '연결 확인 중...' : '연결하기'}
-          </button>
+          <div className="row" style={{ gap: 8 }}>
+            <button
+              type="button"
+              className="btn"
+              disabled={connecting || testingProbe}
+              onClick={() => void handleTestConnection()}
+              style={{ padding: '10px 14px' }}
+            >
+              {testingProbe ? (
+                <Loader2 size={14} className="spin" />
+              ) : (
+                <Wifi size={14} />
+              )}
+              {testingProbe ? '측정 중...' : '연결 테스트'}
+            </button>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={connecting || testingProbe}
+              style={{ flex: 1, justifyContent: 'center', padding: '10px 14px' }}
+            >
+              {connecting ? (
+                <Loader2 size={15} className="spin" />
+              ) : (
+                <KeyRound size={15} />
+              )}
+              {connecting ? '연결 확인 중...' : '연결하기'}
+            </button>
+          </div>
         </form>
       </div>
     );
@@ -625,6 +914,36 @@ function StandaloneAppShell() {
         sseConnected={sseConnected}
         lastSseEvent={lastSseEvent}
         gatewayUrl={creds.baseUrl}
+        connectionTelemetry={{
+          latencyMs,
+          lastSyncedAt,
+          reconnectAttempt,
+          networkAvailable: networkState.available,
+          networkTransport: networkState.transport,
+          savedEndpoints,
+          onSwitchEndpoint: async (nextUrl: string) => {
+            const probe = await checkGatewayAuth(nextUrl, creds.token, 5_000);
+            if (!probe.ok) {
+              throw new Error(probe.error || '선택한 주소에 연결할 수 없습니다.');
+            }
+            persistWorkingEndpoints(nextUrl, probe.latencyMs, probe.lanOrigins);
+            if (window.localStorage.getItem(STORAGE_TOKEN_KEY)) {
+              window.localStorage.setItem(STORAGE_URL_KEY, nextUrl);
+            }
+            setLatencyMs(probe.latencyMs);
+            setLastSyncedAt(new Date().toISOString());
+            setCreds((c) => ({ ...c, baseUrl: nextUrl }));
+            showToast('success', `${nextUrl} 연결 전환 완료 (${probe.latencyMs}ms)`);
+          },
+          onProbeEndpoints: () =>
+            probeGatewayEndpoints(
+              Array.from(
+                new Set([creds.baseUrl, ...savedEndpoints.map((e) => e.url)]),
+              ),
+              creds.token,
+              2_800,
+            ),
+        }}
         onDisconnect={() => disconnect()}
         toast={toast}
         onDismissToast={() => setToast(null)}
@@ -663,6 +982,7 @@ function DashboardWorkspace({
   sseConnected,
   lastSseEvent,
   gatewayUrl,
+  connectionTelemetry,
   onDisconnect,
   toast,
   onDismissToast,
@@ -679,18 +999,45 @@ function DashboardWorkspace({
   sseConnected?: boolean;
   lastSseEvent?: AgyEvent | null;
   gatewayUrl?: string;
+  connectionTelemetry?: {
+    latencyMs: number | null;
+    lastSyncedAt: string | null;
+    reconnectAttempt: number;
+    networkAvailable: boolean;
+    networkTransport: string;
+    savedEndpoints: SavedEndpointRecord[];
+    onSwitchEndpoint: (nextUrl: string) => Promise<void>;
+    onProbeEndpoints: () => Promise<EndpointProbeResult[]>;
+  };
   onDisconnect?: () => void;
   toast: ToastState | null;
   onDismissToast: () => void;
   showToast: (kind: 'info' | 'success' | 'error', msg: string) => void;
 }) {
+  const initialCachedBoot = useMemo(() => {
+    if (!standalone || !gatewayUrl) return null;
+    return readCachedBootstrap<{
+      overview?: SystemOverview;
+      projects?: ProjectsAndSettingsData;
+      quota?: AccountQuotaData;
+      allAccountsQuota?: AllAccountsQuotaSummary;
+      accounts?: AccountsSystemSnapshot;
+    }>(gatewayUrl);
+  }, [standalone, gatewayUrl]);
+
   const [activeTab, setActiveTab] = useState<TabId>(requestedTab ?? 'overview');
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [desktopCollapsed, setDesktopCollapsed] = useState(false);
   const [drawerSearch, setDrawerSearch] = useState('');
+  const [connModalOpen, setConnModalOpen] = useState(false);
+  const [endpointProbes, setEndpointProbes] = useState<EndpointProbeResult[] | null>(
+    null,
+  );
+  const [probingEndpoints, setProbingEndpoints] = useState(false);
+  const [switchingUrl, setSwitchingUrl] = useState<string | null>(null);
 
   const [overview, setOverview] = useState<SystemOverview | null>(
-    initialOverview ?? null,
+    initialOverview ?? initialCachedBoot?.data.overview ?? null,
   );
   const [conversationsData, setConversationsData] =
     useState<ConversationListResult | null>(null);
@@ -703,15 +1050,23 @@ function DashboardWorkspace({
   const [orchestrationData, setOrchestrationData] =
     useState<OrchestrationData | null>(null);
   const [projectsData, setProjectsData] =
-    useState<ProjectsAndSettingsData | null>(null);
+    useState<ProjectsAndSettingsData | null>(
+      initialCachedBoot?.data.projects ?? null,
+    );
   const [integrationsData, setIntegrationsData] =
     useState<IntegrationsData | null>(null);
   const [accountsData, setAccountsData] =
-    useState<AccountsSystemSnapshot | null>(null);
+    useState<AccountsSystemSnapshot | null>(
+      initialCachedBoot?.data.accounts ?? null,
+    );
   const [usageData, setUsageData] = useState<UsageMetricsData | null>(null);
   const [allAccountsQuota, setAllAccountsQuota] =
-    useState<AllAccountsQuotaSummary | null>(null);
-  const [quotaBadge, setQuotaBadge] = useState<AccountQuotaData | null>(null);
+    useState<AllAccountsQuotaSummary | null>(
+      initialCachedBoot?.data.allAccountsQuota ?? null,
+    );
+  const [quotaBadge, setQuotaBadge] = useState<AccountQuotaData | null>(
+    initialCachedBoot?.data.quota ?? null,
+  );
   const [usageRange, setUsageRange] = useState<UsageRange>('all');
   const [loadingTab, setLoadingTab] = useState<Record<string, boolean>>({});
   const bootstrappedRef = useRef(false);
@@ -764,6 +1119,10 @@ function DashboardWorkspace({
   useEffect(() => {
     if (typeof window === 'undefined') return;
     window.__agyHandleBack = () => {
+      if (connModalOpen) {
+        setConnModalOpen(false);
+        return 'handled';
+      }
       if (mobileDrawerOpen) {
         setMobileDrawerOpen(false);
         return 'handled';
@@ -785,7 +1144,7 @@ function DashboardWorkspace({
     return () => {
       delete window.__agyHandleBack;
     };
-  }, [mobileDrawerOpen, updateModalOpen, activeTab, selectedChat]);
+  }, [connModalOpen, mobileDrawerOpen, updateModalOpen, activeTab, selectedChat]);
 
   const handleCheckUpdate = useCallback(
     async (customRepo?: string, silent = false) => {
@@ -1081,6 +1440,15 @@ function DashboardWorkspace({
         setAllAccountsQuota(boot.allAccountsQuota);
         setAccountsData(boot.accounts);
         accountsSyncedAtRef.current = Date.now();
+        if (gatewayUrl) {
+          writeCachedBootstrap(gatewayUrl, {
+            overview: boot.overview,
+            projects: boot.projects,
+            quota: boot.quota,
+            allAccountsQuota: boot.allAccountsQuota,
+            accounts: boot.accounts,
+          });
+        }
         // Hydrate full live LS overview + conversations quietly without blocking initial render
         void loadOverview();
         void loadConversations(false);
@@ -1609,28 +1977,39 @@ function DashboardWorkspace({
             </div>
 
             <div className="topbar-right">
-              {standalone && (
-                <button
-                  type="button"
-                  className={`icon-btn ${sseConnected ? '' : 'sse-reconnecting-pulse'}`}
-                  onClick={() => window.dispatchEvent(new CustomEvent('agy:manual-reconnect'))}
-                  title={
-                    sseConnected
-                      ? `실시간 연결 (${gatewayUrl}) · 탭하여 동기화`
-                      : '재연결 중 · 탭하여 즉시 재연결'
-                  }
-                  aria-label="실시간 연결 상태 및 재동기화"
-                >
-                  <Radio
-                    size={16}
-                    style={{
-                      color: sseConnected
-                        ? 'var(--fg-success)'
-                        : 'var(--fg-warning)',
-                    }}
-                  />
-                </button>
-              )}
+              {standalone && (() => {
+                const netOk = connectionTelemetry?.networkAvailable ?? true;
+                const connCls = !netOk
+                  ? 'offline'
+                  : sseConnected
+                    ? 'online'
+                    : 'reconnecting';
+                const connLabel = !netOk
+                  ? '오프라인'
+                  : sseConnected
+                    ? connectionTelemetry?.latencyMs
+                      ? `${connectionTelemetry.latencyMs}ms`
+                      : '연결'
+                    : '재연결';
+                return (
+                  <button
+                    type="button"
+                    className={`connection-pill ${connCls}`}
+                    onClick={() => setConnModalOpen(true)}
+                    title={
+                      !netOk
+                        ? '네트워크 오프라인 · 탭하여 진단'
+                        : sseConnected
+                          ? `실시간 연결 (${gatewayUrl}) · 탭하여 연결 상태 및 전환`
+                          : '재연결 중 · 탭하여 진단 및 즉시 재연결'
+                    }
+                    aria-label="실시간 연결 상태 및 진단"
+                  >
+                    <span className={`conn-dot ${connCls}`} />
+                    <span className="mono">{connLabel}</span>
+                  </button>
+                );
+              })()}
 
               {updateResult?.updateAvailable && (
                 <button
@@ -1659,6 +2038,43 @@ function DashboardWorkspace({
             </div>
           </header>
         )}
+
+        {/* Degraded / Offline Recovery Banner (visible only during real disruption) */}
+        {standalone &&
+          ((connectionTelemetry && !connectionTelemetry.networkAvailable) ||
+            (connectionTelemetry && connectionTelemetry.reconnectAttempt >= 2 && !sseConnected)) && (
+            <div
+              className={`conn-degraded-bar ${
+                connectionTelemetry.networkAvailable ? '' : 'offline'
+              }`}
+            >
+              <div className="row" style={{ gap: 6, minWidth: 0 }}>
+                <WifiOff size={13} />
+                <span className="line-clamp-1">
+                  {connectionTelemetry.networkAvailable
+                    ? `서버 재연결 시도 중 (#${connectionTelemetry.reconnectAttempt}) · 캐시 화면 유지`
+                    : '네트워크 오프라인 · 마지막 동기화 데이터 표시 중'}
+                </span>
+              </div>
+              <div className="row" style={{ gap: 4, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => window.dispatchEvent(new CustomEvent('agy:manual-reconnect'))}
+                >
+                  <RefreshCw size={11} />
+                  재연결
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => setConnModalOpen(true)}
+                >
+                  진단
+                </button>
+              </div>
+            </div>
+          )}
 
         {/* Active View Surface */}
         <div
@@ -1906,6 +2322,160 @@ function DashboardWorkspace({
                 {appMeta.isNativeAndroid ? '지금 업데이트 설치' : 'APK 다운로드'}
               </button>
             </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Connection Diagnostics & Endpoint Switcher Modal */}
+      {standalone && connModalOpen && connectionTelemetry && (
+        <Modal
+          open={connModalOpen}
+          title="연결 상태 및 경로 전환"
+          onClose={() => setConnModalOpen(false)}
+        >
+          <div className="list-stack" style={{ gap: 12 }}>
+            <div className="card" style={{ padding: 12 }}>
+              <div className="item-title-row" style={{ alignItems: 'center' }}>
+                <div className="row" style={{ gap: 8 }}>
+                  <span
+                    className={`conn-dot ${
+                      !connectionTelemetry.networkAvailable
+                        ? 'offline'
+                        : sseConnected
+                          ? 'online'
+                          : 'reconnecting'
+                    }`}
+                  />
+                  <strong>
+                    {!connectionTelemetry.networkAvailable
+                      ? '네트워크 오프라인'
+                      : sseConnected
+                        ? '실시간 스트림 연결됨'
+                        : `재연결 중${connectionTelemetry.reconnectAttempt > 0 ? ` (#${connectionTelemetry.reconnectAttempt})` : ''}`}
+                  </strong>
+                </div>
+                <span className="pill mono">
+                  {connectionTelemetry.latencyMs ? `${connectionTelemetry.latencyMs}ms` : '--'}
+                </span>
+              </div>
+              <div className="muted mono" style={{ fontSize: 11.5, marginTop: 6 }}>
+                현재 서버: {gatewayUrl}
+              </div>
+              <div className="row" style={{ gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
+                <span className="pill">
+                  네트워크: {connectionTelemetry.networkTransport.toUpperCase()}
+                </span>
+                <span className={`pill ${lsConnected ? 'pill-success' : 'pill-warning'}`}>
+                  LS: {lsConnected ? '연결됨' : '로컬 모드'}
+                </span>
+                {connectionTelemetry.lastSyncedAt && (
+                  <span className="pill">
+                    동기화: {formatRelativeTime(connectionTelemetry.lastSyncedAt)}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="row" style={{ gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ flex: 1, justifyContent: 'center' }}
+                disabled={probingEndpoints}
+                onClick={async () => {
+                  window.dispatchEvent(new CustomEvent('agy:manual-reconnect'));
+                  setProbingEndpoints(true);
+                  try {
+                    const probes = await connectionTelemetry.onProbeEndpoints();
+                    setEndpointProbes(probes);
+                    triggerHaptic('success');
+                  } finally {
+                    setProbingEndpoints(false);
+                  }
+                }}
+              >
+                {probingEndpoints ? (
+                  <Loader2 size={14} className="spin" />
+                ) : (
+                  <RefreshCw size={14} />
+                )}
+                {probingEndpoints ? '진단 중...' : '지금 재연결 · 전체 속도 측정'}
+              </button>
+              {onDisconnect && (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => {
+                    setConnModalOpen(false);
+                    onDisconnect();
+                  }}
+                >
+                  <LogOut size={14} />
+                  연결 해제
+                </button>
+              )}
+            </div>
+
+            {connectionTelemetry.savedEndpoints.length > 0 && (
+              <div className="list-stack" style={{ gap: 6 }}>
+                <div className="muted" style={{ fontSize: 11.5, fontWeight: 600 }}>
+                  저장 및 자동 감지된 서버 경로 ({connectionTelemetry.savedEndpoints.length})
+                </div>
+                {connectionTelemetry.savedEndpoints.map((ep) => {
+                  const isCurrent = gatewayUrl === ep.url;
+                  const liveProbe = endpointProbes?.find((p) => p.url === ep.url);
+                  const ms = liveProbe ? liveProbe.latencyMs : ep.lastLatencyMs;
+                  const failed = liveProbe && !liveProbe.ok;
+                  return (
+                    <div
+                      key={ep.url}
+                      className={`endpoint-row ${isCurrent ? 'active' : ''}`}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="mono line-clamp-1" style={{ fontSize: 12 }}>
+                          {ep.url}
+                        </div>
+                        <div className="muted" style={{ fontSize: 10.5, marginTop: 1 }}>
+                          {ep.label || (isCurrent ? '현재 활성 경로' : '저장된 경로')}
+                          {ms ? ` · ${ms}ms` : ''}
+                          {failed ? ` · ${liveProbe.error || '응답 없음'}` : ''}
+                        </div>
+                      </div>
+                      {isCurrent ? (
+                        <span className="pill pill-success">사용 중</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={Boolean(switchingUrl)}
+                          onClick={async () => {
+                            try {
+                              setSwitchingUrl(ep.url);
+                              await connectionTelemetry.onSwitchEndpoint(ep.url);
+                              setConnModalOpen(false);
+                            } catch (err) {
+                              showToast(
+                                'error',
+                                err instanceof Error ? err.message : String(err),
+                              );
+                            } finally {
+                              setSwitchingUrl(null);
+                            }
+                          }}
+                        >
+                          {switchingUrl === ep.url ? (
+                            <Loader2 size={11} className="spin" />
+                          ) : (
+                            <Activity size={11} />
+                          )}
+                          {switchingUrl === ep.url ? '전환 중...' : '전환'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </Modal>
       )}

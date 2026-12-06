@@ -1217,10 +1217,16 @@ test('Gateway exposes fast auth check, batched bootstrap, keep-alive tuning, and
       ok: boolean;
       authenticated: boolean;
       service: string;
+      lsConnected: boolean;
+      sseClients: number;
+      lanOrigins: string[];
     };
     assert.equal(authJson.ok, true);
     assert.equal(authJson.authenticated, true);
     assert.equal(authJson.service, 'agy-control-gateway');
+    assert.equal(typeof authJson.lsConnected, 'boolean');
+    assert.equal(authJson.sseClients, 0);
+    assert.ok(Array.isArray(authJson.lanOrigins) && authJson.lanOrigins.length >= 1);
 
     // 3. Single-round-trip bootstrap endpoint (supports gzip & returns all 6 sections)
     const bootRes = await fetch(`${gw.baseUrl}/api/v1/bootstrap`, {

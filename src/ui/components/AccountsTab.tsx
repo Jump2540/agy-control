@@ -7,6 +7,7 @@ import {
   Globe,
   History,
   KeyRound,
+  Loader2,
   LogOut,
   Plus,
   RefreshCw,
@@ -242,7 +243,7 @@ export function AccountsTab({
               size={13}
               className={busyAction === 'verify' ? 'spin' : undefined}
             />
-            세션·할당량 갱신
+            {busyAction === 'verify' ? '갱신 중...' : '세션·할당량 갱신'}
           </button>
           <button
             type="button"
@@ -250,8 +251,12 @@ export function AccountsTab({
             disabled={Boolean(busyAction)}
             onClick={() => void handleScanChrome()}
           >
-            <Globe size={13} />
-            Chrome 스캔
+            {busyAction === 'scan-chrome' ? (
+              <Loader2 size={13} className="spin" />
+            ) : (
+              <Globe size={13} />
+            )}
+            {busyAction === 'scan-chrome' ? '스캔 중...' : 'Chrome 스캔'}
           </button>
           <button
             type="button"
@@ -317,8 +322,12 @@ export function AccountsTab({
               disabled={Boolean(busyAction)}
               onClick={() => void startChromeSwitch('add_oauth')}
             >
-              <KeyRound size={12} />
-              새 계정 로그인
+              {busyAction === 'switch-add_oauth-chrome' ? (
+                <Loader2 size={12} className="spin" />
+              ) : (
+                <KeyRound size={12} />
+              )}
+              {busyAction === 'switch-add_oauth-chrome' ? '여는 중...' : '새 계정 로그인'}
             </button>
             <button
               type="button"
@@ -326,8 +335,12 @@ export function AccountsTab({
               disabled={Boolean(busyAction)}
               onClick={() => void startChromeSwitch('logout')}
             >
-              <LogOut size={12} />
-              로그아웃
+              {busyAction === 'switch-logout-chrome' ? (
+                <Loader2 size={12} className="spin" />
+              ) : (
+                <LogOut size={12} />
+              )}
+              {busyAction === 'switch-logout-chrome' ? '진행 중...' : '로그아웃'}
             </button>
           </div>
         </div>
@@ -613,8 +626,20 @@ export function AccountsTab({
                         })
                       }
                     >
-                      <ArrowRightLeft size={12} />
-                      {isActive ? 'Chrome 재인증' : 'Chrome 전환'}
+                      {busyAction ===
+                      `switch-${isActive ? 'reauth' : 'switch'}-${acc.id}` ? (
+                        <Loader2 size={12} className="spin" />
+                      ) : (
+                        <ArrowRightLeft size={12} />
+                      )}
+                      {busyAction ===
+                      `switch-${isActive ? 'reauth' : 'switch'}-${acc.id}`
+                        ? isActive
+                          ? '재인증 중...'
+                          : '전환 중...'
+                        : isActive
+                          ? 'Chrome 재인증'
+                          : 'Chrome 전환'}
                     </button>
                   </div>
                 </div>

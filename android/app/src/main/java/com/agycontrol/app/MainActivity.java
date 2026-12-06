@@ -1,12 +1,17 @@
 package com.agycontrol.app;
 
 import android.annotation.SuppressLint;
+import android.content.Context;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
+import android.view.HapticFeedbackConstants;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
@@ -49,6 +54,10 @@ public class MainActivity extends AppCompatActivity {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private volatile File pendingInstallApk = null;
     private volatile boolean waitingInstallPermission = false;
+    private ConnectivityManager connectivityManager = null;
+    private ConnectivityManager.NetworkCallback networkCallback = null;
+    private volatile boolean lastNetworkAvailable = true;
+    private volatile String lastNetworkTransport = "unknown";
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -84,10 +93,12 @@ public class MainActivity extends AppCompatActivity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setAllowFileAccess(true);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        webView.setHapticFeedbackEnabled(true);
 
         webView.addJavascriptInterface(new AgyUpdaterBridge(), "AgyAndroid");
         webView.setWebChromeClient(new WebChromeClient());
@@ -134,6 +145,7 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
+        registerNetworkMonitor();
         webView.loadUrl(APP_INDEX_URL);
     }
 
@@ -154,7 +166,88 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (connectivityManager != null && networkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(networkCallback);
+            } catch (Exception ignored) {
+            }
+            networkCallback = null;
+        }
         executor.shutdownNow();
+    }
+
+    private String describeTransport(NetworkCapabilities caps) {
+        if (caps == null) return "none";
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return "vpn";
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return "wifi";
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return "cellular";
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return "ethernet";
+        return "other";
+    }
+
+    private void emitNetworkEvent(boolean available, String transport) {
+        lastNetworkAvailable = available;
+        lastNetworkTransport = transport;
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("available", available);
+            obj.put("transport", transport);
+            final String payload = obj.toString();
+            runOnUiThread(() -> {
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('agy:network-change', { detail: " + payload + " }));",
+                            null
+                    );
+                }
+            });
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void registerNetworkMonitor() {
+        try {
+            connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (connectivityManager == null) return;
+            Network current = connectivityManager.getActiveNetwork();
+            if (current != null) {
+                NetworkCapabilities curCaps = connectivityManager.getNetworkCapabilities(current);
+                lastNetworkAvailable = curCaps != null;
+                lastNetworkTransport = describeTransport(curCaps);
+            } else {
+                lastNetworkAvailable = false;
+                lastNetworkTransport = "none";
+            }
+
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(@NonNull Network network) {
+                    NetworkCapabilities caps = connectivityManager.getNetworkCapabilities(network);
+                    emitNetworkEvent(true, describeTransport(caps));
+                }
+
+                @Override
+                public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities caps) {
+                    String nextTransport = describeTransport(caps);
+                    if (!lastNetworkAvailable || !nextTransport.equals(lastNetworkTransport)) {
+                        emitNetworkEvent(true, nextTransport);
+                    }
+                }
+
+                @Override
+                public void onLost(@NonNull Network network) {
+                    Network active = connectivityManager.getActiveNetwork();
+                    if (active == null) {
+                        emitNetworkEvent(false, "none");
+                    } else {
+                        NetworkCapabilities caps = connectivityManager.getNetworkCapabilities(active);
+                        emitNetworkEvent(caps != null, describeTransport(caps));
+                    }
+                }
+            };
+            connectivityManager.registerDefaultNetworkCallback(networkCallback);
+        } catch (Exception ignored) {
+        }
     }
 
     private void applySystemBarsTheme(boolean isLight) {
@@ -277,6 +370,41 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void setSystemBarTheme(boolean isLight) {
             runOnUiThread(() -> applySystemBarsTheme(isLight));
+        }
+
+        @JavascriptInterface
+        public void haptic(String kind) {
+            final int feedbackType;
+            if ("error".equals(kind)) {
+                feedbackType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                        ? HapticFeedbackConstants.REJECT
+                        : HapticFeedbackConstants.LONG_PRESS;
+            } else if ("success".equals(kind)) {
+                feedbackType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                        ? HapticFeedbackConstants.CONFIRM
+                        : HapticFeedbackConstants.KEYBOARD_TAP;
+            } else if ("medium".equals(kind)) {
+                feedbackType = HapticFeedbackConstants.VIRTUAL_KEY;
+            } else {
+                feedbackType = HapticFeedbackConstants.KEYBOARD_TAP;
+            }
+            runOnUiThread(() -> {
+                if (webView != null) {
+                    webView.performHapticFeedback(feedbackType);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String getNetworkState() {
+            try {
+                JSONObject obj = new JSONObject();
+                obj.put("available", lastNetworkAvailable);
+                obj.put("transport", lastNetworkTransport);
+                return obj.toString();
+            } catch (Exception err) {
+                return "{\"available\":true,\"transport\":\"unknown\"}";
+            }
         }
 
         @JavascriptInterface

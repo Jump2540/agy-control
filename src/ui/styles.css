@@ -910,12 +910,14 @@ textarea {
     background var(--dur-fast) ease,
     border-color var(--dur-fast) ease,
     color var(--dur-fast) ease,
+    box-shadow var(--dur-fast) ease,
     opacity var(--dur-fast) ease,
     transform var(--dur-fast) var(--ease-spring);
 }
 
 .btn:active:not(:disabled) {
-  transform: scale(0.96);
+  transform: scale(0.955);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.22);
 }
 
 .btn-wrap {
@@ -2955,4 +2957,176 @@ textarea {
   .endpoint-stack {
     grid-template-columns: 1fr;
   }
+}
+
+/* Tactile Tap Ripples, Focus Feedback & Connection Diagnostics Pill */
+.btn,
+.icon-btn,
+.nav-tab,
+.seg-btn,
+.topbar-title-pill,
+.connection-pill,
+.clickable {
+  position: relative;
+  overflow: hidden;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.btn:focus-visible,
+.icon-btn:focus-visible,
+.nav-tab:focus-visible,
+.seg-btn:focus-visible,
+.topbar-title-pill:focus-visible,
+.connection-pill:focus-visible {
+  outline: 2px solid var(--fg-success);
+  outline-offset: 2px;
+}
+
+@keyframes agy-ripple-wave {
+  0% {
+    transform: scale(0.12);
+    opacity: 0.34;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 0;
+  }
+}
+
+.tap-ripple-wave {
+  position: absolute;
+  border-radius: 50%;
+  background: currentColor;
+  pointer-events: none;
+  transform-origin: center;
+  animation: agy-ripple-wave 440ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+.copy-field.copied {
+  border-color: var(--fg-success);
+  background: rgba(16, 163, 127, 0.08);
+  transition: background 180ms ease, border-color 180ms ease;
+}
+
+.copy-copied-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--fg-success);
+  flex-shrink: 0;
+}
+
+.toast-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.toast-banner.success .toast-icon {
+  color: var(--fg-success);
+}
+
+.toast-banner.error .toast-icon {
+  color: var(--fg-danger);
+}
+
+.toast-banner.info .toast-icon {
+  color: var(--fg-info);
+}
+
+.connection-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-secondary);
+  color: var(--fg-primary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.connection-pill:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-primary);
+}
+
+.connection-pill:active {
+  transform: scale(0.95);
+}
+
+.connection-pill.online {
+  border-color: rgba(16, 163, 127, 0.35);
+}
+
+.connection-pill.reconnecting {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: var(--fg-warning);
+}
+
+.connection-pill.offline {
+  border-color: rgba(239, 68, 68, 0.45);
+  color: var(--fg-danger);
+}
+
+.conn-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.conn-dot.online {
+  background: var(--fg-success);
+  box-shadow: 0 0 0 0 rgba(16, 163, 127, 0.55);
+}
+
+.conn-dot.reconnecting {
+  background: var(--fg-warning);
+  animation: live-task-pulse 1.1s ease-in-out infinite;
+}
+
+.conn-dot.offline {
+  background: var(--fg-danger);
+}
+
+.conn-degraded-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  font-size: 11.5px;
+  background: rgba(245, 158, 11, 0.12);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.25);
+  color: var(--fg-primary);
+}
+
+.conn-degraded-bar.offline {
+  background: rgba(239, 68, 68, 0.12);
+  border-bottom-color: rgba(239, 68, 68, 0.28);
+}
+
+.endpoint-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
+}
+
+.endpoint-row.active {
+  border-color: rgba(16, 163, 127, 0.45);
+  background: rgba(16, 163, 127, 0.06);
 }
