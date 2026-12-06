@@ -38,7 +38,7 @@ import {
   setAutoUpdateEnabled,
   setConfiguredGithubRepo,
 } from '../updater.js';
-import { Modal } from './UiPrimitives.js';
+import { CopyField, Modal } from './UiPrimitives.js';
 
 export function IntegrationsTab({
   app,
@@ -239,13 +239,13 @@ const unsubscribe = agy.subscribeEvents((ev) => {
     <div className="list-stack" style={{ gap: 14 }}>
       <div className="page-header" style={{ marginBottom: 0 }}>
         <div>
-          <h1 className="page-title">외부 플랫폼 연동 &amp; API 게이트웨이</h1>
+          <h1 className="page-title">연동 · 앱 업데이트</h1>
           <p className="page-subtitle">
-            Discord 봇/웹훅, 자체 웹·데스크톱 앱, Streamable HTTP MCP 클라이언트를 Antigravity와 연결합니다.
+            Android APK 자동 업데이트 · API 게이트웨이 · Discord 웹훅
           </p>
         </div>
         <button className="btn btn-sm" onClick={onReload} disabled={loading}>
-          <RefreshCw size={13} />
+          <RefreshCw size={13} className={loading ? 'spin' : undefined} />
           새로고침
         </button>
       </div>
@@ -421,25 +421,33 @@ const unsubscribe = agy.subscribeEvents((ev) => {
         </div>
 
         {gw ? (
-          <div className="list-stack" style={{ gap: 8 }}>
-            <div className="grid-two mono" style={{ fontSize: 11.5 }}>
-              <div>Bind Socket: {gw.host}:{gw.port}</div>
-              <div>Port Forward: 외부 :{gw.externalPort ?? 967} → 내부 :{gw.port}</div>
-              <div>Dedicated App: {gw.baseUrl}/</div>
-              <div>REST Base: {gw.baseUrl}/api/v1</div>
-              <div>SSE Stream: {gw.sseUrl}</div>
-              <div>Streamable MCP: {gw.mcpUrl}</div>
-              {gw.lanAddresses && gw.lanAddresses.length > 0 && (
-                <div>
-                  LAN 접속: {gw.lanAddresses.map((ip) => `http://${ip}:${gw.port}/`).join(', ')}
-                </div>
-              )}
-              <div>
-                외부 접속:{' '}
-                {gw.externalUrl
-                  ? `${gw.externalUrl}/`
-                  : `http://<공인IP 또는 도메인>:${gw.externalPort ?? 967}/`}
-              </div>
+          <div className="list-stack" style={{ gap: 10 }}>
+            <div className="endpoint-stack">
+              <CopyField label="Socket" value={`${gw.host}:${gw.port}`} />
+              <CopyField
+                label="Forward"
+                value={`외부 :${gw.externalPort ?? 967} → 내부 :${gw.port}`}
+              />
+              <CopyField label="Web App" value={`${gw.baseUrl}/`} />
+              <CopyField label="REST" value={`${gw.baseUrl}/api/v1`} />
+              <CopyField label="SSE" value={gw.sseUrl} />
+              <CopyField label="MCP" value={gw.mcpUrl} />
+              {gw.lanAddresses &&
+                gw.lanAddresses.map((ip) => (
+                  <CopyField
+                    key={ip}
+                    label="LAN"
+                    value={`http://${ip}:${gw.port}/`}
+                  />
+                ))}
+              <CopyField
+                label="외부"
+                value={
+                  gw.externalUrl
+                    ? `${gw.externalUrl}/`
+                    : `http://<공인IP 또는 도메인>:${gw.externalPort ?? 967}/`
+                }
+              />
             </div>
 
             <form
@@ -514,33 +522,24 @@ const unsubscribe = agy.subscribeEvents((ev) => {
               </div>
             </div>
 
-            <div className="row" style={{ justifyContent: 'space-between' }}>
-              <span className="mono muted" style={{ fontSize: 11, minWidth: 0, flex: '1 1 200px', overflowWrap: 'anywhere' }}>
-                실행: node &quot;{gw.gatewayScriptPath}&quot;
-              </span>
-              <div className="row">
+            <CopyField
+              label="실행 명령"
+              value={`node "${gw.gatewayScriptPath}"`}
+              actionSlot={
                 <button
-                  className="btn btn-sm"
-                  onClick={() =>
-                    copyText('cmd', `node "${gw.gatewayScriptPath}"`)
-                  }
-                >
-                  <Copy size={12} />
-                  실행 명령 복사
-                </button>
-                <button
+                  type="button"
                   className="btn btn-primary btn-sm"
                   onClick={handleRegisterSidecar}
                 >
                   <Terminal size={12} />
                   {gw.sidecarRegistered
                     ? gw.sidecarEnabled
-                      ? 'Sidecar 활성 상태'
+                      ? 'Sidecar 활성'
                       : 'Sidecar 갱신'
-                    : 'Sidecar로 상시 실행 등록'}
+                    : 'Sidecar 등록'}
                 </button>
-              </div>
-            </div>
+              }
+            />
           </div>
         ) : (
           <div className="muted">게이트웨이 정보를 불러오는 중...</div>
@@ -552,7 +551,7 @@ const unsubscribe = agy.subscribeEvents((ev) => {
         <div className="item-title-row" style={{ marginBottom: 10 }}>
           <div className="row" style={{ gap: 6 }}>
             <Webhook size={15} />
-            <strong>Discord · Slack · 커스텀 Webhook 알림 ({data?.webhooks.length ?? 0})</strong>
+            <strong>웹훅 알림 · Discord · Slack ({data?.webhooks.length ?? 0})</strong>
           </div>
           <button
             className="btn btn-primary btn-sm"
@@ -561,10 +560,6 @@ const unsubscribe = agy.subscribeEvents((ev) => {
             <Plus size={13} />웹훅 추가
           </button>
         </div>
-
-        <p className="page-subtitle" style={{ marginBottom: 10 }}>
-          대화 생성, 자동화 저장, 스킬/MCP 변경 등 주요 이벤트가 발생하면 Discord Embed·Slack·서명된 JSON으로 즉시 알림을 보냅니다.
-        </p>
 
         {!data || data.webhooks.length === 0 ? (
           <div className="empty-state">

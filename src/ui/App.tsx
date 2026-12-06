@@ -4,6 +4,7 @@ import {
   Bot,
   Download,
   FolderGit2,
+  Gauge,
   KeyRound,
   LogOut,
   Menu,
@@ -63,7 +64,7 @@ import {
   openExternalReleasePage,
   startNativeApkUpdate,
 } from './updater.js';
-import { Modal, Toast, ToastState } from './components/UiPrimitives.js';
+import { AccountAvatar, Modal, Toast, ToastState } from './components/UiPrimitives.js';
 import { OverviewTab } from './components/OverviewTab.js';
 import { AccountsTab } from './components/AccountsTab.js';
 import { ConversationsTab } from './components/ConversationsTab.js';
@@ -159,7 +160,7 @@ function McpAppShell() {
   );
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'AGY Control', version: '1.3.2' },
+    appInfo: { name: 'AGY Control', version: '1.4.0' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -1350,19 +1351,26 @@ function DashboardWorkspace({
               onClick={() => navigateToTab('accounts')}
               title="계정 및 런타임 전환 관리로 이동"
             >
-              <UserCheck
-                size={13}
-                style={{
-                  color: (activeRuntime?.hasValidAuth ?? accountsData?.activeSession.hasValidAuth)
-                    ? 'var(--fg-success)'
-                    : 'var(--fg-warning)',
-                  flexShrink: 0,
-                }}
+              <AccountAvatar
+                name={
+                  activeRuntime?.alias ||
+                  activeRuntime?.verifiedEmail ||
+                  accountsData?.activeSession.email ||
+                  'AG'
+                }
+                size={26}
+                status={
+                  (activeRuntime?.authExpired || accountsData?.activeSession.expiredDetected)
+                    ? 'danger'
+                    : (activeRuntime?.hasValidAuth ?? accountsData?.activeSession.hasValidAuth)
+                      ? 'online'
+                      : 'warn'
+                }
               />
               <span className="nav-title-ellipsis mono" style={{ flex: 1, textAlign: 'left' }}>
                 {activeRuntime
-                  ? `${activeRuntime.alias} · ${activeRuntime.verifiedEmail ?? '미인증'}`
-                  : accountsData?.activeSession.email ?? '계정 미인증/미확인'}
+                  ? activeRuntime.alias
+                  : accountsData?.activeSession.email ?? '계정 미인증'}
               </span>
               {(activeRuntime?.authExpired || accountsData?.activeSession.expiredDetected) && (
                 <span className="pill pill-danger" style={{ fontSize: 10, padding: '1px 5px' }}>
@@ -1715,6 +1723,61 @@ function DashboardWorkspace({
             </div>
           )}
         </div>
+
+        {/* Mobile Bottom Navigation Bar (flex bar inside stage: zero card overlap) */}
+        {!isChatRoomOpen && (
+          <nav className="mobile-bottom-nav" aria-label="모바일 하단 메뉴">
+            <button
+              type="button"
+              className={`mobile-nav-btn ${activeTab === 'overview' ? 'active' : ''}`}
+              onClick={() => navigateToTab('overview')}
+            >
+              <Sparkles size={18} />
+              <span>홈</span>
+            </button>
+            <button
+              type="button"
+              className={`mobile-nav-btn ${activeTab === 'conversations' ? 'active' : ''}`}
+              onClick={() => navigateToTab('conversations')}
+            >
+              <MessageSquare size={18} />
+              <span>대화</span>
+              {(counts?.conversationsRunning ?? 0) > 0 && (
+                <span className="mobile-nav-badge">{counts?.conversationsRunning}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              className={`mobile-nav-btn ${activeTab === 'usage' ? 'active' : ''}`}
+              onClick={() => navigateToTab('usage')}
+            >
+              <Gauge size={18} />
+              <span>할당량</span>
+            </button>
+            <button
+              type="button"
+              className={`mobile-nav-btn ${activeTab === 'accounts' ? 'active' : ''}`}
+              onClick={() => navigateToTab('accounts')}
+            >
+              <Users size={18} />
+              <span>계정</span>
+            </button>
+            <button
+              type="button"
+              className={`mobile-nav-btn ${
+                ['customizations', 'orchestration', 'projects', 'integrations'].includes(
+                  activeTab,
+                )
+                  ? 'active'
+                  : ''
+              }`}
+              onClick={() => setMobileDrawerOpen(true)}
+            >
+              <Menu size={18} />
+              <span>더보기</span>
+            </button>
+          </nav>
+        )}
       </div>
 
       {/* GitHub Auto-Update Modal */}

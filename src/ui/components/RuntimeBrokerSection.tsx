@@ -36,7 +36,7 @@ import type {
   WorkerLifecycleSnapshot,
 } from '../../shared/types.js';
 import { type AppOrBridge, callTool, formatRelativeTime } from '../api.js';
-import { Modal } from './UiPrimitives.js';
+import { AccountAvatar, CopyField, InfoDisclosure, Modal } from './UiPrimitives.js';
 
 function driverLabel(driver: RuntimeIsolationDriver): string {
   switch (driver) {
@@ -252,93 +252,79 @@ export function RuntimeBrokerSection({
     const isIsolatedEnv =
       rt.driver === 'isolated-api-key' || rt.driver === 'isolated-adc';
     const buckets = rt.quotaSnapshot?.groups.flatMap((g) => g.buckets) ?? [];
+    const endpointStr = rt.peerUrl
+      ? rt.peerUrl
+      : rt.envVarRef
+        ? `$${rt.envVarRef}`
+        : rt.geminiDir || 'Host Keyring';
 
     return (
       <div
         key={rt.runtimeId}
         className={`list-item runtime-card ${isActive ? 'runtime-card-active' : ''}`}
       >
-        <div className="item-title-row" style={{ marginBottom: 6 }}>
-          <div className="row" style={{ gap: 6 }}>
-            <Server size={14} style={{ flexShrink: 0 }} />
-            <strong>{rt.alias}</strong>
-            {isActive ? (
-              <span className="pill pill-success">● 활성 라우팅 대상</span>
-            ) : (
-              <span className="pill">대기 (세션 유지)</span>
-            )}
-            <span className="pill mono">{driverLabel(rt.driver)}</span>
-            {renderStatusPill(rt.status, rt.authExpired)}
+        <div className="item-title-row" style={{ alignItems: 'center', marginBottom: 8 }}>
+          <div className="row" style={{ gap: 10, minWidth: 0, flex: 1, flexWrap: 'nowrap' }}>
+            <AccountAvatar
+              name={rt.verifiedEmail || rt.alias}
+              size={34}
+              status={
+                rt.authExpired || rt.status === 'auth_expired'
+                  ? 'danger'
+                  : rt.status === 'online'
+                    ? 'online'
+                    : 'warn'
+              }
+            />
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                <strong className="line-clamp-1">{rt.alias}</strong>
+                {isActive && <span className="pill pill-success">활성</span>}
+                <span className="pill">{driverLabel(rt.driver)}</span>
+                {renderStatusPill(rt.status, rt.authExpired)}
+              </div>
+              <div className="muted mono line-clamp-1" style={{ fontSize: 11, marginTop: 1 }}>
+                {rt.verifiedEmail ?? '미확인'} · {rt.osUser || '-'}@{rt.hostname || '-'}
+              </div>
+            </div>
           </div>
 
-          <div className="row" style={{ gap: 6 }}>
-            {rt.supportsAutoSwitch ? (
-              <span
-                className="pill pill-success"
-                title={rt.autoSwitchReason}
-              >
-                <Zap size={10} />
-                자동 전환 지원
-              </span>
-            ) : (
-              <span
-                className="pill pill-warning"
-                title={rt.autoSwitchReason}
-              >
-                <ShieldAlert size={10} />
-                자동 전환 불가
-              </span>
-            )}
+          {rt.supportsAutoSwitch ? (
+            <span className="pill pill-success" title={rt.autoSwitchReason}>
+              <Zap size={10} /> 자동 전환
+            </span>
+          ) : (
+            <span className="pill pill-warning" title={rt.autoSwitchReason}>
+              <ShieldAlert size={10} /> 수동 전환
+            </span>
+          )}
+        </div>
+
+        {/* Clean Visual Metric Tiles */}
+        <div className="runtime-stat-row">
+          <div className="runtime-stat-tile">
+            <div className="muted" style={{ fontSize: 10.5 }}>플랜 · 인증</div>
+            <div className="line-clamp-1" style={{ fontSize: 12, fontWeight: 600, marginTop: 2 }}>
+              {rt.userTierName ?? rt.planName ?? rt.authCategory}
+            </div>
+          </div>
+          <div className="runtime-stat-tile">
+            <div className="muted" style={{ fontSize: 10.5 }}>대화 · 작업</div>
+            <div className="mono" style={{ fontSize: 12, fontWeight: 600, marginTop: 2 }}>
+              {rt.activeConversationsCount}개 · 실행 {rt.runningConversationsCount}
+            </div>
+          </div>
+          <div className="runtime-stat-tile">
+            <div className="muted" style={{ fontSize: 10.5 }}>최근 검증</div>
+            <div className="line-clamp-1" style={{ fontSize: 12, fontWeight: 600, marginTop: 2 }}>
+              {rt.lastVerifiedAt ? formatRelativeTime(rt.lastVerifiedAt) : '미확인'}
+              {rt.restartCount > 0 ? ` · 복구 ${rt.restartCount}` : ''}
+            </div>
           </div>
         </div>
 
-        {/* Truthful auto-switch eligibility note */}
-        <div className="muted" style={{ fontSize: 11.5, marginBottom: 6 }}>
-          {rt.autoSwitchReason}
-        </div>
-
-        {/* Runtime Details */}
-        <div className="account-meta-grid">
-          <div>
-            <span className="muted">검증 계정: </span>
-            <span className="mono">{rt.verifiedEmail ?? '미확인'}</span>
-          </div>
-          <div>
-            <span className="muted">티어/플랜: </span>
-            <span>{rt.userTierName ?? rt.planName ?? rt.authCategory}</span>
-          </div>
-          <div>
-            <span className="muted">OS 사용자 / 호스트: </span>
-            <span className="mono">
-              {rt.osUser || '미확인'}@{rt.hostname || '미확인'}
-            </span>
-          </div>
-          <div>
-            <span className="muted">엔드포인트 / 경로: </span>
-            <span className="mono">
-              {rt.peerUrl
-                ? rt.peerUrl
-                : rt.envVarRef
-                  ? `$${rt.envVarRef}`
-                  : rt.geminiDir || 'Host Keyring'}
-            </span>
-          </div>
-          <div>
-            <span className="muted">대화 / 실행 작업: </span>
-            <span className="mono">
-              {rt.activeConversationsCount}개 · 실행 중{' '}
-              <strong>{rt.runningConversationsCount}</strong>건
-            </span>
-          </div>
-          <div>
-            <span className="muted">최근 검증 / 재시작: </span>
-            <span>
-              {rt.lastVerifiedAt
-                ? formatRelativeTime(rt.lastVerifiedAt)
-                : '미확인'}
-              {rt.restartCount > 0 ? ` · 자동복구 ${rt.restartCount}회` : ''}
-            </span>
-          </div>
+        <div style={{ marginTop: 8 }}>
+          <CopyField label="엔드포인트" value={endpointStr} />
         </div>
 
         {rt.errorMessage && (
@@ -347,20 +333,32 @@ export function RuntimeBrokerSection({
           </div>
         )}
 
-        {/* Models & Quota Strip */}
-        {(rt.availableModels.length > 0 || buckets.length > 0) && (
-          <div className="row" style={{ marginTop: 8, gap: 6 }}>
-            {rt.availableModels.slice(0, 5).map((m) => (
-              <span key={m} className="pill mono" style={{ fontSize: 10.5 }}>
-                {m}
-              </span>
-            ))}
-            {buckets.map((b) => (
-              <span key={b.id} className="pill pill-info mono" style={{ fontSize: 10.5 }}>
-                {formatQuotaWindowLabel(b)} {b.remainingPercent}% (
-                {formatQuotaCountdown(b.resetTime)})
-              </span>
-            ))}
+        {(buckets.length > 0 || rt.availableModels.length > 0 || rt.autoSwitchReason) && (
+          <div style={{ marginTop: 8 }}>
+            <div className="row" style={{ gap: 5, marginBottom: 6 }}>
+              {buckets.map((b) => (
+                <span key={b.id} className="pill pill-info mono" style={{ fontSize: 10.5 }}>
+                  {formatQuotaWindowLabel(b)} {b.remainingPercent}% ({formatQuotaCountdown(b.resetTime)})
+                </span>
+              ))}
+              {rt.availableModels.slice(0, 3).map((m) => (
+                <span key={m} className="model-mini-chip">
+                  {m}
+                </span>
+              ))}
+            </div>
+            <InfoDisclosure label="라우팅 · 모델 상세">
+              <div>{rt.autoSwitchReason}</div>
+              {rt.availableModels.length > 3 && (
+                <div className="row" style={{ gap: 5, marginTop: 6 }}>
+                  {rt.availableModels.map((m) => (
+                    <span key={m} className="model-mini-chip">
+                      {m}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </InfoDisclosure>
           </div>
         )}
 
@@ -373,7 +371,7 @@ export function RuntimeBrokerSection({
             onClick={() => void handleProbe(rt)}
           >
             <RefreshCw size={12} />
-            상태 점검
+            점검
           </button>
 
           {(isPeer || isIsolatedEnv) && (
@@ -395,7 +393,7 @@ export function RuntimeBrokerSection({
                 onClick={() => void handleStartStop(rt, 'start')}
               >
                 <Play size={12} />
-                시작/연결
+                시작
               </button>
             )
           )}
@@ -413,9 +411,7 @@ export function RuntimeBrokerSection({
               onClick={() => void handleAutoSwitch(rt)}
             >
               <Zap size={12} />
-              {rt.status === 'auth_expired'
-                ? '전환 검증 (재인증 확인)'
-                : '즉시 자동 전환'}
+              {rt.status === 'auth_expired' ? '재인증 전환' : '즉시 전환'}
             </button>
           )}
 
@@ -490,28 +486,15 @@ export function RuntimeBrokerSection({
               <Plus size={12} />
               수동 Peer 등록
             </button>
-            {onOpenWizard && (
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                disabled={Boolean(busyId)}
-                onClick={() => onOpenWizard(null)}
-              >
-                <Wand2 size={12} />
-                독립 계정 추가 마법사
-              </button>
-            )}
           </div>
         </div>
 
-        <div className="notice" style={{ fontSize: 12 }}>
-          <div>
-            <strong>아키텍처 원칙:</strong> 단일 Windows 사용자(
-            <span className="mono">{audit?.hostOsUser ?? '현재 호스트'}</span>
-            ) 내 여러 OAuth 프로필은 하나의 키링(<span className="mono">gemini:antigravity</span>)을 공유하므로 무인증 자동 전환이 불가능합니다.{' '}
-            <strong>별도 OS 사용자 · WSL2 · VM Peer Worker</strong>로 두 개 이상의 Google OAuth 런타임이 연결되면 기존 세션을 로그아웃하지 않고 <strong>12단계 즉시 자동 전환</strong>으로 라우팅 대상을 바꿉니다(진행 중 대화는 기존 런타임 귀속 유지).
-          </div>
-        </div>
+        <InfoDisclosure label="다중 런타임 무중단 전환 원리">
+          단일 OS 사용자(<span className="mono">{audit?.hostOsUser ?? '현재 호스트'}</span>
+          )는 키링(<span className="mono">gemini:antigravity</span>)을 공유합니다.
+          별도 OS 사용자 · WSL2 · VM Peer Worker로 2개 이상 연결 시 로그아웃 없이
+          12단계 즉시 자동 전환이 활성화됩니다.
+        </InfoDisclosure>
 
         {/* Group 1: Google OAuth (Prioritized) */}
         <div style={{ marginTop: 12 }}>

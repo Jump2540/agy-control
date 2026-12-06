@@ -21,6 +21,13 @@ import type {
   AllAccountsQuotaSummary,
 } from '../../shared/types.js';
 import { formatRelativeTime } from '../api.js';
+import {
+  AccountAvatar,
+  InfoDisclosure,
+  QuotaRing,
+  SegmentedControl,
+  quotaToneForPercent,
+} from './UiPrimitives.js';
 
 type QuotaFilterMode = 'all' | 'fetched' | 'live';
 type QuotaSortMode =
@@ -30,28 +37,18 @@ type QuotaSortMode =
   | 'fetched-desc'
   | 'name-asc';
 
-function severityClass(pct: number | null): 'ok' | 'warn' | 'danger' | 'muted' {
-  if (pct === null) return 'muted';
-  if (pct < 20) return 'danger';
-  if (pct < 50) return 'warn';
-  return 'ok';
-}
-
-function barClass(sev: 'ok' | 'warn' | 'danger' | 'muted'): string {
-  if (sev === 'danger') return 'progress-fill danger';
-  if (sev === 'warn') return 'progress-fill warn';
-  if (sev === 'ok') return 'progress-fill success';
-  return 'progress-fill';
-}
-
-function freshnessBadge(freshness: AccountQuotaFreshness) {
+function freshnessTag(freshness: AccountQuotaFreshness) {
   switch (freshness) {
     case 'live':
-      return <span className="pill pill-success">실시간</span>;
+      return (
+        <span className="pill pill-success">
+          <span className="dot green" /> 실시간
+        </span>
+      );
     case 'cached':
-      return <span className="pill pill-info">저장된 스냅샷</span>;
+      return <span className="pill pill-info">스냅샷</span>;
     case 'reset_elapsed':
-      return <span className="pill pill-warning">리셋 경과 · 재조회 권장</span>;
+      return <span className="pill pill-warning">리셋 경과</span>;
     case 'unfetched':
       return <span className="pill">미조회</span>;
   }
@@ -66,7 +63,7 @@ function sourceKindLabel(kind: AccountQuotaSummaryItem['sourceKind']): string {
     case 'registered-profile':
       return '등록 계정';
     case 'browser-profile':
-      return '감지된 브라우저';
+      return '브라우저 프로필';
   }
 }
 
@@ -172,196 +169,181 @@ export function AllAccountsQuotaPanel({
 
   return (
     <div className="list-stack" style={{ gap: 12 }}>
-      {/* Unified Header Card */}
-      <div className="card">
-        <div className="item-title-row" style={{ marginBottom: 10 }}>
-          <div className="row" style={{ gap: 8 }}>
-            <Users size={16} />
-            <strong>모든 계정 토큰 잔여량 한눈에 보기</strong>
-            <span className="pill pill-info mono">
-              확인 {summary?.fetchedAccountsCount ?? 0} / 전체{' '}
-              {summary?.totalAccounts ?? 0}
+      {/* 4-Card Visual KPI Strip */}
+      <div className="all-quota-kpi-grid">
+        <div className="all-quota-kpi-box">
+          <div className="kpi-label">
+            <span>확인된 계정</span>
+            <span className="kpi-icon-box">
+              <Users size={13} />
             </span>
           </div>
-          <div className="row" style={{ gap: 6 }}>
-            {summary?.generatedAt && (
-              <span className="muted" style={{ fontSize: 11 }}>
-                집계: {formatRelativeTime(summary.generatedAt)}
-              </span>
+          <strong className="mono" style={{ fontSize: 19, fontWeight: 700 }}>
+            {summary?.fetchedAccountsCount ?? 0} / {summary?.totalAccounts ?? 0}
+          </strong>
+          <span className="muted" style={{ fontSize: 11 }}>
+            실시간 {summary?.liveAccountsCount ?? 0}개 · 미조회{' '}
+            {Math.max(
+              0,
+              (summary?.totalAccounts ?? 0) -
+                (summary?.fetchedAccountsCount ?? 0),
             )}
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              onClick={() => onRefresh(true)}
-              disabled={refreshing || loading}
-            >
-              <RefreshCw
-                size={12}
-                className={refreshing ? 'spin' : undefined}
-              />
-              {refreshing ? '전체 조회 중...' : '전체 실시간 갱신'}
-            </button>
-          </div>
+            개
+          </span>
         </div>
 
-        <p className="muted" style={{ fontSize: 12, margin: '0 0 12px' }}>
-          현재 활성 계정과 연결된 독립 런타임은 실시간(agy usage)으로 동시 조회하고,
-          이전에 로그인·전환했던 계정은 마지막 잔여량과 리셋 카운트다운을 한 화면에 보존합니다.
-        </p>
-
-        {/* 4-Card Summary Strip */}
-        <div className="all-quota-kpi-grid">
-          <div className="all-quota-kpi-box">
-            <span className="muted" style={{ fontSize: 11 }}>
-              확인된 계정 / 전체
-            </span>
-            <strong className="mono" style={{ fontSize: 18 }}>
-              {summary?.fetchedAccountsCount ?? 0} / {summary?.totalAccounts ?? 0}
-            </strong>
-            <span className="muted" style={{ fontSize: 11 }}>
-              실시간 {summary?.liveAccountsCount ?? 0}개 · 미조회{' '}
-              {Math.max(
-                0,
-                (summary?.totalAccounts ?? 0) -
-                  (summary?.fetchedAccountsCount ?? 0),
-              )}
-              개
+        <div className="all-quota-kpi-box">
+          <div className="kpi-label">
+            <span>최고 여유 계정</span>
+            <span className="kpi-icon-box">
+              <Crown size={13} />
             </span>
           </div>
+          <strong
+            className="line-clamp-1"
+            style={{ fontSize: 13.5, marginTop: 2 }}
+            title={bestItem?.email ?? bestItem?.alias ?? undefined}
+          >
+            {bestItem ? bestItem.alias || bestItem.email : '미조회'}
+          </strong>
+          <span className="muted mono" style={{ fontSize: 11 }}>
+            {bestItem
+              ? `5h ${bestItem.fiveHourRemainingPercent ?? '-'}% · 주간 ${bestItem.weeklyRemainingPercent ?? '-'}%`
+              : '갱신 필요'}
+          </span>
+        </div>
 
-          <div className="all-quota-kpi-box">
-            <span className="row muted" style={{ fontSize: 11, gap: 4 }}>
-              <Crown size={11} /> 가장 여유 있는 계정
-            </span>
-            <strong
-              className="mono"
-              style={{
-                fontSize: 13,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-              title={bestItem?.email ?? bestItem?.alias ?? undefined}
-            >
-              {bestItem ? bestItem.email || bestItem.alias : '미조회'}
-            </strong>
-            <span className="muted mono" style={{ fontSize: 11 }}>
-              {bestItem
-                ? `5h ${bestItem.fiveHourRemainingPercent ?? '-'}% · 주간 ${bestItem.weeklyRemainingPercent ?? '-'}%`
-                : '갱신 필요'}
+        <div className="all-quota-kpi-box">
+          <div className="kpi-label">
+            <span>최단 리셋</span>
+            <span className="kpi-icon-box">
+              <Clock size={13} />
             </span>
           </div>
+          <strong style={{ fontSize: 13.5, marginTop: 2 }}>
+            {summary?.soonestResetTime
+              ? formatQuotaCountdown(summary.soonestResetTime)
+              : '예정 없음'}
+          </strong>
+          <span className="muted mono line-clamp-1" style={{ fontSize: 11 }}>
+            {soonestResetItem
+              ? soonestResetItem.email || soonestResetItem.alias
+              : '-'}
+          </span>
+        </div>
 
-          <div className="all-quota-kpi-box">
-            <span className="row muted" style={{ fontSize: 11, gap: 4 }}>
-              <Clock size={11} /> 가장 빠른 리셋
-            </span>
-            <strong style={{ fontSize: 13 }}>
-              {summary?.soonestResetTime
-                ? formatQuotaCountdown(summary.soonestResetTime)
-                : '예정 없음'}
-            </strong>
-            <span
-              className="muted mono"
-              style={{
-                fontSize: 11,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {soonestResetItem
-                ? soonestResetItem.email || soonestResetItem.alias
-                : '-'}
+        <div className="all-quota-kpi-box">
+          <div className="kpi-label">
+            <span>현재 활성</span>
+            <span className="kpi-icon-box">
+              <Zap size={13} />
             </span>
           </div>
-
-          <div className="all-quota-kpi-box">
-            <span className="row muted" style={{ fontSize: 11, gap: 4 }}>
-              <Zap size={11} /> 현재 활성 계정
-            </span>
-            <strong
-              className="mono"
-              style={{
-                fontSize: 13,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-              title={activeItem?.email ?? activeItem?.alias ?? undefined}
-            >
-              {activeItem ? activeItem.email || activeItem.alias : '미연결'}
-            </strong>
-            <span className="muted mono" style={{ fontSize: 11 }}>
-              {activeItem && activeItem.freshness !== 'unfetched'
-                ? `5h ${activeItem.fiveHourRemainingPercent ?? '-'}% · 주간 ${activeItem.weeklyRemainingPercent ?? '-'}%`
-                : '세션 확인 필요'}
-            </span>
-          </div>
+          <strong
+            className="line-clamp-1"
+            style={{ fontSize: 13.5, marginTop: 2 }}
+            title={activeItem?.email ?? activeItem?.alias ?? undefined}
+          >
+            {activeItem ? activeItem.alias || activeItem.email : '미연결'}
+          </strong>
+          <span className="muted mono" style={{ fontSize: 11 }}>
+            {activeItem && activeItem.freshness !== 'unfetched'
+              ? `5h ${activeItem.fiveHourRemainingPercent ?? '-'}% · 주간 ${activeItem.weeklyRemainingPercent ?? '-'}%`
+              : '세션 확인 필요'}
+          </span>
         </div>
       </div>
 
-      {/* Filter & Sort Toolbar */}
-      <div className="all-quota-toolbar">
-        <div className="all-quota-search">
-          <Search size={13} className="muted" />
-          <input
-            className="input"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="이메일 또는 계정 별칭 검색..."
+      {/* Unified Controls Toolbar + Collapsible Technical Help */}
+      <div className="card" style={{ padding: '11px 13px' }}>
+        <div className="all-quota-toolbar">
+          <div className="all-quota-search">
+            <Search size={13} className="muted" />
+            <input
+              className="input"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="이메일 또는 계정 별칭 검색..."
+            />
+          </div>
+
+          <SegmentedControl
+            size="sm"
+            value={filterMode}
+            onChange={setFilterMode}
+            options={[
+              { id: 'all', label: '전체', count: items.length },
+              {
+                id: 'fetched',
+                label: '확인됨',
+                count: summary?.fetchedAccountsCount ?? 0,
+              },
+              {
+                id: 'live',
+                label: '실시간',
+                count: summary?.liveAccountsCount ?? 0,
+              },
+            ]}
           />
+
+          <select
+            className="input all-quota-sort"
+            aria-label="정렬 기준"
+            value={sortMode}
+            onChange={(e) => setSortMode(e.target.value as QuotaSortMode)}
+          >
+            <option value="five-desc">5시간 잔여량 높은 순</option>
+            <option value="weekly-desc">주간 잔여량 높은 순</option>
+            <option value="reset-asc">리셋 시간 임박 순</option>
+            <option value="fetched-desc">최근 조회 순</option>
+            <option value="name-asc">이름 순</option>
+          </select>
+
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => onRefresh(true)}
+            disabled={refreshing || loading}
+          >
+            <RefreshCw
+              size={12}
+              className={refreshing ? 'spin' : undefined}
+            />
+            {refreshing ? '조회 중...' : '전체 실시간 갱신'}
+          </button>
         </div>
 
-        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className={`subtab ${filterMode === 'all' ? 'active' : ''}`}
-            onClick={() => setFilterMode('all')}
-          >
-            전체 ({items.length})
-          </button>
-          <button
-            type="button"
-            className={`subtab ${filterMode === 'fetched' ? 'active' : ''}`}
-            onClick={() => setFilterMode('fetched')}
-          >
-            확인됨 ({summary?.fetchedAccountsCount ?? 0})
-          </button>
-          <button
-            type="button"
-            className={`subtab ${filterMode === 'live' ? 'active' : ''}`}
-            onClick={() => setFilterMode('live')}
-          >
-            실시간 ({summary?.liveAccountsCount ?? 0})
-          </button>
-        </div>
-
-        <select
-          className="input all-quota-sort"
-          aria-label="정렬 기준"
-          value={sortMode}
-          onChange={(e) => setSortMode(e.target.value as QuotaSortMode)}
+        <div
+          className="row"
+          style={{
+            marginTop: 9,
+            justifyContent: 'space-between',
+            alignItems: 'center',
+          }}
         >
-          <option value="five-desc">5시간 잔여량 높은 순</option>
-          <option value="weekly-desc">주간 잔여량 높은 순</option>
-          <option value="reset-asc">리셋 시간 임박 순</option>
-          <option value="fetched-desc">최근 조회 순</option>
-          <option value="name-asc">이름 순</option>
-        </select>
+          <InfoDisclosure label="잔여량 조회 방식">
+            현재 활성 세션과 연결된 독립 런타임(OS-User/WSL2/Worker)은 실시간(
+            <span className="mono">agy usage</span>)으로 동시 조회되며, 전환 이력이
+            있는 계정은 마지막 스냅샷과 리셋 카운트다운이 보존됩니다.
+          </InfoDisclosure>
+          {summary?.generatedAt && (
+            <span className="muted" style={{ fontSize: 11 }}>
+              집계 {formatRelativeTime(summary.generatedAt)}
+            </span>
+          )}
+        </div>
       </div>
 
-      {/* Accounts Grid */}
+      {/* Visual Accounts Grid */}
       {visibleItems.length === 0 ? (
         <div className="empty-state">
-          조건에 일치하는 계정이 없습니다. 필터를 변경하거나 `계정 · 전환` 탭에서
-          계정을 연결해 주세요.
+          조건에 일치하는 계정이 없습니다.
         </div>
       ) : (
         <div className="all-quota-grid">
           {visibleItems.map((item) => {
-            const fiveSev = severityClass(item.fiveHourRemainingPercent);
-            const weekSev = severityClass(item.weeklyRemainingPercent);
+            const fiveTone = quotaToneForPercent(item.fiveHourRemainingPercent);
+            const weekTone = quotaToneForPercent(item.weeklyRemainingPercent);
             const isBest =
               item.key === summary?.bestAccountKey &&
               item.freshness !== 'unfetched';
@@ -380,156 +362,191 @@ export function AllAccountsQuotaPanel({
                   isBest ? 'is-best' : ''
                 }`}
               >
-                {/* Header */}
-                <div className="item-title-row" style={{ alignItems: 'flex-start' }}>
-                  <div style={{ minWidth: 0, flex: 1 }}>
+                {/* Header: Avatar + Name + Freshness */}
+                <div>
+                  <div
+                    className="item-title-row"
+                    style={{ alignItems: 'center', flexWrap: 'nowrap' }}
+                  >
                     <div
                       className="row"
-                      style={{ gap: 6, flexWrap: 'wrap', marginBottom: 3 }}
+                      style={{ gap: 10, minWidth: 0, flex: 1, flexWrap: 'nowrap' }}
                     >
-                      <strong
-                        style={{
-                          fontSize: 14,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                          maxWidth: '100%',
-                        }}
-                      >
-                        {item.alias}
-                      </strong>
-                      {item.isActive && (
-                        <span className="pill pill-success">현재 활성</span>
-                      )}
-                      {isBest && (
-                        <span className="pill pill-info">
-                          <Sparkles size={10} /> 여유 1위
-                        </span>
-                      )}
-                      {freshnessBadge(item.freshness)}
+                      <AccountAvatar
+                        name={item.email || item.alias}
+                        size={36}
+                        status={
+                          item.freshness === 'live'
+                            ? 'online'
+                            : item.freshness === 'reset_elapsed'
+                              ? 'warn'
+                              : item.freshness === 'unfetched'
+                                ? 'idle'
+                                : 'active'
+                        }
+                      />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                          <strong className="line-clamp-1" style={{ fontSize: 14 }}>
+                            {item.alias}
+                          </strong>
+                          {item.isActive && (
+                            <span className="pill pill-success">활성</span>
+                          )}
+                          {isBest && !item.isActive && (
+                            <span className="pill pill-info">
+                              <Sparkles size={10} /> 여유 1위
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className="muted mono line-clamp-1"
+                          style={{ fontSize: 11, marginTop: 1 }}
+                          title={item.email ?? undefined}
+                        >
+                          {item.email ?? sourceKindLabel(item.sourceKind)}
+                          {item.planTier ? ` · ${item.planTier}` : ''}
+                        </div>
+                      </div>
                     </div>
-                    <div
-                      className="row muted mono"
-                      style={{ gap: 6, fontSize: 11.5, flexWrap: 'wrap' }}
-                    >
-                      <span>{item.email ?? '이메일 미확인'}</span>
-                      <span>·</span>
-                      <span>{sourceKindLabel(item.sourceKind)}</span>
-                      {item.planTier && (
-                        <span className="pill" style={{ fontSize: 10 }}>
-                          {item.planTier}
-                        </span>
-                      )}
-                    </div>
+
+                    {freshnessTag(item.freshness)}
                   </div>
+
+                  {/* Dual Radial Quota Gauges */}
+                  {item.freshness === 'unfetched' ? (
+                    <div className="notice" style={{ fontSize: 12, marginTop: 10 }}>
+                      <div className="row" style={{ gap: 6 }}>
+                        <Gauge size={14} className="muted" />
+                        <span>계정 전환 · 로그인 시 5h/주간 한도가 자동 기록됩니다.</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="all-quota-rings">
+                      <div className="all-quota-ring-tile">
+                        <QuotaRing
+                          percent={item.fiveHourRemainingPercent}
+                          size={52}
+                          strokeWidth={5}
+                          tone={fiveTone}
+                        />
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontSize: 12, fontWeight: 600 }}>
+                            5시간 한도
+                          </div>
+                          <div className="muted line-clamp-1" style={{ fontSize: 11 }}>
+                            {item.fiveHourResetElapsed
+                              ? '리셋 경과'
+                              : item.fiveHourResetTime
+                                ? formatQuotaCountdown(item.fiveHourResetTime)
+                                : '미정'}
+                          </div>
+                          {item.fiveHourResetTime && !item.fiveHourResetElapsed && (
+                            <div
+                              className="muted mono line-clamp-1"
+                              style={{ fontSize: 10 }}
+                            >
+                              {formatQuotaResetLocal(item.fiveHourResetTime)}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="all-quota-ring-tile">
+                        <QuotaRing
+                          percent={item.weeklyRemainingPercent}
+                          size={52}
+                          strokeWidth={5}
+                          tone={weekTone}
+                        />
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontSize: 12, fontWeight: 600 }}>
+                            주간 한도
+                          </div>
+                          <div className="muted line-clamp-1" style={{ fontSize: 11 }}>
+                            {item.weeklyResetElapsed
+                              ? '리셋 경과'
+                              : item.weeklyResetTime
+                                ? formatQuotaCountdown(item.weeklyResetTime)
+                                : '미정'}
+                          </div>
+                          {item.weeklyResetTime && !item.weeklyResetElapsed && (
+                            <div
+                              className="muted mono line-clamp-1"
+                              style={{ fontSize: 10 }}
+                            >
+                              {formatQuotaResetLocal(item.weeklyResetTime)}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Extra Buckets & Model Breakdown */}
+                  {(extraBuckets.length > 0 || item.modelQuotas.length > 0) && (
+                    <div className="all-quota-model-chips">
+                      {extraBuckets.map((b) => (
+                        <span key={b.id} className="model-mini-chip">
+                          <span
+                            className={`dot ${
+                              b.remainingPercent < 20
+                                ? 'red'
+                                : b.remainingPercent < 50
+                                  ? 'amber'
+                                  : 'green'
+                            }`}
+                          />
+                          <span>
+                            {formatQuotaWindowLabel(b)} {b.remainingPercent}%
+                          </span>
+                        </span>
+                      ))}
+                      {item.modelQuotas.slice(0, 6).map((m) => (
+                        <span key={m.modelId} className="model-mini-chip">
+                          <span
+                            className={`dot ${
+                              m.remainingPercent === null
+                                ? ''
+                                : m.remainingPercent < 20
+                                  ? 'red'
+                                  : m.remainingPercent < 50
+                                    ? 'amber'
+                                    : 'green'
+                            }`}
+                          />
+                          <span>
+                            {m.label}{' '}
+                            {m.remainingPercent !== null
+                              ? `${m.remainingPercent}%`
+                              : '--'}
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {item.error && item.freshness === 'unfetched' && (
+                    <div className="muted line-clamp-1" style={{ fontSize: 11, marginTop: 6 }}>
+                      {item.error}
+                    </div>
+                  )}
                 </div>
-
-                {/* Primary 5h & Weekly Meters */}
-                {item.freshness === 'unfetched' ? (
-                  <div className="notice" style={{ fontSize: 12, marginTop: 8 }}>
-                    <Gauge size={14} />
-                    <span>
-                      아직 이 계정의 잔여량 스냅샷이 없습니다. 계정에 1회
-                      전환·로그인하거나 독립 Worker를 연결하면 5시간·주간 한도가
-                      자동 기록됩니다.
-                    </span>
-                  </div>
-                ) : (
-                  <div className="all-quota-meters">
-                    {/* 5h Limit */}
-                    <div className="all-quota-meter-box">
-                      <div className="item-title-row">
-                        <span style={{ fontSize: 11.5, fontWeight: 600 }}>
-                          5시간 한도
-                        </span>
-                        <span className={`quota-pct-value mono ${fiveSev}`} style={{ fontSize: 18 }}>
-                          {item.fiveHourRemainingPercent !== null
-                            ? `${item.fiveHourRemainingPercent}%`
-                            : '미확인'}
-                        </span>
-                      </div>
-                      <div className="progress-track" style={{ height: 7 }}>
-                        <div
-                          className={barClass(fiveSev)}
-                          style={{
-                            width: `${item.fiveHourRemainingPercent ?? 0}%`,
-                          }}
-                        />
-                      </div>
-                      <div className="muted" style={{ fontSize: 11 }}>
-                        {item.fiveHourResetElapsed
-                          ? '리셋 시각 경과 — 갱신 필요'
-                          : item.fiveHourResetTime
-                            ? `${formatQuotaCountdown(item.fiveHourResetTime)} (${formatQuotaResetLocal(item.fiveHourResetTime)})`
-                            : '리셋 시각 미정'}
-                      </div>
-                    </div>
-
-                    {/* Weekly Limit */}
-                    <div className="all-quota-meter-box">
-                      <div className="item-title-row">
-                        <span style={{ fontSize: 11.5, fontWeight: 600 }}>
-                          주간 한도
-                        </span>
-                        <span className={`quota-pct-value mono ${weekSev}`} style={{ fontSize: 18 }}>
-                          {item.weeklyRemainingPercent !== null
-                            ? `${item.weeklyRemainingPercent}%`
-                            : '미확인'}
-                        </span>
-                      </div>
-                      <div className="progress-track" style={{ height: 7 }}>
-                        <div
-                          className={barClass(weekSev)}
-                          style={{
-                            width: `${item.weeklyRemainingPercent ?? 0}%`,
-                          }}
-                        />
-                      </div>
-                      <div className="muted" style={{ fontSize: 11 }}>
-                        {item.weeklyResetElapsed
-                          ? '주간 리셋 경과 — 갱신 필요'
-                          : item.weeklyResetTime
-                            ? `${formatQuotaCountdown(item.weeklyResetTime)} (${formatQuotaResetLocal(item.weeklyResetTime)})`
-                            : '리셋 시각 미정'}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Extra buckets or Model-level breakdown */}
-                {(extraBuckets.length > 0 || item.modelQuotas.length > 0) && (
-                  <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
-                    {extraBuckets.map((b) => (
-                      <span key={b.id} className="pill mono" style={{ fontSize: 11 }}>
-                        {formatQuotaWindowLabel(b)}: {b.remainingPercent}%
-                      </span>
-                    ))}
-                    {item.modelQuotas.slice(0, 6).map((m) => (
-                      <span key={m.modelId} className="pill mono" style={{ fontSize: 11 }}>
-                        {m.label}:{' '}
-                        {m.remainingPercent !== null
-                          ? `${m.remainingPercent}%`
-                          : '미확인'}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                {item.error && item.freshness === 'unfetched' && (
-                  <div className="muted" style={{ fontSize: 11, marginTop: 6 }}>
-                    상태: {item.error}
-                  </div>
-                )}
 
                 {/* Footer Actions */}
                 <div
                   className="item-title-row"
-                  style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--border-secondary)' }}
+                  style={{
+                    marginTop: 12,
+                    paddingTop: 9,
+                    borderTop: '1px solid var(--border-secondary)',
+                    alignItems: 'center',
+                  }}
                 >
                   <span className="muted" style={{ fontSize: 11 }}>
                     {item.fetchedAt
-                      ? `마지막 조회: ${formatRelativeTime(item.fetchedAt)}`
-                      : '조회 기록 없음'}
+                      ? `${formatRelativeTime(item.fetchedAt)} · ${sourceKindLabel(item.sourceKind)}`
+                      : sourceKindLabel(item.sourceKind)}
                   </span>
                   <div className="row" style={{ gap: 6 }}>
                     {item.isActive ? (
@@ -539,7 +556,11 @@ export function AllAccountsQuotaPanel({
                         disabled={refreshing}
                         onClick={() => onRefresh(true)}
                       >
-                        <RefreshCw size={11} /> 실시간 갱신
+                        <RefreshCw
+                          size={11}
+                          className={refreshing ? 'spin' : undefined}
+                        />
+                        갱신
                       </button>
                     ) : item.runtimeId && item.supportsAutoSwitch && onSwitchRuntime ? (
                       <button
@@ -558,7 +579,7 @@ export function AllAccountsQuotaPanel({
                           className="btn btn-sm"
                           onClick={onOpenAccountsTab}
                         >
-                          <ArrowRightLeft size={11} /> 계정 전환 · 조회
+                          <ArrowRightLeft size={11} /> 전환·조회
                         </button>
                       )
                     )}

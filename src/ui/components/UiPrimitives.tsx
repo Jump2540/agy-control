@@ -1,5 +1,5 @@
-import React, { useEffect } from 'react';
-import { X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, ChevronDown, Copy, Info, X } from 'lucide-react';
 
 export interface ToastState {
   id: number;
@@ -17,7 +17,7 @@ export function Toast({
   if (!toast) return null;
   return (
     <div key={toast.id} className={`toast-banner ${toast.kind}`} role="status">
-      <span>{toast.message}</span>
+      <span style={{ flex: 1, minWidth: 0 }}>{toast.message}</span>
       <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="닫기">
         <X size={14} />
       </button>
@@ -51,6 +51,7 @@ export function Modal({
   return (
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
       <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-sheet-handle" aria-hidden="true" />
         <div className="modal-header">
           <strong>{title}</strong>
           <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="창 닫기">
@@ -59,6 +60,288 @@ export function Modal({
         </div>
         {children}
       </div>
+    </div>
+  );
+}
+
+export type QuotaTone = 'ok' | 'warn' | 'danger' | 'muted';
+
+export function quotaToneForPercent(pct: number | null | undefined): QuotaTone {
+  if (pct === null || pct === undefined || !Number.isFinite(pct)) return 'muted';
+  if (pct < 20) return 'danger';
+  if (pct < 50) return 'warn';
+  return 'ok';
+}
+
+/**
+ * Circular SVG gauge displaying remaining percentage without bulky text walls.
+ */
+export function QuotaRing({
+  percent,
+  size = 54,
+  strokeWidth = 5,
+  tone,
+  centerText,
+}: {
+  percent: number | null;
+  size?: number;
+  strokeWidth?: number;
+  tone?: QuotaTone;
+  centerText?: string;
+}) {
+  const safePct =
+    percent !== null && Number.isFinite(percent)
+      ? Math.max(0, Math.min(100, percent))
+      : 0;
+  const resolvedTone = tone ?? quotaToneForPercent(percent);
+  const radius = (size - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const dashOffset =
+    percent === null
+      ? circumference
+      : circumference - (safePct / 100) * circumference;
+
+  const strokeColor =
+    resolvedTone === 'danger'
+      ? 'var(--fg-danger)'
+      : resolvedTone === 'warn'
+        ? 'var(--fg-warning)'
+        : resolvedTone === 'ok'
+          ? 'var(--fg-success)'
+          : 'var(--fg-tertiary)';
+
+  const text =
+    centerText ??
+    (percent === null ? '--' : `${Math.round(safePct)}%`);
+
+  return (
+    <div
+      className={`quota-ring-wrap tone-${resolvedTone}`}
+      style={{ width: size, height: size }}
+    >
+      <svg
+        width={size}
+        height={size}
+        viewBox={`0 0 ${size} ${size}`}
+        className="quota-ring-svg"
+        aria-hidden="true"
+      >
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          stroke="var(--ring-track)"
+          strokeWidth={strokeWidth}
+        />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          stroke={strokeColor}
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={dashOffset}
+          transform={`rotate(-90 ${size / 2} ${size / 2})`}
+          className="quota-ring-arc"
+        />
+      </svg>
+      <span
+        className={`quota-ring-center mono tone-${resolvedTone}`}
+        style={{ fontSize: size <= 42 ? 10.5 : size <= 58 ? 12.5 : 15 }}
+      >
+        {text}
+      </span>
+    </div>
+  );
+}
+
+const AVATAR_GRADIENTS = [
+  'linear-gradient(135deg, #10b981, #059669)',
+  'linear-gradient(135deg, #38bdf8, #0284c7)',
+  'linear-gradient(135deg, #a78bfa, #7c3aed)',
+  'linear-gradient(135deg, #f59e0b, #d97706)',
+  'linear-gradient(135deg, #34d399, #0ea5e9)',
+  'linear-gradient(135deg, #f472b6, #db2777)',
+];
+
+function computeInitials(name: string): string {
+  const clean = name.trim();
+  if (!clean) return 'AG';
+  const beforeAt = clean.split('@')[0] || clean;
+  const parts = beforeAt.split(/[\s._-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
+  }
+  return beforeAt.slice(0, 2).toUpperCase();
+}
+
+function pickAvatarGradient(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return AVATAR_GRADIENTS[hash % AVATAR_GRADIENTS.length];
+}
+
+export function AccountAvatar({
+  name,
+  size = 34,
+  status,
+}: {
+  name: string;
+  size?: number;
+  status?: 'active' | 'online' | 'warn' | 'danger' | 'idle';
+}) {
+  return (
+    <span
+      className="account-avatar"
+      style={{
+        width: size,
+        height: size,
+        fontSize: Math.max(10, Math.round(size * 0.36)),
+        background: pickAvatarGradient(name || 'AGY'),
+      }}
+      aria-hidden="true"
+    >
+      <span>{computeInitials(name)}</span>
+      {status && <span className={`account-avatar-dot status-${status}`} />}
+    </span>
+  );
+}
+
+/**
+ * Compact disclosure pill for technical rules, architectural notes, or setup help.
+ */
+export function InfoDisclosure({
+  label,
+  badge,
+  defaultOpen = false,
+  children,
+}: {
+  label: string;
+  badge?: string;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="info-disclosure">
+      <button
+        type="button"
+        className={`info-disclosure-btn ${open ? 'open' : ''}`}
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+      >
+        <Info size={12} />
+        <span>{label}</span>
+        {badge && <span className="pill mono">{badge}</span>}
+        <ChevronDown
+          size={13}
+          className={`live-task-chevron ${open ? 'rotated' : ''}`}
+        />
+      </button>
+      <div className={`live-task-collapse ${open ? 'open' : ''}`} aria-hidden={!open}>
+        <div className="live-task-collapse-inner">
+          <div className="info-disclosure-body">{children}</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Clean single-line copyable field with truncation instead of wrapping multi-line path/URL dumps.
+ */
+export function CopyField({
+  label,
+  value,
+  copyValue,
+  mono = true,
+  icon,
+  actionSlot,
+}: {
+  label?: string;
+  value: string;
+  copyValue?: string;
+  mono?: boolean;
+  icon?: React.ReactNode;
+  actionSlot?: React.ReactNode;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  async function handleCopy() {
+    try {
+      await navigator.clipboard.writeText(copyValue ?? value);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // Clipboard may be restricted in headless contexts
+    }
+  }
+
+  return (
+    <div className="copy-field" title={value}>
+      {icon && <span className="copy-field-icon">{icon}</span>}
+      {label && <span className="copy-field-label">{label}</span>}
+      <span className={`copy-field-value ${mono ? 'mono' : ''}`}>{value}</span>
+      {actionSlot}
+      <button
+        type="button"
+        className="icon-btn icon-btn-xs"
+        onClick={() => void handleCopy()}
+        title="복사"
+        aria-label={`${label ?? value} 복사`}
+      >
+        {copied ? (
+          <Check size={12} style={{ color: 'var(--fg-success)' }} />
+        ) : (
+          <Copy size={12} />
+        )}
+      </button>
+    </div>
+  );
+}
+
+export function SegmentedControl<T extends string>({
+  value,
+  onChange,
+  options,
+  size = 'md',
+}: {
+  value: T;
+  onChange: (next: T) => void;
+  options: Array<{
+    id: T;
+    label: string;
+    count?: number | string;
+    icon?: React.ReactNode;
+  }>;
+  size?: 'sm' | 'md';
+}) {
+  return (
+    <div className={`seg-control ${size === 'sm' ? 'seg-sm' : ''}`} role="tablist">
+      {options.map((opt) => {
+        const active = opt.id === value;
+        return (
+          <button
+            key={opt.id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            className={`seg-btn ${active ? 'active' : ''}`}
+            onClick={() => onChange(opt.id)}
+          >
+            {opt.icon}
+            <span>{opt.label}</span>
+            {opt.count !== undefined && (
+              <span className="seg-count">{opt.count}</span>
+            )}
+          </button>
+        );
+      })}
     </div>
   );
 }

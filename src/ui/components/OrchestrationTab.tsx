@@ -23,7 +23,7 @@ import {
   openFileInAuxPane,
   sendChatMessage,
 } from '../api.js';
-import { Modal } from './UiPrimitives.js';
+import { CopyField, InfoDisclosure, Modal, SegmentedControl } from './UiPrimitives.js';
 
 type SubTab = 'automations' | 'templates' | 'agents';
 
@@ -253,14 +253,14 @@ export function OrchestrationTab({
     <div className="list-stack" style={{ gap: 12 }}>
       <div className="page-header" style={{ marginBottom: 0 }}>
         <div>
-          <h1 className="page-title">에이전트 오케스트레이션 &amp; 자동화</h1>
+          <h1 className="page-title">자동화 · 에이전트</h1>
           <p className="page-subtitle">
-            스케줄 자동화(Sidecars), 프롬프트 템플릿 병렬 배치 실행, 커스텀 서브에이전트를 관리합니다.
+            Sidecar 스케줄 · 병렬 배치 템플릿 · 서브에이전트
           </p>
         </div>
         <div className="row">
           <button className="btn btn-sm" onClick={onReload} disabled={loading}>
-            <RefreshCw size={13} />
+            <RefreshCw size={13} className={loading ? 'spin' : undefined} />
             새로고침
           </button>
           {subTab === 'automations' && (
@@ -298,47 +298,29 @@ export function OrchestrationTab({
         </div>
       </div>
 
-      <div className="subtabs">
-        <button
-          className={`subtab ${subTab === 'automations' ? 'active' : ''}`}
-          onClick={() => setSubTab('automations')}
-        >
-          <span className="row" style={{ gap: 5 }}>
-            <Clock size={13} />
-            스케줄 자동화 ({data?.automations.length ?? 0})
-          </span>
-        </button>
-        <button
-          className={`subtab ${subTab === 'templates' ? 'active' : ''}`}
-          onClick={() => setSubTab('templates')}
-        >
-          <span className="row" style={{ gap: 5 }}>
-            <Layers size={13} />
-            템플릿 &amp; 배치 실행 ({data?.templates.length ?? 0})
-          </span>
-        </button>
-        <button
-          className={`subtab ${subTab === 'agents' ? 'active' : ''}`}
-          onClick={() => setSubTab('agents')}
-        >
-          <span className="row" style={{ gap: 5 }}>
-            <Bot size={13} />
-            커스텀 에이전트 ({data?.agents.length ?? 0})
-          </span>
-        </button>
+      <div>
+        <SegmentedControl
+          value={subTab}
+          onChange={setSubTab}
+          options={[
+            { id: 'automations', label: '자동화', count: data?.automations.length ?? 0, icon: <Clock size={13} /> },
+            { id: 'templates', label: '템플릿 · 배치', count: data?.templates.length ?? 0, icon: <Layers size={13} /> },
+            { id: 'agents', label: '에이전트', count: data?.agents.length ?? 0, icon: <Bot size={13} /> },
+          ]}
+        />
       </div>
 
       {/* AUTOMATIONS */}
       {subTab === 'automations' && (
-        <div className="list-stack">
-          <div className="notice info">
-            새 자동화를 만든 뒤에는 <span className="mono">config.json</span> 보호
-            정책에 따라 Antigravity의 <strong>Automations 대시보드</strong>에서
-            직접 활성화해야 스케줄러가 시작됩니다.
+        <div className="list-stack" style={{ gap: 9 }}>
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+            <InfoDisclosure label="자동화 스케줄 활성화 안내" badge="config.json 보호">
+              새 자동화를 만든 뒤 <span className="mono">Automations</span> 대시보드에서 직접
+              활성화해야 스케줄러가 시작됩니다.
+            </InfoDisclosure>
             {canMessage && (
               <button
                 className="btn btn-sm"
-                style={{ marginLeft: 8 }}
                 onClick={() =>
                   sendChatMessage(
                     app,
@@ -360,26 +342,28 @@ export function OrchestrationTab({
                   <div>
                     <div className="row" style={{ gap: 6 }}>
                       <span className="item-title">{a.displayName}</span>
-                      <span className="mono pill">{a.id}</span>
                       <span
                         className={`pill ${
                           a.enabled ? 'pill-success' : 'pill-warning'
                         }`}
                       >
-                        {a.enabled ? '활성' : '대기(비활성)'}
+                        {a.enabled ? '활성' : '대기'}
                       </span>
                       <span className="pill pill-info">{a.kind}</span>
+                      {a.cron && (
+                        <span className="pill mono">{a.cron}</span>
+                      )}
                       {a.reuseConversation && (
-                        <span className="pill">대화 재사용</span>
+                        <span className="pill">세션 재사용</span>
                       )}
                     </div>
                     {a.description && (
-                      <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                      <div className="muted line-clamp-2" style={{ fontSize: 12, marginTop: 4 }}>
                         {a.description}
                       </div>
                     )}
                   </div>
-                  <div className="row">
+                  <div className="row" style={{ gap: 4 }}>
                     <button
                       className="btn btn-sm"
                       onClick={async () => {
@@ -408,32 +392,28 @@ export function OrchestrationTab({
                   </div>
                 </div>
 
-                {a.cron && (
-                  <div className="mono" style={{ fontSize: 11.5 }}>
-                    Cron: <span className="pill mono">{a.cron}</span>
-                  </div>
+                {(a.prompt || a.accessGrants.length > 0) && (
+                  <InfoDisclosure label="프롬프트 · 권한 보기">
+                    {a.prompt && (
+                      <pre className="code-block" style={{ maxHeight: 110, fontSize: 11 }}>
+                        {a.prompt}
+                      </pre>
+                    )}
+                    {a.accessGrants.length > 0 && (
+                      <div className="row" style={{ gap: 5, marginTop: 6 }}>
+                        {a.accessGrants.map((g) => (
+                          <span key={g} className="model-mini-chip">
+                            {g}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </InfoDisclosure>
                 )}
-                {a.prompt && (
-                  <div
-                    className="code-block"
-                    style={{ maxHeight: 84, fontSize: 11 }}
-                  >
-                    {a.prompt}
-                  </div>
-                )}
-                {a.accessGrants.length > 0 && (
-                  <div className="row" style={{ fontSize: 11 }}>
-                    <span className="muted">허용 권한:</span>
-                    {a.accessGrants.map((g) => (
-                      <span key={g} className="pill mono">
-                        {g}
-                      </span>
-                    ))}
-                  </div>
-                )}
+
                 {a.latestLogs.length > 0 && (
-                  <div className="row" style={{ fontSize: 11 }}>
-                    <span className="muted">최근 로그:</span>
+                  <div className="row" style={{ fontSize: 11, gap: 5 }}>
+                    <span className="muted">로그:</span>
                     {a.latestLogs.slice(0, 4).map((lf) => (
                       <button
                         key={lf.name}
@@ -445,7 +425,7 @@ export function OrchestrationTab({
                       </button>
                     ))}
                     <span className="muted">
-                      (이벤트 {a.recentEventsCount}건)
+                      ({a.recentEventsCount}건)
                     </span>
                   </div>
                 )}
@@ -609,7 +589,7 @@ export function OrchestrationTab({
                 <pre className="code-block" style={{ maxHeight: 140 }}>
                   {ag.content}
                 </pre>
-                <div className="mono muted">{ag.filePath}</div>
+                <CopyField label="경로" value={ag.filePath} />
               </div>
             ))
           )}

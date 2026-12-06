@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
+  Edit3,
   MessageSquare,
   Paperclip,
   Pin,
@@ -25,7 +26,7 @@ import {
   formatRelativeTime,
   sendChatMessage,
 } from '../api.js';
-import { Modal } from './UiPrimitives.js';
+import { Modal, SegmentedControl } from './UiPrimitives.js';
 import { ConversationChatView } from './ConversationChatView.js';
 
 export function ConversationsTab({
@@ -225,21 +226,21 @@ export function ConversationsTab({
     <div className="list-stack" style={{ gap: 12 }}>
       <div className="page-header" style={{ marginBottom: 0 }}>
         <div>
-          <h1 className="page-title">대화 &amp; 실행 상태 관리</h1>
+          <h1 className="page-title">대화 목록</h1>
           <p className="page-subtitle">
-            대화별 실행 상태(RUNNING / IDLE), 고정, 별표, 태그, 보관 및 새 작업 생성을 제어합니다.
+            실행 중인 에이전트 상태 확인 및 대화 전환
           </p>
         </div>
         <div className="row">
           {data?.viaGateway && (
-            <span className="pill pill-info">Gateway 경유 연결됨</span>
+            <span className="pill pill-info">Gateway</span>
           )}
           <button
             className="btn btn-sm"
             onClick={() => onReload(includeArchived)}
             disabled={loading}
           >
-            <RefreshCw size={13} />
+            <RefreshCw size={13} className={loading ? 'spin' : undefined} />
             새로고침
           </button>
           <button
@@ -247,7 +248,7 @@ export function ConversationsTab({
             onClick={() => setCreateOpen(true)}
             disabled={!data?.lsConnected && !canMessage}
           >
-            <Plus size={13} />새 대화 시작
+            <Plus size={13} />새 대화
           </button>
         </div>
       </div>
@@ -346,19 +347,20 @@ export function ConversationsTab({
 
       {data?.lsConnected && (
         <>
-          <div className="card" style={{ padding: 10 }}>
-            <div className="row">
-              <div style={{ flex: '1 1 200px', position: 'relative' }}>
+          <div className="card" style={{ padding: '11px 13px' }}>
+            <div className="row" style={{ gap: 8 }}>
+              <div className="all-quota-search">
+                <Search size={13} className="muted" />
                 <input
                   className="input"
-                  placeholder="제목, 요약, ID, 태그 검색..."
+                  placeholder="제목, 요약, 태그 검색..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
               </div>
               <select
                 className="select"
-                style={{ width: 'auto', minWidth: 140 }}
+                style={{ width: 'auto', minWidth: 132 }}
                 value={projectFilter}
                 onChange={(e) => setProjectFilter(e.target.value)}
               >
@@ -369,7 +371,7 @@ export function ConversationsTab({
                   </option>
                 ))}
               </select>
-              <label className="row" style={{ fontSize: 12, cursor: 'pointer' }}>
+              <label className="row" style={{ fontSize: 12, cursor: 'pointer', gap: 5 }}>
                 <input
                   type="checkbox"
                   checked={includeArchived}
@@ -382,25 +384,20 @@ export function ConversationsTab({
                 보관 포함
               </label>
             </div>
-            <div className="row" style={{ marginTop: 8 }}>
-              {(
-                [
-                  ['all', '전체'],
-                  ['running', '실행 중'],
-                  ['pinned', '고정됨'],
-                  ['starred', '별표'],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  className={`subtab ${filterMode === key ? 'active' : ''}`}
-                  onClick={() => setFilterMode(key)}
-                >
-                  {label}
-                </button>
-              ))}
-              <span className="muted" style={{ marginLeft: 'auto', fontSize: 11 }}>
-                <Search size={11} style={{ verticalAlign: 'middle' }} /> {filtered.length}개 표시
+            <div className="row" style={{ marginTop: 9, justifyContent: 'space-between' }}>
+              <SegmentedControl
+                size="sm"
+                value={filterMode}
+                onChange={setFilterMode}
+                options={[
+                  { id: 'all', label: '전체' },
+                  { id: 'running', label: '실행 중' },
+                  { id: 'pinned', label: '고정됨' },
+                  { id: 'starred', label: '별표' },
+                ]}
+              />
+              <span className="muted mono" style={{ fontSize: 11 }}>
+                {filtered.length}개
               </span>
             </div>
           </div>
@@ -408,44 +405,50 @@ export function ConversationsTab({
           {filtered.length === 0 ? (
             <div className="empty-state">조건에 맞는 대화가 없습니다.</div>
           ) : (
-            <div className="list-stack">
+            <div className="list-stack" style={{ gap: 9 }}>
               {filtered.map((conv) => {
                 const isRunning = conv.runState === 'RUN_STATE_RUNNING';
                 const displayTitle = conv.title || conv.summary || conv.id;
+                const runtimeAlias = conv.runtimeId
+                  ? runtimes?.runtimes.find(
+                      (r) => r.runtimeId === conv.runtimeId,
+                    )?.alias ?? conv.runtimeId
+                  : null;
                 return (
-                  <div key={conv.id} className="item-card">
-                    <div className="item-title-row" style={{ flexWrap: 'wrap' }}>
-                      <div style={{ minWidth: 0, flex: '1 1 200px' }}>
-                        <div className="row" style={{ gap: 6 }}>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-wrap"
-                            style={{
-                              padding: 0,
-                              fontWeight: 600,
-                              fontSize: 13,
-                              color: 'var(--fg-primary)',
-                              textAlign: 'left',
-                              lineHeight: 1.35,
-                            }}
-                            onClick={() =>
-                              setActiveChat({ id: conv.id, title: displayTitle })
-                            }
-                          >
+                  <div key={conv.id} className="conv-card">
+                    {/* Clickable Main Body */}
+                    <div
+                      className="conv-card-main"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() =>
+                        setActiveChat({ id: conv.id, title: displayTitle })
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setActiveChat({ id: conv.id, title: displayTitle });
+                        }
+                      }}
+                    >
+                      <span
+                        className={`conv-status-dot ${isRunning ? 'running' : ''}`}
+                        title={isRunning ? '실행 중' : '대기'}
+                      />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                          <span className="item-title line-clamp-1" style={{ fontSize: 14 }}>
                             {displayTitle}
-                          </button>
-                          <span
-                            className={`pill ${
-                              isRunning ? 'pill-success' : ''
-                            }`}
-                          >
-                            {isRunning ? '실행 중' : conv.runState.replace('RUN_STATE_', '')}
                           </span>
-                          {conv.runtimeId && (
-                            <span className="pill pill-info mono" title="이 대화가 귀속된 Antigravity 런타임">
-                              {runtimes?.runtimes.find(
-                                (r) => r.runtimeId === conv.runtimeId,
-                              )?.alias ?? conv.runtimeId}
+                          {isRunning && (
+                            <span className="pill pill-success">실행 중</span>
+                          )}
+                          {runtimeAlias && (
+                            <span
+                              className="pill pill-info mono"
+                              title="이 대화가 귀속된 Antigravity 런타임"
+                            >
+                              {runtimeAlias}
                             </span>
                           )}
                           {conv.archived && (
@@ -453,105 +456,9 @@ export function ConversationsTab({
                           )}
                         </div>
                         {conv.title && conv.summary && (
-                          <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                          <div className="muted line-clamp-1" style={{ fontSize: 12, marginTop: 3 }}>
                             {conv.summary}
                           </div>
-                        )}
-                      </div>
-
-                      <div className="row">
-                        <button
-                          className="btn btn-primary btn-sm"
-                          onClick={() =>
-                            setActiveChat({ id: conv.id, title: displayTitle })
-                          }
-                        >
-                          <MessageSquare size={12} />
-                          대화하기
-                        </button>
-                        <button
-                          className={`btn btn-sm ${conv.pinned ? 'btn-primary' : 'btn-ghost'}`}
-                          title="고정 토글"
-                          disabled={busyId === conv.id}
-                          onClick={() =>
-                            toggleAnnotation(conv, { pinned: !conv.pinned })
-                          }
-                        >
-                          <Pin size={12} />
-                        </button>
-                        <button
-                          className={`btn btn-sm ${conv.starred ? 'btn-primary' : 'btn-ghost'}`}
-                          title="별표 토글"
-                          disabled={busyId === conv.id}
-                          onClick={() =>
-                            toggleAnnotation(conv, { starred: !conv.starred })
-                          }
-                        >
-                          <Star size={12} />
-                        </button>
-                        <button
-                          className="btn btn-sm btn-ghost"
-                          title={conv.archived ? '보관 해제' : '보관'}
-                          disabled={busyId === conv.id}
-                          onClick={() =>
-                            toggleAnnotation(conv, { archived: !conv.archived })
-                          }
-                        >
-                          {conv.archived ? (
-                            <ArchiveRestore size={12} />
-                          ) : (
-                            <Archive size={12} />
-                          )}
-                        </button>
-                        <button
-                          className="btn btn-sm"
-                          onClick={() => {
-                            setEditConv(conv);
-                            setEditTitle(conv.title);
-                            setEditTags(conv.tags.join(', '));
-                          }}
-                        >
-                          편집
-                        </button>
-                        {canUpdateContext && (
-                          <button
-                            className="btn btn-sm"
-                            title="다음 프롬프트 컨텍스트로 첨부"
-                            onClick={async () => {
-                              await attachModelContext(
-                                app,
-                                `참조 대화: ${displayTitle} (ID: ${conv.id}, 상태: ${conv.runState})`,
-                              );
-                              onToast('success', '대화를 프롬프트 컨텍스트에 첨부했습니다.');
-                            }}
-                          >
-                            <Paperclip size={12} />
-                          </button>
-                        )}
-                        {confirmDeleteId === conv.id ? (
-                          <div className="row">
-                            <button
-                              className="btn btn-danger btn-sm"
-                              disabled={busyId === conv.id}
-                              onClick={() => handleDelete(conv.id)}
-                            >
-                              삭제 확인
-                            </button>
-                            <button
-                              className="btn btn-sm"
-                              onClick={() => setConfirmDeleteId(null)}
-                            >
-                              취소
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            className="btn btn-ghost btn-sm"
-                            title="영구 삭제"
-                            onClick={() => setConfirmDeleteId(conv.id)}
-                          >
-                            <Trash2 size={12} />
-                          </button>
                         )}
                       </div>
                     </div>
@@ -588,22 +495,124 @@ export function ConversationsTab({
                         </div>
                       )}
 
-                    <div className="row muted" style={{ fontSize: 11 }}>
-                      <span className="mono">{conv.id.slice(0, 8)}…</span>
-                      {conv.projectName && (
-                        <span className="pill">{conv.projectName}</span>
-                      )}
-                      <span>업데이트: {formatRelativeTime(conv.updateTime)}</span>
-                      {conv.tags.map((t) => (
-                        <span key={t} className="pill pill-info">
-                          #{t}
-                        </span>
-                      ))}
-                      {conv.artifactFiles.length > 0 && (
-                        <span className="pill">
-                          아티팩트 {conv.artifactFiles.length}개
-                        </span>
-                      )}
+                    {/* Clean Compact Footer + Icon Actions */}
+                    <div className="conv-card-footer">
+                      <div className="row muted" style={{ fontSize: 11, gap: 6 }}>
+                        {conv.projectName && (
+                          <span className="pill">{conv.projectName}</span>
+                        )}
+                        <span>{formatRelativeTime(conv.updateTime)}</span>
+                        {conv.tags.map((t) => (
+                          <span key={t} className="pill pill-info">
+                            #{t}
+                          </span>
+                        ))}
+                        {conv.artifactFiles.length > 0 && (
+                          <span className="pill">
+                            아티팩트 {conv.artifactFiles.length}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="conv-icon-actions">
+                        <button
+                          type="button"
+                          className={`icon-btn icon-btn-xs ${conv.pinned ? 'pill-info' : ''}`}
+                          title="고정 토글"
+                          aria-label="고정 토글"
+                          disabled={busyId === conv.id}
+                          onClick={() =>
+                            toggleAnnotation(conv, { pinned: !conv.pinned })
+                          }
+                        >
+                          <Pin size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className={`icon-btn icon-btn-xs ${conv.starred ? 'pill-warning' : ''}`}
+                          title="별표 토글"
+                          aria-label="별표 토글"
+                          disabled={busyId === conv.id}
+                          onClick={() =>
+                            toggleAnnotation(conv, { starred: !conv.starred })
+                          }
+                        >
+                          <Star size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn icon-btn-xs"
+                          title={conv.archived ? '보관 해제' : '보관'}
+                          aria-label={conv.archived ? '보관 해제' : '보관'}
+                          disabled={busyId === conv.id}
+                          onClick={() =>
+                            toggleAnnotation(conv, { archived: !conv.archived })
+                          }
+                        >
+                          {conv.archived ? (
+                            <ArchiveRestore size={13} />
+                          ) : (
+                            <Archive size={13} />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn icon-btn-xs"
+                          title="제목·태그 수정"
+                          aria-label="편집"
+                          onClick={() => {
+                            setEditConv(conv);
+                            setEditTitle(conv.title);
+                            setEditTags(conv.tags.join(', '));
+                          }}
+                        >
+                          <Edit3 size={13} />
+                        </button>
+                        {canUpdateContext && (
+                          <button
+                            type="button"
+                            className="icon-btn icon-btn-xs"
+                            title="다음 프롬프트 컨텍스트로 첨부"
+                            aria-label="컨텍스트 첨부"
+                            onClick={async () => {
+                              await attachModelContext(
+                                app,
+                                `참조 대화: ${displayTitle} (ID: ${conv.id}, 상태: ${conv.runState})`,
+                              );
+                              onToast('success', '대화를 프롬프트 컨텍스트에 첨부했습니다.');
+                            }}
+                          >
+                            <Paperclip size={13} />
+                          </button>
+                        )}
+                        {confirmDeleteId === conv.id ? (
+                          <div className="row" style={{ gap: 4 }}>
+                            <button
+                              className="btn btn-danger btn-sm"
+                              disabled={busyId === conv.id}
+                              onClick={() => handleDelete(conv.id)}
+                            >
+                              삭제
+                            </button>
+                            <button
+                              className="btn btn-sm"
+                              onClick={() => setConfirmDeleteId(null)}
+                            >
+                              취소
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="icon-btn icon-btn-xs"
+                            title="영구 삭제"
+                            aria-label="삭제"
+                            onClick={() => setConfirmDeleteId(conv.id)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );

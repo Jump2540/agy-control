@@ -27,7 +27,7 @@ import {
   openFileInAuxPane,
   sendChatMessage,
 } from '../api.js';
-import { Modal } from './UiPrimitives.js';
+import { CopyField, InfoDisclosure, Modal, SegmentedControl } from './UiPrimitives.js';
 
 type SubTab = 'skills' | 'rules' | 'plugins' | 'hooks' | 'mcp';
 
@@ -337,14 +337,14 @@ export function CustomizationsTab({
     <div className="list-stack" style={{ gap: 12 }}>
       <div className="page-header" style={{ marginBottom: 0 }}>
         <div>
-          <h1 className="page-title">커스터마이징 자산 관리</h1>
+          <h1 className="page-title">스킬 · 규칙 · MCP</h1>
           <p className="page-subtitle">
-            Skills, Rules(24 KB 예산), Plugins, Lifecycle Hooks, MCP 서버를 통합 관리합니다.
+            Skills · Rules(24 KB) · Plugins · Hooks · MCP 서버 관리
           </p>
         </div>
         <div className="row">
           <button className="btn btn-sm" onClick={onReload} disabled={loading}>
-            <RefreshCw size={13} />
+            <RefreshCw size={13} className={loading ? 'spin' : undefined} />
             새로고침
           </button>
           {subTab === 'skills' && (
@@ -383,36 +383,27 @@ export function CustomizationsTab({
               onClick={() => setMcpModal(true)}
             >
               <Plus size={13} />
-              MCP 서버 추가
+              MCP 추가
             </button>
           )}
         </div>
       </div>
 
-      <div className="subtabs">
-        {(
-          [
-            ['skills', `Skills (${data?.skills.length ?? 0})`, Sparkles],
-            ['rules', `Rules (${data?.rules.length ?? 0})`, BookOpen],
-            ['plugins', `Plugins (${data?.plugins.length ?? 0})`, Blocks],
-            ['hooks', `Hooks (${data?.hooks.length ?? 0})`, Webhook],
-            ['mcp', `MCP Servers (${data?.mcpServers.length ?? 0})`, Server],
-          ] as const
-        ).map(([key, label, Icon]) => (
-          <button
-            key={key}
-            className={`subtab ${subTab === key ? 'active' : ''}`}
-            onClick={() => {
-              setSubTab(key);
-              setScopeFilter('all');
-            }}
-          >
-            <span className="row" style={{ gap: 5 }}>
-              <Icon size={13} />
-              {label}
-            </span>
-          </button>
-        ))}
+      <div>
+        <SegmentedControl
+          value={subTab}
+          onChange={(next) => {
+            setSubTab(next);
+            setScopeFilter('all');
+          }}
+          options={[
+            { id: 'skills', label: 'Skills', count: data?.skills.length ?? 0, icon: <Sparkles size={13} /> },
+            { id: 'rules', label: 'Rules', count: data?.rules.length ?? 0, icon: <BookOpen size={13} /> },
+            { id: 'plugins', label: 'Plugins', count: data?.plugins.length ?? 0, icon: <Blocks size={13} /> },
+            { id: 'hooks', label: 'Hooks', count: data?.hooks.length ?? 0, icon: <Webhook size={13} /> },
+            { id: 'mcp', label: 'MCP', count: data?.mcpServers.length ?? 0, icon: <Server size={13} /> },
+          ]}
+        />
       </div>
 
       <div className="row">
@@ -441,14 +432,14 @@ export function CustomizationsTab({
 
       {/* SKILLS */}
       {subTab === 'skills' && (
-        <div className="list-stack">
+        <div className="list-stack" style={{ gap: 9 }}>
           {filteredSkills.length === 0 ? (
             <div className="empty-state">조건에 맞는 스킬이 없습니다.</div>
           ) : (
             filteredSkills.map((s) => (
               <div key={`${s.scope}:${s.filePath}`} className="item-card">
                 <div className="item-title-row">
-                  <div>
+                  <div style={{ minWidth: 0 }}>
                     <div className="row" style={{ gap: 6 }}>
                       <span className="item-title">/{s.name}</span>
                       <span
@@ -464,16 +455,16 @@ export function CustomizationsTab({
                       </span>
                       <span className="pill">{s.sourceName}</span>
                       {s.disableModelInvocation && (
-                        <span className="pill pill-warning">수동 호출 전용</span>
+                        <span className="pill pill-warning">수동 전용</span>
                       )}
-                      {s.hasScripts && <span className="pill">scripts/</span>}
-                      {s.hasReferences && <span className="pill">references/</span>}
+                      {s.hasScripts && <span className="model-mini-chip">scripts/</span>}
+                      {s.hasReferences && <span className="model-mini-chip">refs/</span>}
                     </div>
-                    <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                    <div className="muted line-clamp-2" style={{ fontSize: 12, marginTop: 4 }}>
                       {s.description || '(설명 없음)'}
                     </div>
                   </div>
-                  <div className="row">
+                  <div className="row" style={{ gap: 4 }}>
                     <button
                       className="btn btn-sm"
                       onClick={() =>
@@ -510,7 +501,7 @@ export function CustomizationsTab({
                     )}
                   </div>
                 </div>
-                <div className="mono muted">{s.filePath}</div>
+                <CopyField label="경로" value={s.filePath} />
               </div>
             ))
           )}
@@ -519,18 +510,18 @@ export function CustomizationsTab({
 
       {/* RULES */}
       {subTab === 'rules' && (
-        <div className="list-stack">
-          <div className="notice info">
+        <div className="list-stack" style={{ gap: 9 }}>
+          <InfoDisclosure label="규칙 파일 용량 상한 안내" badge="24 KB / 파일">
             Antigravity는 규칙 파일당 <strong>24,000 바이트(24 KB)</strong> 상한을 적용합니다.
             용량이 80%를 넘기면 분할 구성을 권장합니다.
-          </div>
+          </InfoDisclosure>
           {filteredRules.length === 0 ? (
             <div className="empty-state">조건에 맞는 규칙 파일이 없습니다.</div>
           ) : (
             filteredRules.map((r) => {
               const ratio = Math.min(100, Math.round((r.sizeBytes / r.maxBytes) * 100));
               const fillClass =
-                ratio >= 95 ? 'danger' : ratio >= 80 ? 'warn' : '';
+                ratio >= 95 ? 'danger' : ratio >= 80 ? 'warn' : 'success';
               return (
                 <div key={r.filePath} className="item-card">
                   <div className="item-title-row">
@@ -544,12 +535,12 @@ export function CustomizationsTab({
                         </span>
                       </div>
                       {r.description && (
-                        <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>
+                        <div className="muted line-clamp-2" style={{ fontSize: 12, marginTop: 3 }}>
                           {r.description}
                         </div>
                       )}
                     </div>
-                    <div className="row">
+                    <div className="row" style={{ gap: 4 }}>
                       <button
                         className="btn btn-sm"
                         onClick={() =>
@@ -580,7 +571,7 @@ export function CustomizationsTab({
                       style={{ width: `${ratio}%` }}
                     />
                   </div>
-                  <div className="mono muted">{r.filePath}</div>
+                  <CopyField label="경로" value={r.filePath} />
                 </div>
               );
             })
@@ -590,12 +581,11 @@ export function CustomizationsTab({
 
       {/* PLUGINS */}
       {subTab === 'plugins' && (
-        <div className="list-stack">
-          <div className="notice info">
-            <strong>안전 정책:</strong> <span className="mono">config.json</span>을
-            직접 덮어쓰지 않고, 플러그인 활성/비활성 또는 제거는 Antigravity의
-            Customizations 페이지에서 라이브로 전환합니다.
-          </div>
+        <div className="list-stack" style={{ gap: 9 }}>
+          <InfoDisclosure label="플러그인 안전 전환 정책" badge="config.json 보호">
+            <span className="mono">config.json</span>을 직접 덮어쓰지 않고, 플러그인 활성/비활성
+            또는 제거는 Antigravity의 Customizations 페이지에서 라이브로 전환합니다.
+          </InfoDisclosure>
           {filteredPlugins.length === 0 ? (
             <div className="empty-state">설치된 플러그인이 없습니다.</div>
           ) : (
@@ -605,7 +595,6 @@ export function CustomizationsTab({
                   <div>
                     <div className="row" style={{ gap: 6 }}>
                       <span className="item-title">{p.displayName || p.name}</span>
-                      <span className="mono pill">{p.dir}</span>
                       {p.version && <span className="pill">v{p.version}</span>}
                       <span
                         className={`pill ${
@@ -617,12 +606,12 @@ export function CustomizationsTab({
                       {p.isBuiltin && <span className="pill">Built-in</span>}
                     </div>
                     {p.description && (
-                      <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                      <div className="muted line-clamp-2" style={{ fontSize: 12, marginTop: 4 }}>
                         {p.description}
                       </div>
                     )}
                   </div>
-                  <div className="row">
+                  <div className="row" style={{ gap: 4 }}>
                     <button
                       className="btn btn-sm"
                       onClick={() =>
@@ -644,19 +633,19 @@ export function CustomizationsTab({
                           )
                         }
                       >
-                        관리 링크 요청
+                        관리 링크
                       </button>
                     )}
                   </div>
                 </div>
-                <div className="row" style={{ fontSize: 11 }}>
-                  <span className="pill">Skills {p.skills.length}</span>
-                  <span className="pill">Agents {p.agents.length}</span>
-                  <span className="pill">Rules {p.rules.length}</span>
-                  <span className="pill">MCP {p.mcpServers.length}</span>
+                <div className="row" style={{ fontSize: 11, gap: 5 }}>
+                  <span className="model-mini-chip">Skills {p.skills.length}</span>
+                  <span className="model-mini-chip">Agents {p.agents.length}</span>
+                  <span className="model-mini-chip">Rules {p.rules.length}</span>
+                  <span className="model-mini-chip">MCP {p.mcpServers.length}</span>
                   {p.hasHooks && <span className="pill pill-info">Hooks 포함</span>}
                 </div>
-                <div className="mono muted">{p.path}</div>
+                <CopyField label="경로" value={p.path} />
               </div>
             ))
           )}
@@ -665,7 +654,7 @@ export function CustomizationsTab({
 
       {/* HOOKS */}
       {subTab === 'hooks' && (
-        <div className="list-stack">
+        <div className="list-stack" style={{ gap: 9 }}>
           {filteredHooks.length === 0 ? (
             <div className="empty-state">등록된 라이프사이클 훅이 없습니다.</div>
           ) : (
@@ -685,7 +674,7 @@ export function CustomizationsTab({
                       </span>
                     </div>
                   </div>
-                  <div className="row">
+                  <div className="row" style={{ gap: 4 }}>
                     <button
                       className="btn btn-sm"
                       onClick={() => openLocalFile(h.filePath)}
@@ -734,23 +723,23 @@ export function CustomizationsTab({
                       key={`${ev.event}-${idx}`}
                       className="mono"
                       style={{
-                        padding: '6px 8px',
-                        borderRadius: 6,
+                        padding: '7px 9px',
+                        borderRadius: 8,
                         background: 'var(--bg-primary)',
                         border: '1px solid var(--border-secondary)',
                       }}
                     >
                       <strong>{ev.event}</strong>
-                      {ev.matcher ? ` [matcher: ${ev.matcher}]` : ''}
+                      {ev.matcher ? ` [${ev.matcher}]` : ''}
                       {ev.commands.map((c, cIdx) => (
-                        <div key={cIdx} className="muted">
+                        <div key={cIdx} className="muted line-clamp-1">
                           → {c.command} {c.timeout ? `(${c.timeout}s)` : ''}
                         </div>
                       ))}
                     </div>
                   ))}
                 </div>
-                <div className="mono muted">{h.filePath}</div>
+                <CopyField label="경로" value={h.filePath} />
               </div>
             ))
           )}
@@ -759,37 +748,31 @@ export function CustomizationsTab({
 
       {/* MCP SERVERS */}
       {subTab === 'mcp' && (
-        <div className="list-stack">
-          <div className="notice info">
-            <ShieldCheck size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} />
-            보안을 위해 <span className="mono">env</span> /{' '}
-            <span className="mono">headers</span> 값은 노출하지 않고 키 이름만 표시합니다.
-          </div>
+        <div className="list-stack" style={{ gap: 9 }}>
+          <InfoDisclosure label="MCP 보안 마스킹 정책" badge="env/header 보호">
+            <ShieldCheck size={12} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+            <span className="mono">env</span> / <span className="mono">headers</span> 비밀 값은
+            노출하지 않고 키 이름만 표시합니다.
+          </InfoDisclosure>
           {filteredMcp.length === 0 ? (
             <div className="empty-state">설정된 MCP 서버가 없습니다.</div>
           ) : (
             filteredMcp.map((m: McpServerItem) => (
               <div key={`${m.scope}:${m.runtimeName}`} className="item-card">
                 <div className="item-title-row">
-                  <div>
+                  <div style={{ minWidth: 0 }}>
                     <div className="row" style={{ gap: 6 }}>
                       <span className="item-title">{m.name}</span>
-                      <span className="mono pill">{m.runtimeName}</span>
                       <span className="pill pill-info">{m.transport}</span>
                       <span className="pill">
-                        {m.scope === 'plugin' ? `Plugin: ${m.pluginName}` : 'Global'}
+                        {m.scope === 'plugin' ? m.pluginName || 'Plugin' : 'Global'}
                       </span>
                       {m.disabled && (
                         <span className="pill pill-warning">비활성</span>
                       )}
                     </div>
-                    <div className="mono muted" style={{ marginTop: 4 }}>
-                      {m.transport === 'http'
-                        ? m.url
-                        : `${m.command ?? ''} ${(m.args ?? []).join(' ')}`}
-                    </div>
                   </div>
-                  <div className="row">
+                  <div className="row" style={{ gap: 4 }}>
                     {lsConnected && (
                       <button
                         className="btn btn-sm"
@@ -849,15 +832,23 @@ export function CustomizationsTab({
                     )}
                   </div>
                 </div>
+                <CopyField
+                  label={m.transport === 'http' ? 'URL' : 'CMD'}
+                  value={
+                    m.transport === 'http'
+                      ? m.url || '-'
+                      : `${m.command ?? ''} ${(m.args ?? []).join(' ')}`.trim() || '-'
+                  }
+                />
                 {(m.envKeys.length > 0 || m.headerKeys.length > 0) && (
-                  <div className="row" style={{ fontSize: 11 }}>
+                  <div className="row" style={{ fontSize: 11, gap: 5 }}>
                     {m.envKeys.map((k) => (
-                      <span key={k} className="pill mono">
+                      <span key={k} className="model-mini-chip">
                         env:{k}
                       </span>
                     ))}
                     {m.headerKeys.map((k) => (
-                      <span key={k} className="pill mono">
+                      <span key={k} className="model-mini-chip">
                         header:{k}
                       </span>
                     ))}

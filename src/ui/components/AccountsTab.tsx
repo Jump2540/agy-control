@@ -61,7 +61,7 @@ import {
 } from '../api.js';
 import { AccountWizardModal } from './AccountWizardModal.js';
 import { RuntimeBrokerSection } from './RuntimeBrokerSection.js';
-import { Modal } from './UiPrimitives.js';
+import { AccountAvatar, InfoDisclosure, Modal } from './UiPrimitives.js';
 
 const ALL_FSM_STATES: AuthFsmState[] = [
   'IDLE',
@@ -542,9 +542,9 @@ export function AccountsTab({
       {/* Page Header */}
       <div className="page-header" style={{ marginBottom: 0 }}>
         <div>
-          <h1 className="page-title">계정 관리 &amp; 전환 시스템</h1>
+          <h1 className="page-title">계정 · 런타임 전환</h1>
           <p className="page-subtitle">
-            Runtime Broker 다중 독립 런타임(12단계 무개입 전환)과 Chrome/Edge 브라우저 프로필 연동 OAuth 오케스트레이터(17단계 · 27상태)를 함께 관리합니다.
+            독립 런타임 무중단 라우터 · 브라우저 OAuth 계정 관리
           </p>
         </div>
         <div className="row account-header-actions">
@@ -554,8 +554,8 @@ export function AccountsTab({
             disabled={Boolean(busyAction)}
             onClick={() => void handleVerifySessionAndUsage()}
           >
-            <RefreshCw size={13} />
-            세션·할당량 재검증
+            <RefreshCw size={13} className={busyAction === 'verify' ? 'spin' : undefined} />
+            재검증
           </button>
           <button
             type="button"
@@ -564,7 +564,7 @@ export function AccountsTab({
             onClick={() => setAddOpen(true)}
           >
             <Plus size={13} />
-            로컬 프로필 추가
+            로컬 프로필
           </button>
           <button
             type="button"
@@ -576,7 +576,7 @@ export function AccountsTab({
             }}
           >
             <KeyRound size={13} />
-            + Google 계정 추가 (마법사)
+            계정 추가 마법사
           </button>
         </div>
       </div>
@@ -603,88 +603,101 @@ export function AccountsTab({
 
       {/* Active Session Card */}
       <div className="card account-active-card">
-        <div className="item-title-row" style={{ marginBottom: 10 }}>
-          <div className="row">
-            <UserCheck size={16} />
-            <strong>현재 활성 Google Antigravity 세션</strong>
-            {activeSession?.hasValidAuth ? (
-              <span className="pill pill-success">인증 유효</span>
-            ) : activeSession?.expiredDetected ? (
-              <span className="pill pill-danger">만료됨 / 재인증 필요</span>
-            ) : activeSession?.lsConnected ? (
-              <span className="pill pill-warning">미인증 상태</span>
-            ) : (
-              <span className="pill pill-warning">LS 미연결 (미확인)</span>
-            )}
+        <div className="item-title-row" style={{ alignItems: 'center', marginBottom: 10 }}>
+          <div className="row" style={{ gap: 10, minWidth: 0, flexWrap: 'nowrap' }}>
+            <AccountAvatar
+              name={activeSession?.email || activeSession?.displayName || 'AG'}
+              size={38}
+              status={
+                activeSession?.hasValidAuth
+                  ? 'online'
+                  : activeSession?.expiredDetected
+                    ? 'danger'
+                    : 'warn'
+              }
+            />
+            <div style={{ minWidth: 0 }}>
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                <strong className="line-clamp-1">
+                  {activeSession?.email ?? '현재 활성 세션'}
+                </strong>
+                {activeSession?.hasValidAuth ? (
+                  <span className="pill pill-success">인증 유효</span>
+                ) : activeSession?.expiredDetected ? (
+                  <span className="pill pill-danger">만료됨</span>
+                ) : activeSession?.lsConnected ? (
+                  <span className="pill pill-warning">미인증</span>
+                ) : (
+                  <span className="pill pill-warning">LS 미연결</span>
+                )}
+              </div>
+              <div className="muted" style={{ fontSize: 11.5, marginTop: 1 }}>
+                {activeSession?.displayName ?? '-'} ·{' '}
+                {activeSession?.userTierName ?? activeSession?.planName ?? '플랜 미확인'}
+              </div>
+            </div>
           </div>
-          <div className="row">
-            {activeSession?.checkedAt && (
-              <span className="muted" style={{ fontSize: 11 }}>
-                검증: {formatRelativeTime(activeSession.checkedAt)}
-              </span>
-            )}
-          </div>
+          {activeSession?.checkedAt && (
+            <span className="muted" style={{ fontSize: 11 }}>
+              {formatRelativeTime(activeSession.checkedAt)}
+            </span>
+          )}
         </div>
 
-        <div className="account-active-grid">
-          <div className="account-kv">
-            <span className="muted">활성 이메일</span>
-            <strong className="mono">{activeSession?.email ?? '미확인'}</strong>
+        <div className="runtime-stat-row" style={{ marginBottom: 10 }}>
+          <div className="runtime-stat-tile">
+            <div className="muted" style={{ fontSize: 10.5 }}>크레딧 (Prompt / Flow)</div>
+            <div className="mono" style={{ fontSize: 12.5, fontWeight: 600, marginTop: 2 }}>
+              {activeSession?.availablePromptCredits ?? '-'} /{' '}
+              {activeSession?.availableFlowCredits ?? '-'}
+            </div>
           </div>
-          <div className="account-kv">
-            <span className="muted">표시 이름 / 티어</span>
-            <strong>
-              {activeSession?.displayName ?? '미확인'} ·{' '}
-              {activeSession?.userTierName ?? activeSession?.planName ?? '플랜 미확인'}
-            </strong>
+          <div className="runtime-stat-tile">
+            <div className="muted" style={{ fontSize: 10.5 }}>검증 소스</div>
+            <div style={{ fontSize: 12.5, fontWeight: 600, marginTop: 2 }}>
+              {activeSession?.source ?? 'none'}
+            </div>
           </div>
-          <div className="account-kv">
-            <span className="muted">프롬프트 / 플로우 크레딧</span>
-            <strong className="mono">
-              {activeSession?.availablePromptCredits ?? '미확인'} /{' '}
-              {activeSession?.availableFlowCredits ?? '미확인'}
-            </strong>
-          </div>
-          <div className="account-kv">
-            <span className="muted">조회 소스 · 권한 스코프</span>
-            <strong>
-              {activeSession?.source ?? 'none'} ·{' '}
-              {activeSession?.grantedScopes.length ?? 0}개 스코프
-            </strong>
+          <div className="runtime-stat-tile">
+            <div className="muted" style={{ fontSize: 10.5 }}>권한 스코프</div>
+            <div className="mono" style={{ fontSize: 12.5, fontWeight: 600, marginTop: 2 }}>
+              {activeSession?.grantedScopes.length ?? 0}개
+            </div>
           </div>
         </div>
 
         {activeSession?.error && (
-          <div className="notice warning" style={{ marginTop: 10 }}>
+          <div className="notice warning" style={{ marginBottom: 10 }}>
             {activeSession.error}
           </div>
         )}
 
-        <div className="notice" style={{ marginTop: 10, fontSize: 12 }}>
-          <div>
-            <strong>인증 공유 및 브라우저 연동 안내:</strong> Antigravity App · CLI · IDE · SDK는 OS 자격 증명 저장소(Keyring)를 통해 <strong>단일 OAuth 세션</strong>을 공유합니다. Chrome/Edge 프로필을 계정에 연결하면 대상 프로필 창을 자동 지정하여 계정 선택 단계를 최소화하며, 공식 <span className="mono">agy.exe</span> 제약(<span className="mono">prompt=consent</span> 고정)으로 동의/재인증이 필요할 때는 즉시 <span className="mono">CONSENT_REQUIRED / USER_ACTION_REQUIRED</span> 상태로 전환되어 안내합니다. 완전 무개입 전환은 <strong>Worker · API Key · ADC</strong>에서 지원됩니다.
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+          <InfoDisclosure label="키링 공유 · 브라우저 연동 안내">
+            Antigravity App · CLI · IDE는 OS 자격 증명 저장소(Keyring)를 공유하므로
+            Chrome/Edge 프로필 연결로 계정 선택 단계를 최소화합니다. 완전 무개입 전환은{' '}
+            <strong>독립 Worker · API Key · ADC</strong>에서 지원됩니다.
+          </InfoDisclosure>
+          <div className="row" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={Boolean(busyAction)}
+              onClick={() => void handleStartSwitch('add_oauth')}
+            >
+              <KeyRound size={12} />
+              계정 전환
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              disabled={Boolean(busyAction)}
+              onClick={() => void handleStartSwitch('logout')}
+            >
+              <LogOut size={12} />
+              로그아웃
+            </button>
           </div>
-        </div>
-
-        <div className="row" style={{ marginTop: 12, justifyContent: 'flex-end' }}>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={Boolean(busyAction)}
-            onClick={() => void handleStartSwitch('add_oauth')}
-          >
-            <KeyRound size={13} />
-            다른 Google 계정으로 전환 / 로그인
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-danger"
-            disabled={Boolean(busyAction)}
-            onClick={() => void handleStartSwitch('logout')}
-          >
-            <LogOut size={13} />
-            공식 로그아웃
-          </button>
         </div>
       </div>
 
@@ -1430,10 +1443,11 @@ export function AccountsTab({
           )}
         </div>
 
-        <div className="notice" style={{ fontSize: 11.5, marginBottom: 10 }}>
-          <span>
-            Chrome/Edge <span className="mono">Local State</span>의 비비밀 메타데이터(프로필 이름·표시 이메일)만 읽어 계정과 연결하며, 쿠키·비밀번호·토큰은 절대 추출하지 않습니다.
-          </span>
+        <div style={{ marginBottom: 10 }}>
+          <InfoDisclosure label="브라우저 프로필 개인정보 보호 원칙">
+            Chrome/Edge <span className="mono">Local State</span>의 이름·표시 이메일만
+            읽으며 쿠키·비밀번호·토큰은 절대 추출하지 않습니다.
+          </InfoDisclosure>
         </div>
 
         {browserProfiles.length === 0 ? (
@@ -1542,116 +1556,88 @@ export function AccountsTab({
         </div>
       )}
 
-      {/* Capabilities Investigation Matrix & OAuth Technical Boundary */}
+      {/* Technical Capabilities & OAuth Boundary (Collapsed by default) */}
       {capabilities && (
         <div className="card">
-          <div className="item-title-row" style={{ marginBottom: 10 }}>
-            <div className="row">
-              <Cpu size={16} />
-              <strong>공식 인터페이스 · OAuth 경계 &amp; 프로필 독립성 검증 결과</strong>
-            </div>
-            <span className="muted mono" style={{ fontSize: 11 }}>
-              CLI {capabilities.agyVersion ?? '미확인'} · ACP{' '}
-              {capabilities.acpSupported ? '지원' : '미지원'}
-            </span>
-          </div>
-
-          <div className="row" style={{ marginBottom: 10, flexWrap: 'wrap', gap: 6 }}>
-            <span
-              className={`pill ${
-                capabilities.acpAuthLogout ? 'pill-success' : 'pill-warning'
-              }`}
-            >
-              ACP auth.logout: {capabilities.acpAuthLogout ? '지원' : '미지원'}
-            </span>
-            <span
-              className={`pill ${
-                capabilities.lsUserStatusAvailable ? 'pill-success' : 'pill-warning'
-              }`}
-            >
-              LS GetUserStatus: {capabilities.lsUserStatusAvailable ? '사용 가능' : '미확인'}
-            </span>
-            <span
-              className={`pill ${
-                capabilities.storageIsolationSupported ? 'pill-success' : 'pill-warning'
-              }`}
-            >
-              저장소 경로 격리: {capabilities.storageIsolationSupported ? '검증됨' : '미확인'}
-            </span>
-            <span
-              className={`pill ${
-                capabilities.isolatedApiKeyProfileSupported ? 'pill-success' : 'pill-warning'
-              }`}
-            >
-              API Key 독립 프로세스:{' '}
-              {capabilities.isolatedApiKeyProfileSupported ? '지원' : '미확인'}
-            </span>
-            <span className="pill pill-warning">
-              OAuth 키링 공유: {capabilities.keyringSharedAcrossProfiles ? '예 (공식 구조)' : '아니오'}
-            </span>
-            {oauthCapabilities && (
-              <>
+          <InfoDisclosure
+            label="공식 인터페이스 · OAuth 기술 경계 진단"
+            badge={`CLI ${capabilities.agyVersion ?? '-'}`}
+          >
+            <div className="row" style={{ marginBottom: 8, flexWrap: 'wrap', gap: 5 }}>
+              <span
+                className={`pill ${
+                  capabilities.acpAuthLogout ? 'pill-success' : 'pill-warning'
+                }`}
+              >
+                ACP logout: {capabilities.acpAuthLogout ? '지원' : '미지원'}
+              </span>
+              <span
+                className={`pill ${
+                  capabilities.lsUserStatusAvailable ? 'pill-success' : 'pill-warning'
+                }`}
+              >
+                LS Status: {capabilities.lsUserStatusAvailable ? '가능' : '미확인'}
+              </span>
+              <span
+                className={`pill ${
+                  capabilities.storageIsolationSupported ? 'pill-success' : 'pill-warning'
+                }`}
+              >
+                저장소 격리: {capabilities.storageIsolationSupported ? '검증' : '미확인'}
+              </span>
+              <span className="pill pill-warning">
+                키링 공유: {capabilities.keyringSharedAcrossProfiles ? '예' : '아니오'}
+              </span>
+              {oauthCapabilities && (
                 <span className="pill pill-info">
-                  OOB URL 추출: {oauthCapabilities.oobUrlExtractionSupported ? '검증됨' : '미지원'}
+                  OOB 추출: {oauthCapabilities.oobUrlExtractionSupported ? '가능' : '미지원'}
                 </span>
-                <span className="pill pill-warning">
-                  agy prompt=consent 고정: {oauthCapabilities.hardcodedPromptConsent ? '예' : '아니오'}
-                </span>
-                <span className="pill pill-warning">
-                  agy login_hint/prompt=none:{' '}
-                  {oauthCapabilities.supportsLoginHintInAgyCli ||
-                  oauthCapabilities.supportsPromptNoneInAgyCli
-                    ? '지원'
-                    : '미지원'}
-                </span>
-              </>
-            )}
-          </div>
+              )}
+            </div>
 
-          {oauthCapabilities && (
-            <div className="list-stack" style={{ gap: 8, marginBottom: 10, fontSize: 12 }}>
-              <div className="notice" style={{ fontSize: 12 }}>
-                <span>
+            {oauthCapabilities && (
+              <div className="list-stack" style={{ gap: 8 }}>
+                <div>
                   <strong>실증 요약 ({oauthCapabilities.osDefaultHttpsProgId ?? 'Windows HTTPS'}):</strong>{' '}
                   {oauthCapabilities.technicalFinding}
-                </span>
-              </div>
-              <div className="oauth-boundary-grid">
-                <div className="oauth-boundary-box">
-                  <strong style={{ fontSize: 12, color: 'var(--fg-success)' }}>
-                    자동 전환 충족 조건
-                  </strong>
-                  <ul className="oauth-boundary-list">
-                    {oauthCapabilities.autoSwitchConditions.map((c, idx) => (
-                      <li key={idx}>{c}</li>
-                    ))}
-                  </ul>
                 </div>
-                <div className="oauth-boundary-box">
-                  <strong style={{ fontSize: 12, color: 'var(--fg-warning)' }}>
-                    사용자 직접 인증이 필요한 조건
-                  </strong>
-                  <ul className="oauth-boundary-list">
-                    {oauthCapabilities.manualInteractionConditions.map((c, idx) => (
-                      <li key={idx}>{c}</li>
-                    ))}
-                  </ul>
+                <div className="oauth-boundary-grid">
+                  <div className="oauth-boundary-box">
+                    <strong style={{ fontSize: 12, color: 'var(--fg-success)' }}>
+                      자동 전환 충족 조건
+                    </strong>
+                    <ul className="oauth-boundary-list">
+                      {oauthCapabilities.autoSwitchConditions.map((c, idx) => (
+                        <li key={idx}>{c}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div className="oauth-boundary-box">
+                    <strong style={{ fontSize: 12, color: 'var(--fg-warning)' }}>
+                      사용자 직접 인증이 필요한 조건
+                    </strong>
+                    <ul className="oauth-boundary-list">
+                      {oauthCapabilities.manualInteractionConditions.map((c, idx) => (
+                        <li key={idx}>{c}</li>
+                      ))}
+                    </ul>
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {capabilities.unsupportedCapabilities.length > 0 && (
-            <div className="list-stack" style={{ gap: 4, fontSize: 12 }}>
-              <strong style={{ fontSize: 12.5 }}>공식 미지원 / 제약 사항:</strong>
-              {capabilities.unsupportedCapabilities.map((item, idx) => (
-                <div key={idx} className="muted row" style={{ alignItems: 'flex-start' }}>
-                  <AlertTriangle size={12} style={{ marginTop: 2, flexShrink: 0 }} />
-                  <span>{item}</span>
-                </div>
-              ))}
-            </div>
-          )}
+            {capabilities.unsupportedCapabilities.length > 0 && (
+              <div className="list-stack" style={{ gap: 4, marginTop: 8 }}>
+                <strong>공식 제약 사항:</strong>
+                {capabilities.unsupportedCapabilities.map((item, idx) => (
+                  <div key={idx} className="muted row" style={{ alignItems: 'flex-start' }}>
+                    <AlertTriangle size={12} style={{ marginTop: 2, flexShrink: 0 }} />
+                    <span>{item}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </InfoDisclosure>
         </div>
       )}
 

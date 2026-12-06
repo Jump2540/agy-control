@@ -30,6 +30,7 @@ import {
   formatRelativeTime,
 } from '../api.js';
 import { AllAccountsQuotaPanel } from './AllAccountsQuotaPanel.js';
+import { InfoDisclosure, QuotaRing, SegmentedControl, quotaToneForPercent } from './UiPrimitives.js';
 
 const RANGE_LABELS: Array<{ id: UsageRange; label: string }> = [
   { id: 'all', label: '전체' },
@@ -37,12 +38,6 @@ const RANGE_LABELS: Array<{ id: UsageRange; label: string }> = [
   { id: '7d', label: '최근 7일' },
   { id: '30d', label: '최근 30일' },
 ];
-
-function quotaSeverity(pct: number): 'ok' | 'warn' | 'danger' {
-  if (pct < 20) return 'danger';
-  if (pct < 50) return 'warn';
-  return 'ok';
-}
 
 export function UsageTab({
   app,
@@ -102,9 +97,9 @@ export function UsageTab({
       <div className="list-stack" style={{ gap: 14 }}>
         <div className="page-header" style={{ marginBottom: 0 }}>
           <div>
-            <h1 className="page-title">계정별 남은 할당량 &amp; 사용량</h1>
+            <h1 className="page-title">계정별 남은 할당량</h1>
             <p className="page-subtitle">
-              모든 계정의 5시간·주간 토큰 잔여량과 리셋 카운트다운을 한 화면에서 비교하고 바로 전환할 수 있습니다.
+              모든 계정의 5시간·주간 한도 및 리셋 시각 비교
             </p>
           </div>
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
@@ -120,21 +115,24 @@ export function UsageTab({
           </div>
         </div>
 
-        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="subtab active"
-            onClick={() => setViewMode('all-accounts')}
-          >
-            전체 계정 잔여량 ({allAccountsQuota?.totalAccounts ?? 0})
-          </button>
-          <button
-            type="button"
-            className="subtab"
-            onClick={() => setViewMode('telemetry')}
-          >
-            현재 계정 · 14일 토큰 통계
-          </button>
+        <div>
+          <SegmentedControl
+            value={viewMode}
+            onChange={setViewMode}
+            options={[
+              {
+                id: 'all-accounts',
+                label: '전체 계정 잔여량',
+                count: allAccountsQuota?.totalAccounts ?? 0,
+                icon: <Gauge size={13} />,
+              },
+              {
+                id: 'telemetry',
+                label: '현재 계정 · 14일 통계',
+                icon: <Activity size={13} />,
+              },
+            ]}
+          />
         </div>
 
         <div key="sub-all" className="view-enter">
@@ -155,21 +153,24 @@ export function UsageTab({
   if (!data) {
     return (
       <div className="list-stack" style={{ gap: 12 }}>
-        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="subtab"
-            onClick={() => setViewMode('all-accounts')}
-          >
-            전체 계정 잔여량 ({allAccountsQuota?.totalAccounts ?? 0})
-          </button>
-          <button
-            type="button"
-            className="subtab active"
-            onClick={() => setViewMode('telemetry')}
-          >
-            현재 계정 · 14일 토큰 통계
-          </button>
+        <div>
+          <SegmentedControl
+            value={viewMode}
+            onChange={setViewMode}
+            options={[
+              {
+                id: 'all-accounts',
+                label: '전체 계정 잔여량',
+                count: allAccountsQuota?.totalAccounts ?? 0,
+                icon: <Gauge size={13} />,
+              },
+              {
+                id: 'telemetry',
+                label: '현재 계정 · 14일 통계',
+                icon: <Activity size={13} />,
+              },
+            ]}
+          />
         </div>
         <div key="sub-tel-empty" className="empty-state view-enter">
           {loading ? '남은 할당량과 사용량 데이터를 불러오는 중...' : '사용량 데이터를 불러오지 못했습니다.'}
@@ -196,9 +197,9 @@ export function UsageTab({
     <div className="list-stack" style={{ gap: 14 }}>
       <div className="page-header" style={{ marginBottom: 0 }}>
         <div>
-          <h1 className="page-title">계정별 남은 할당량 &amp; 사용량</h1>
+          <h1 className="page-title">계정별 남은 할당량</h1>
           <p className="page-subtitle">
-            Antigravity CLI 공식 쿼터(`agy usage`) 기준 모델별 남은 사용량 및 리셋 시각과 세션 누적 토큰·시스템 리소스를 통합 추적합니다.
+            현재 활성 세션 쿼터 · 14일 누적 토큰 &amp; 리소스 통계
           </p>
         </div>
         <div className="row">
@@ -215,27 +216,30 @@ export function UsageTab({
             onClick={onReload}
             disabled={loading}
           >
-            <RefreshCw size={13} />
+            <RefreshCw size={13} className={loading ? 'spin' : undefined} />
             새로고침
           </button>
         </div>
       </div>
 
-      <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-        <button
-          type="button"
-          className="subtab"
-          onClick={() => setViewMode('all-accounts')}
-        >
-          전체 계정 잔여량 ({allAccountsQuota?.totalAccounts ?? 0})
-        </button>
-        <button
-          type="button"
-          className="subtab active"
-          onClick={() => setViewMode('telemetry')}
-        >
-          현재 계정 · 14일 토큰 통계
-        </button>
+      <div>
+        <SegmentedControl
+          value={viewMode}
+          onChange={setViewMode}
+          options={[
+            {
+              id: 'all-accounts',
+              label: '전체 계정 잔여량',
+              count: allAccountsQuota?.totalAccounts ?? 0,
+              icon: <Gauge size={13} />,
+            },
+            {
+              id: 'telemetry',
+              label: '현재 계정 · 14일 통계',
+              icon: <Activity size={13} />,
+            },
+          ]}
+        />
       </div>
 
       {/* Live Antigravity Remaining Quota Section */}
@@ -243,7 +247,7 @@ export function UsageTab({
         <div className="item-title-row" style={{ marginBottom: 10 }}>
           <div className="row">
             <Gauge size={16} />
-            <strong>Antigravity 실시간 남은 사용량 (계정 할당량)</strong>
+            <strong>현재 세션 실시간 쿼터</strong>
             {quota?.available ? (
               <span
                 className={`pill ${
@@ -255,29 +259,27 @@ export function UsageTab({
                 }`}
               >
                 {quota.source === 'agy-cli'
-                  ? 'agy CLI 실시간'
+                  ? '실시간'
                   : quota.source === 'statusline'
-                    ? 'statusLine 스냅샷'
+                    ? 'statusLine'
                     : quota.stale
-                      ? '캐시 (갱신 권장)'
-                      : '캐시 (1분 이내)'}
+                      ? '캐시'
+                      : '최신'}
               </span>
             ) : (
-              <span className="pill pill-warning">조회 미연결</span>
+              <span className="pill pill-warning">미연결</span>
             )}
             {quota?.planTier && (
               <span className="pill pill-info">{quota.planTier}</span>
             )}
-            {accounts?.activeSession && (
-              <span className="pill mono" title="계정 간 데이터 혼용 방지를 위해 현재 검증된 활성 계정 기준으로만 기록됩니다.">
-                계정: {accounts.activeSession.email ?? '미확인'}
-              </span>
+            {accounts?.activeSession?.email && (
+              <span className="pill mono">{accounts.activeSession.email}</span>
             )}
           </div>
           <div className="row">
             {quota?.fetchedAt && (
               <span className="muted" style={{ fontSize: 11 }}>
-                조회: {formatRelativeTime(quota.fetchedAt)}
+                {formatRelativeTime(quota.fetchedAt)}
               </span>
             )}
             <button
@@ -285,21 +287,20 @@ export function UsageTab({
               onClick={onRefreshQuota}
               disabled={refreshingQuota}
             >
-              <RefreshCw size={12} />
-              {refreshingQuota ? '조회 중...' : '실시간 쿼터 갱신'}
+              <RefreshCw
+                size={12}
+                className={refreshingQuota ? 'spin' : undefined}
+              />
+              {refreshingQuota ? '조회 중...' : '쿼터 갱신'}
             </button>
           </div>
         </div>
 
         {!quota || !quota.available || quota.groups.length === 0 ? (
           <div className="notice warning">
-            <div>
-              <strong>남은 할당량을 불러오지 못했습니다.</strong>
-            </div>
-            <div style={{ marginTop: 4 }}>
-              {quota?.error ||
-                'Antigravity CLI (`agy`) 설치 및 로그인 상태를 확인한 뒤 "실시간 쿼터 갱신"을 눌러주세요.'}
-            </div>
+            <strong>남은 할당량을 불러오지 못했습니다.</strong>{' '}
+            {quota?.error ||
+              'Antigravity CLI (`agy`) 로그인 상태를 확인한 뒤 "쿼터 갱신"을 눌러주세요.'}
           </div>
         ) : (
           <div className="list-stack" style={{ gap: 12 }}>
@@ -316,80 +317,46 @@ export function UsageTab({
                   }}
                 >
                   <strong style={{ fontSize: 13 }}>{group.name}</strong>
-                  {group.description && (
-                    <span className="muted" style={{ fontSize: 11 }}>
-                      {group.description}
-                    </span>
-                  )}
                 </div>
 
                 <div className="quota-grid">
                   {group.buckets.map((bucket) => {
-                    const sev = quotaSeverity(bucket.remainingPercent);
-                    const barCls =
-                      sev === 'danger'
-                        ? 'progress-fill danger'
-                        : sev === 'warn'
-                          ? 'progress-fill warn'
-                          : 'progress-fill success';
-                    const pillCls =
-                      sev === 'danger'
-                        ? 'pill pill-danger'
-                        : sev === 'warn'
-                          ? 'pill pill-warning'
-                          : 'pill pill-success';
+                    const tone = quotaToneForPercent(bucket.remainingPercent);
 
                     return (
                       <div key={bucket.id} className="quota-bucket-card">
-                        <div className="item-title-row">
-                          <span style={{ fontWeight: 600, fontSize: 12 }}>
-                            {formatQuotaWindowLabel(bucket)}
-                          </span>
-                          <span className={`mono ${pillCls}`}>
-                            {bucket.window || bucket.id}
-                          </span>
-                        </div>
-
-                        <div className="quota-pct-row">
-                          <span className={`quota-pct-value ${sev}`}>
-                            {bucket.remainingPercent}%
-                          </span>
-                          <span className="muted" style={{ fontSize: 11 }}>
-                            남음 (총 100%)
-                          </span>
-                        </div>
-
-                        <div className="progress-track" style={{ height: 8 }}>
-                          <div
-                            className={barCls}
-                            style={{ width: `${bucket.remainingPercent}%` }}
+                        <div className="row" style={{ gap: 12, alignItems: 'center' }}>
+                          <QuotaRing
+                            percent={bucket.remainingPercent}
+                            size={56}
+                            strokeWidth={5.5}
+                            tone={tone}
                           />
-                        </div>
-
-                        <div
-                          className="row"
-                          style={{
-                            justifyContent: 'space-between',
-                            fontSize: 11,
-                          }}
-                        >
-                          <span
-                            className="row"
-                            style={{ gap: 4, color: 'var(--fg-secondary)' }}
-                          >
-                            <Clock size={11} />
-                            {formatQuotaCountdown(bucket.resetTime)}
-                          </span>
-                          <span className="mono muted">
-                            {formatQuotaResetLocal(bucket.resetTime)}
-                          </span>
-                        </div>
-
-                        {bucket.description && (
-                          <div className="muted" style={{ fontSize: 11 }}>
-                            {bucket.description}
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
+                              <span style={{ fontWeight: 600, fontSize: 13 }}>
+                                {formatQuotaWindowLabel(bucket)}
+                              </span>
+                              <span className="pill mono">{bucket.window || bucket.id}</span>
+                            </div>
+                            <div
+                              className="row muted"
+                              style={{
+                                justifyContent: 'space-between',
+                                fontSize: 11,
+                                marginTop: 6,
+                              }}
+                            >
+                              <span className="row" style={{ gap: 4 }}>
+                                <Clock size={11} />
+                                {formatQuotaCountdown(bucket.resetTime)}
+                              </span>
+                              <span className="mono">
+                                {formatQuotaResetLocal(bucket.resetTime)}
+                              </span>
+                            </div>
                           </div>
-                        )}
+                        </div>
                       </div>
                     );
                   })}
@@ -398,27 +365,24 @@ export function UsageTab({
             ))}
 
             {quota.description && (
-              <div className="muted" style={{ fontSize: 11, lineHeight: 1.45 }}>
+              <InfoDisclosure label="모델 그룹 쿼터 산정 기준">
                 {quota.description}
-              </div>
+              </InfoDisclosure>
             )}
           </div>
         )}
       </div>
 
       {/* Time range filter for local session telemetry */}
-      <div className="row">
-        {RANGE_LABELS.map((item) => (
-          <button
-            key={item.id}
-            className={`subtab ${range === item.id ? 'active' : ''}`}
-            onClick={() => onChangeRange(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
-        <span className="muted" style={{ marginLeft: 'auto', fontSize: 11 }}>
-          스캔된 세션 {data.sessionsScanned}개 · 업데이트 {formatRelativeTime(data.generatedAt)}
+      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+        <SegmentedControl
+          size="sm"
+          value={range}
+          onChange={onChangeRange}
+          options={RANGE_LABELS}
+        />
+        <span className="muted" style={{ fontSize: 11 }}>
+          세션 {data.sessionsScanned}개 · {formatRelativeTime(data.generatedAt)}
         </span>
       </div>
 
@@ -426,46 +390,54 @@ export function UsageTab({
       <div className="grid-cards">
         <div className="card">
           <div className="kpi-label">
-            <span>총 처리 토큰 (누적)</span>
-            <Zap size={14} />
+            <span>총 처리 토큰</span>
+            <span className="kpi-icon-box">
+              <Zap size={13} />
+            </span>
           </div>
           <div className="kpi-value">
             {formatCompactTokens(data.totals.totalTokens)}
           </div>
           <div className="kpi-meta">
-            신규 입력 {formatCompactTokens(data.totals.inputTokens)} · 출력{' '}
+            입력 {formatCompactTokens(data.totals.inputTokens)} · 출력{' '}
             {formatCompactTokens(data.totals.outputTokens)}
           </div>
         </div>
 
         <div className="card">
           <div className="kpi-label">
-            <span>프롬프트 캐시 적중률</span>
-            <Activity size={14} />
+            <span>캐시 적중률</span>
+            <span className="kpi-icon-box">
+              <Activity size={13} />
+            </span>
           </div>
           <div className="kpi-value">{data.totals.cacheHitRatio}%</div>
           <div className="kpi-meta">
-            캐시 읽기 {formatCompactTokens(data.totals.cacheReadTokens)} 토큰
+            캐시 {formatCompactTokens(data.totals.cacheReadTokens)}
           </div>
         </div>
 
         <div className="card">
           <div className="kpi-label">
-            <span>AI 응답 턴 · 도구 호출</span>
-            <Wrench size={14} />
+            <span>응답 턴 · 도구</span>
+            <span className="kpi-icon-box">
+              <Wrench size={13} />
+            </span>
           </div>
           <div className="kpi-value">
             {data.totals.turns.toLocaleString()}
           </div>
           <div className="kpi-meta">
-            도구 호출 {data.totals.toolCalls.toLocaleString()}회
+            도구 {data.totals.toolCalls.toLocaleString()}회
           </div>
         </div>
 
         <div className="card">
           <div className="kpi-label">
-            <span>데이터 용량 · 시스템 RAM</span>
-            <HardDrive size={14} />
+            <span>데이터 · RAM</span>
+            <span className="kpi-icon-box">
+              <HardDrive size={13} />
+            </span>
           </div>
           <div className="kpi-value">
             {formatBytes(data.storage.totalAppDataBytes)}
