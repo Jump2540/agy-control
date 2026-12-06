@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Bell,
   Check,
   Copy,
   Download,
@@ -41,6 +42,12 @@ import {
   setAutoUpdateEnabled,
   setConfiguredGithubRepo,
 } from '../updater.js';
+import {
+  type AppNotificationPermission,
+  type AppNotificationPrefs,
+  isNativeAndroidNotifications,
+  openOsNotificationSettings,
+} from '../notifications.js';
 import { CopyField, Modal } from './UiPrimitives.js';
 
 export function IntegrationsTab({
@@ -53,6 +60,13 @@ export function IntegrationsTab({
   updateProgress,
   onCheckUpdate,
   onInstallUpdate,
+  notifPrefs,
+  notifPermission,
+  unreadNotifCount,
+  onUpdateNotifPrefs,
+  onRequestNotifPermission,
+  onTestNotification,
+  onOpenNotifCenter,
   onReload,
   onToast,
 }: {
@@ -65,6 +79,13 @@ export function IntegrationsTab({
   updateProgress?: { phase: string; progress?: number; message?: string } | null;
   onCheckUpdate?: (repo?: string) => void;
   onInstallUpdate?: () => void;
+  notifPrefs?: AppNotificationPrefs;
+  notifPermission?: AppNotificationPermission;
+  unreadNotifCount?: number;
+  onUpdateNotifPrefs?: (patch: Partial<AppNotificationPrefs>) => void;
+  onRequestNotifPermission?: () => void;
+  onTestNotification?: () => void;
+  onOpenNotifCenter?: () => void;
   onReload: () => void;
   onToast: (kind: 'info' | 'success' | 'error', msg: string) => void;
 }) {
@@ -294,6 +315,193 @@ const unsubscribe = agy.subscribeEvents((ev) => {
           새로고침
         </button>
       </div>
+
+      {/* Mobile & Web App Notifications Card */}
+      {notifPrefs && onUpdateNotifPrefs && (
+        <div className="card">
+          <div className="item-title-row" style={{ marginBottom: 10 }}>
+            <div className="row" style={{ gap: 6 }}>
+              <Bell size={15} />
+              <strong>작업 · 시스템 푸시 알림</strong>
+            </div>
+            <span
+              className={`pill ${
+                notifPermission === 'granted'
+                  ? 'pill-success'
+                  : notifPermission === 'denied'
+                    ? 'pill-danger'
+                    : 'pill-warning'
+              }`}
+            >
+              {notifPermission === 'granted'
+                ? 'OS 권한 허용됨'
+                : notifPermission === 'denied'
+                  ? 'OS 권한 차단됨'
+                  : notifPermission === 'unsupported'
+                    ? '미지원 환경'
+                    : '권한 요청 전'}
+            </span>
+          </div>
+
+          <div className="list-stack" style={{ gap: 10 }}>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              {notifPermission !== 'granted' && notifPermission !== 'unsupported' && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => onRequestNotifPermission?.()}
+                >
+                  <Bell size={12} />
+                  알림 권한 허용하기
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onTestNotification?.()}
+              >
+                <Send size={12} />
+                테스트 알림 보내기
+              </button>
+              {onOpenNotifCenter && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={onOpenNotifCenter}
+                >
+                  알림 내역{unreadNotifCount ? ` (${unreadNotifCount})` : ''}
+                </button>
+              )}
+              {isNativeAndroidNotifications() && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => {
+                    if (!openOsNotificationSettings()) {
+                      onToast('info', 'Android 알림 설정에서만 열 수 있습니다.');
+                    }
+                  }}
+                >
+                  OS 알림 설정
+                </button>
+              )}
+            </div>
+
+            <div className="v6-notif-toggle-grid">
+              <label className="v6-notif-toggle">
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.enabled}
+                  onChange={(e) =>
+                    onUpdateNotifPrefs({ enabled: e.target.checked })
+                  }
+                />
+                <span>앱 알림 전체 활성화</span>
+              </label>
+
+              {appInfo.isNativeAndroid && (
+                <label className="v6-notif-toggle">
+                  <input
+                    type="checkbox"
+                    checked={notifPrefs.backgroundServiceEnabled}
+                    disabled={!notifPrefs.enabled}
+                    onChange={(e) =>
+                      onUpdateNotifPrefs({
+                        backgroundServiceEnabled: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>백그라운드 상시 감지 서비스</span>
+                </label>
+              )}
+
+              <label className="v6-notif-toggle">
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.taskCompleted}
+                  disabled={!notifPrefs.enabled}
+                  onChange={(e) =>
+                    onUpdateNotifPrefs({ taskCompleted: e.target.checked })
+                  }
+                />
+                <span>작업 완료 · 응답 도착</span>
+              </label>
+
+              <label className="v6-notif-toggle">
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.queueUpdates}
+                  disabled={!notifPrefs.enabled}
+                  onChange={(e) =>
+                    onUpdateNotifPrefs({ queueUpdates: e.target.checked })
+                  }
+                />
+                <span>대기열 전송 · 실패 알림</span>
+              </label>
+
+              <label className="v6-notif-toggle">
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.accountAlerts}
+                  disabled={!notifPrefs.enabled}
+                  onChange={(e) =>
+                    onUpdateNotifPrefs({ accountAlerts: e.target.checked })
+                  }
+                />
+                <span>계정 인증 만료 · 할당량 20% 이하</span>
+              </label>
+
+              <label className="v6-notif-toggle">
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.systemAlerts}
+                  disabled={!notifPrefs.enabled}
+                  onChange={(e) =>
+                    onUpdateNotifPrefs({ systemAlerts: e.target.checked })
+                  }
+                />
+                <span>워커 · 앱 업데이트 알림</span>
+              </label>
+
+              <label className="v6-notif-toggle">
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.onlyWhenInactive}
+                  disabled={!notifPrefs.enabled}
+                  onChange={(e) =>
+                    onUpdateNotifPrefs({ onlyWhenInactive: e.target.checked })
+                  }
+                />
+                <span>현재 보고 있는 대화는 배너 생략</span>
+              </label>
+
+              <label className="v6-notif-toggle">
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.sound}
+                  disabled={!notifPrefs.enabled}
+                  onChange={(e) =>
+                    onUpdateNotifPrefs({ sound: e.target.checked })
+                  }
+                />
+                <span>소리</span>
+              </label>
+
+              <label className="v6-notif-toggle">
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.vibrate}
+                  disabled={!notifPrefs.enabled}
+                  onChange={(e) =>
+                    onUpdateNotifPrefs({ vibrate: e.target.checked })
+                  }
+                />
+                <span>진동</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Android APK & GitHub Auto-Update Card */}
       <div className="card">

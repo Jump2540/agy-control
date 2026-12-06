@@ -1848,6 +1848,50 @@ test('Durable conversation message queue supports enqueue, reorder, edit, pause/
     );
     assert.equal(badUpRes.ok, false);
 
+    // 4e. Brain watcher emits conversation.completed when assistant step finishes on disk (offline LS mode)
+    const prevCfgCompleted = engine.api.isConfigured;
+    engine.api.isConfigured = () => false;
+    try {
+      const seenCompleted = new Promise<{ ok: boolean; preview?: string }>(
+        (resolve) => {
+          const unsub = engine.onEvent((ev) => {
+            if (
+              ev.type === 'conversation.completed' &&
+              ev.payload?.conversationId === cid
+            ) {
+              unsub();
+              resolve({
+                ok: true,
+                preview:
+                  typeof ev.payload?.preview === 'string'
+                    ? ev.payload.preview
+                    : undefined,
+              });
+            }
+          });
+          setTimeout(() => {
+            unsub();
+            resolve({ ok: false });
+          }, 2500);
+        },
+      );
+      await fs.appendFile(
+        path.join(txDir, 'transcript.jsonl'),
+        `${JSON.stringify({
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          created_at: new Date().toISOString(),
+          content: '백그라운드 완료 알림 검증 응답',
+        })}\n`,
+        'utf8',
+      );
+      const completedEv = await seenCompleted;
+      assert.equal(completedEv.ok, true);
+      assert.ok(completedEv.preview?.includes('백그라운드 완료 알림 검증'));
+    } finally {
+      engine.api.isConfigured = prevCfgCompleted;
+    }
+
     // 5. Delete remaining item
     const delRes = await fetch(
       `${gw.baseUrl}/api/v1/conversations/${cid}/queue/${body1.item.id}`,

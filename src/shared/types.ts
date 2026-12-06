@@ -493,6 +493,7 @@ export interface ProjectsAndSettingsData {
 export type AgyEventType =
   | 'conversation.created'
   | 'conversation.updated'
+  | 'conversation.completed'
   | 'conversation.deleted'
   | 'conversation.queue_updated'
   | 'batch.dispatched'

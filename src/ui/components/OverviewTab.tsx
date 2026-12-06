@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowRightLeft,
   ArrowUp,
+  Bell,
   Bot,
   ChevronDown,
   ChevronUp,
@@ -15,6 +16,7 @@ import {
   Server,
   Sparkles,
   Wrench,
+  X,
 } from 'lucide-react';
 import type {
   AccountQuotaData,
@@ -28,6 +30,7 @@ import {
   formatQuotaCountdown,
   formatQuotaWindowLabel,
 } from '../../shared/quota-utils.js';
+import type { AppNotificationPermission } from '../notifications.js';
 import { formatBytes } from '../api.js';
 import { triggerHaptic } from '../feedback.js';
 import { LiveTaskCard } from './LiveTaskCard.js';
@@ -46,6 +49,10 @@ export function OverviewTab({
   onNavigate,
   onOpenConversation,
   onQuickPrompt,
+  notifPermission,
+  notifPromptDismissed,
+  onEnableNotifications,
+  onDismissNotifPrompt,
 }: {
   overview: SystemOverview | null;
   quota?: AccountQuotaData | null;
@@ -59,6 +66,10 @@ export function OverviewTab({
   onNavigate: (tab: TabId) => void;
   onOpenConversation?: (conv: ConversationItem) => void;
   onQuickPrompt: (prompt: string, model: string) => Promise<void> | void;
+  notifPermission?: AppNotificationPermission;
+  notifPromptDismissed?: boolean;
+  onEnableNotifications?: () => void;
+  onDismissNotifPrompt?: () => void;
 }) {
   const [prompt, setPrompt] = useState('');
   const [modelTier, setModelTier] = useState('flash');
@@ -263,6 +274,40 @@ export function OverviewTab({
             )}
           </button>
         </div>
+
+        {/* Opt-in App Notifications Banner when OS permission hasn't been granted yet */}
+        {notifPermission === 'default' &&
+          !notifPromptDismissed &&
+          onEnableNotifications && (
+            <div className="v6-notif-banner">
+              <div className="row" style={{ gap: 8, minWidth: 0, flex: 1 }}>
+                <Bell size={14} style={{ flexShrink: 0 }} />
+                <span className="line-clamp-1" style={{ fontSize: 12.5 }}>
+                  작업 완료·대기열 전송 푸시 알림 켜기
+                </span>
+              </div>
+              <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={onEnableNotifications}
+                >
+                  알림 켜기
+                </button>
+                {onDismissNotifPrompt && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={onDismissNotifPrompt}
+                    aria-label="나중에"
+                    title="나중에"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
         {/* Active Live Task Progress Card on Home (click to jump into chat) */}
         {activeTaskConv?.liveTask && (

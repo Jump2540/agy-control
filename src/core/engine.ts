@@ -328,6 +328,8 @@ export class AgyControlEngine {
   private lastObservedSessionKey: string | null = null;
   private lastObservedLanKey: string | null = null;
   private lastObservedConvSig: string | null = null;
+  private readonly lastObservedRunStates = new Map<string, string>();
+  private readonly lastCompletedStepByCid = new Map<string, number>();
   private hostSweepInFlight = false;
   private queueSweepInFlight = false;
   private readonly queueDispatchInFlight = new Set<string>();
@@ -1089,7 +1091,14 @@ export class AgyControlEngine {
         dispatched.ok
           ? `대기열 메시지 전송 완료 (${finalQueue.items.length}개 남음)`
           : `대기열 메시지 전송 실패: ${dispatched.error || '오류'}`,
-        { conversationId, queue: finalQueue },
+        {
+          conversationId,
+          queue: finalQueue,
+          dispatchedOk: dispatched.ok,
+          dispatchedError: dispatched.error ?? null,
+          dispatchedPreview: claimed.message.slice(0, 80),
+          remainingCount: finalQueue.items.length,
+        },
         paths,
       );
 
@@ -3363,6 +3372,29 @@ export class AgyControlEngine {
           const nextConvSig = convList.conversations
             .map((c) => `${c.id}:${c.runState}:${c.updateTime}`)
             .join('|');
+          for (const c of convList.conversations) {
+            const prevRunState = this.lastObservedRunStates.get(c.id);
+            if (
+              prevRunState === 'RUN_STATE_RUNNING' &&
+              c.runState !== 'RUN_STATE_RUNNING'
+            ) {
+              const title = c.title || c.summary || c.id.slice(0, 8);
+              await this.emitEvent(
+                'conversation.completed',
+                'host-monitor',
+                `작업 완료: ${title}`,
+                {
+                  conversationId: c.id,
+                  title,
+                  previousRunState: prevRunState,
+                  runState: c.runState,
+                  completedAt: new Date().toISOString(),
+                },
+                paths,
+              ).catch(() => undefined);
+            }
+            this.lastObservedRunStates.set(c.id, c.runState);
+          }
           if (
             this.lastObservedConvSig !== null &&
             nextConvSig !== this.lastObservedConvSig
@@ -3379,7 +3411,13 @@ export class AgyControlEngine {
               changed
                 ? `대화 상태 변경 감지: ${changed.title || changed.id.slice(0, 8)}`
                 : '대화 목록 변경 감지',
-              changed ? { conversationId: changed.id } : {},
+              changed
+                ? {
+                    conversationId: changed.id,
+                    title: changed.title || changed.summary || '',
+                    runState: changed.runState,
+                  }
+                : {},
               paths,
             ).catch(() => undefined);
           }
@@ -3423,14 +3461,69 @@ export class AgyControlEngine {
           if (existing) clearTimeout(existing);
           const timer = setTimeout(() => {
             this.brainWatchDebounce.delete(cid);
-            void this.emitEvent(
-              'conversation.updated',
-              'brain-watcher',
-              `대화 실시간 변경 감지: ${cid.slice(0, 8)}`,
-              { conversationId: cid, file: rel.replace(/\\/g, '/') },
-              paths,
-            ).catch(() => undefined);
-            void this.drainConversationQueue(cid).catch(() => undefined);
+            void (async () => {
+              await this.emitEvent(
+                'conversation.updated',
+                'brain-watcher',
+                `대화 실시간 변경 감지: ${cid.slice(0, 8)}`,
+                { conversationId: cid, file: rel.replace(/\\/g, '/') },
+                paths,
+              ).catch(() => undefined);
+              if (leaf === 'transcript.jsonl' && !this.api.isConfigured()) {
+                try {
+                  const txPath = path.join(brainDir, cid, '.system_generated', 'logs', 'transcript.jsonl');
+                  const fh = await fs.open(txPath, 'r');
+                  try {
+                    const st = await fh.stat();
+                    const readLen = Math.min(st.size, 8192);
+                    if (readLen > 0) {
+                      const buf = Buffer.alloc(readLen);
+                      await fh.read(buf, 0, readLen, st.size - readLen);
+                      const lines = buf.toString('utf8').split(/\r?\n/).filter((l) => l.trim());
+                      const lastLine = lines[lines.length - 1];
+                      if (lastLine) {
+                        const parsed = JSON.parse(lastLine) as {
+                          type?: string;
+                          step_index?: number;
+                          content?: string;
+                        };
+                        const stepIdx = typeof parsed.step_index === 'number' ? parsed.step_index : -1;
+                        if (
+                          parsed.type === 'PLANNER_RESPONSE' &&
+                          stepIdx > (this.lastCompletedStepByCid.get(cid) ?? -1)
+                        ) {
+                          this.lastCompletedStepByCid.set(cid, stepIdx);
+                          const preview = (parsed.content || '')
+                            .replace(/<[^>]+>/g, ' ')
+                            .replace(/\s+/g, ' ')
+                            .trim()
+                            .slice(0, 100);
+                          await this.emitEvent(
+                            'conversation.completed',
+                            'brain-watcher',
+                            preview
+                              ? `응답 도착: ${preview}`
+                              : `작업 응답 도착 (${cid.slice(0, 8)})`,
+                            {
+                              conversationId: cid,
+                              preview,
+                              stepIndex: stepIdx,
+                              completedAt: new Date().toISOString(),
+                            },
+                            paths,
+                          ).catch(() => undefined);
+                        }
+                      }
+                    }
+                  } finally {
+                    await fh.close();
+                  }
+                } catch {
+                  // Ignore partial transcript reads
+                }
+              }
+              await this.drainConversationQueue(cid).catch(() => undefined);
+            })();
           }, 260);
           timer.unref?.();
           this.brainWatchDebounce.set(cid, timer);

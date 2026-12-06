@@ -1,9 +1,12 @@
 package com.agycontrol.app;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -31,6 +34,7 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -66,8 +70,10 @@ public class MainActivity extends AppCompatActivity {
     private volatile boolean lastNetworkAvailable = true;
     private volatile String lastNetworkTransport = "unknown";
     private volatile String pendingDeepLinkUri = null;
+    private volatile String pendingNavTargetJson = null;
     private ValueCallback<Uri[]> filePathCallback = null;
     private ActivityResultLauncher<Intent> fileChooserLauncher = null;
+    private ActivityResultLauncher<String> notificationPermissionLauncher = null;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -111,6 +117,16 @@ public class MainActivity extends AppCompatActivity {
         webView.setHapticFeedbackEnabled(true);
 
         webView.addJavascriptInterface(new AgyUpdaterBridge(), "AgyAndroid");
+        AgyNotifier.ensureChannels(this);
+        notificationPermissionLauncher = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(),
+                granted -> {
+                    emitNotificationPermissionResult(Boolean.TRUE.equals(granted));
+                    if (Boolean.TRUE.equals(granted)) {
+                        AgyNotifier.syncMonitorService(MainActivity.this);
+                    }
+                }
+        );
         fileChooserLauncher = registerForActivityResult(
                 new ActivityResultContracts.StartActivityForResult(),
                 result -> {
@@ -210,6 +226,7 @@ public class MainActivity extends AppCompatActivity {
         });
 
         captureDeepLinkFromIntent(getIntent());
+        captureNotificationNavFromIntent(getIntent());
         registerNetworkMonitor();
         webView.loadUrl(APP_INDEX_URL);
     }
@@ -219,6 +236,43 @@ public class MainActivity extends AppCompatActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         captureDeepLinkFromIntent(intent);
+        captureNotificationNavFromIntent(intent);
+    }
+
+    private void captureNotificationNavFromIntent(Intent intent) {
+        if (intent == null) return;
+        String conv = intent.getStringExtra(AgyNotifier.EXTRA_NAV_CONV);
+        String tab = intent.getStringExtra(AgyNotifier.EXTRA_NAV_TAB);
+        if ((conv == null || conv.isEmpty()) && (tab == null || tab.isEmpty())) return;
+        intent.removeExtra(AgyNotifier.EXTRA_NAV_CONV);
+        intent.removeExtra(AgyNotifier.EXTRA_NAV_TAB);
+        try {
+            JSONObject obj = new JSONObject();
+            if (conv != null && !conv.isEmpty()) obj.put("conversationId", conv);
+            if (tab != null && !tab.isEmpty()) obj.put("tab", tab);
+            String payload = obj.toString();
+            pendingNavTargetJson = payload;
+            runOnUiThread(() -> {
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('agy:navigate', { detail: " + payload + " }));",
+                            null
+                    );
+                }
+            });
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void emitNotificationPermissionResult(boolean granted) {
+        runOnUiThread(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('agy:android-notif-permission', { detail: { granted: " + granted + " } }));",
+                        null
+                );
+            }
+        });
     }
 
     private void captureDeepLinkFromIntent(Intent intent) {
@@ -250,6 +304,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        AgyNotifier.appInForeground = true;
         if (waitingInstallPermission && pendingInstallApk != null) {
             waitingInstallPermission = false;
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O
@@ -259,6 +314,12 @@ public class MainActivity extends AppCompatActivity {
                 emitUpdaterEvent("error", 0, "앱 설치 권한이 거부되어 업데이트를 진행할 수 없습니다.");
             }
         }
+    }
+
+    @Override
+    protected void onPause() {
+        AgyNotifier.appInForeground = false;
+        super.onPause();
     }
 
     @Override
@@ -554,6 +615,89 @@ public class MainActivity extends AppCompatActivity {
             String uri = pendingDeepLinkUri;
             pendingDeepLinkUri = null;
             return uri != null ? uri : "";
+        }
+
+        @JavascriptInterface
+        public String consumePendingNavTarget() {
+            String payload = pendingNavTargetJson;
+            pendingNavTargetJson = null;
+            return payload != null ? payload : "";
+        }
+
+        @JavascriptInterface
+        public String getNotificationStatus() {
+            try {
+                SharedPreferences p = AgyNotifier.prefs(MainActivity.this);
+                boolean granted = AgyNotifier.hasPermission(MainActivity.this);
+                JSONObject res = new JSONObject();
+                res.put("supported", true);
+                res.put("granted", granted);
+                res.put("sdkInt", Build.VERSION.SDK_INT);
+                res.put("enabled", p.getBoolean(AgyNotifier.KEY_ENABLED, true));
+                res.put("backgroundServiceEnabled", p.getBoolean(AgyNotifier.KEY_BG_SERVICE, true));
+                res.put("taskCompleted", p.getBoolean(AgyNotifier.KEY_TASK_COMPLETED, true));
+                res.put("queueUpdates", p.getBoolean(AgyNotifier.KEY_QUEUE_UPDATES, true));
+                res.put("accountAlerts", p.getBoolean(AgyNotifier.KEY_ACCOUNT_ALERTS, true));
+                res.put("systemAlerts", p.getBoolean(AgyNotifier.KEY_SYSTEM_ALERTS, true));
+                res.put("sound", p.getBoolean(AgyNotifier.KEY_SOUND, true));
+                res.put("vibrate", p.getBoolean(AgyNotifier.KEY_VIBRATE, true));
+                return res.toString();
+            } catch (Exception err) {
+                return "{\"supported\":true,\"granted\":false}";
+            }
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.POST_NOTIFICATIONS)
+                        == PackageManager.PERMISSION_GRANTED) {
+                    emitNotificationPermissionResult(true);
+                    AgyNotifier.syncMonitorService(MainActivity.this);
+                } else if (notificationPermissionLauncher != null) {
+                    runOnUiThread(() -> notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS));
+                }
+            } else {
+                emitNotificationPermissionResult(true);
+                AgyNotifier.syncMonitorService(MainActivity.this);
+            }
+        }
+
+        @JavascriptInterface
+        public void openNotificationSettings() {
+            try {
+                Intent settingsIntent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(settingsIntent);
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public void configureNotifications(String configJson) {
+            if (configJson == null || configJson.isEmpty()) return;
+            AgyNotifier.updateConfigAndSyncService(MainActivity.this, configJson);
+        }
+
+        @JavascriptInterface
+        public void notify(
+                String title,
+                String body,
+                String kind,
+                String conversationId,
+                String tab,
+                String dedupeKey
+        ) {
+            AgyNotifier.showNotification(
+                    MainActivity.this,
+                    kind != null ? kind : "task",
+                    title != null ? title : "AGY Control",
+                    body != null ? body : "",
+                    conversationId,
+                    tab,
+                    dedupeKey
+            );
         }
 
         @JavascriptInterface

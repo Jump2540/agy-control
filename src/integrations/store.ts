@@ -16,6 +16,7 @@ import type {
 export const ALL_EVENT_TYPES: AgyEventType[] = [
   'conversation.created',
   'conversation.updated',
+  'conversation.completed',
   'conversation.deleted',
   'conversation.queue_updated',
   'batch.dispatched',
