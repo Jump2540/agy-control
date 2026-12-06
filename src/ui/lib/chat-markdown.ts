@@ -32,6 +32,37 @@ export interface SourceLinkItem {
   subtitle?: string;
 }
 
+export interface MetricCardItem {
+  label: string;
+  value: string;
+  delta?: string;
+  tone?: 'ok' | 'warn' | 'err' | 'muted';
+}
+
+export interface ProgressBarItem {
+  label: string;
+  percent: number;
+  valueText?: string;
+}
+
+export interface TimelineStepItem {
+  title: string;
+  subtitle?: string;
+  status: 'done' | 'active' | 'pending' | 'err';
+}
+
+export interface ChartDataPoint {
+  label: string;
+  value: number;
+}
+
+export interface FileArtifactItem {
+  name: string;
+  meta?: string;
+  href?: string;
+  path?: string;
+}
+
 export type MarkdownBlock =
   | { type: 'heading'; level: 1 | 2 | 3 | 4; children: InlineNode[] }
   | { type: 'paragraph'; children: InlineNode[] }
@@ -57,6 +88,26 @@ export type MarkdownBlock =
       defaultOpen?: boolean;
     }
   | { type: 'sources'; items: SourceLinkItem[] }
+  | { type: 'metrics'; items: MetricCardItem[] }
+  | { type: 'progress'; title?: string; items: ProgressBarItem[] }
+  | { type: 'timeline'; items: TimelineStepItem[] }
+  | {
+      type: 'chart';
+      title?: string;
+      total?: string;
+      mode: 'line' | 'bar';
+      points: ChartDataPoint[];
+    }
+  | {
+      type: 'donut';
+      title?: string;
+      center?: string;
+      items: ChartDataPoint[];
+    }
+  | { type: 'file'; items: FileArtifactItem[] }
+  | { type: 'doc'; title: string; body: string }
+  | { type: 'followups'; items: string[] }
+  | { type: 'widget'; title: string; path: string }
   | { type: 'math'; tex: string }
   | { type: 'hr' };
 
@@ -66,7 +117,8 @@ export type CodeTokenKind =
   | 'str'
   | 'comment'
   | 'num'
-  | 'prompt';
+  | 'prompt'
+  | 'err';
 
 export interface CodeToken {
   kind: CodeTokenKind;
@@ -720,6 +772,368 @@ export function inlineNodesToPlainText(nodes: InlineNode[]): string {
     .join('');
 }
 
+function tryParseJson(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+}
+
+function inferMetricTone(
+  delta?: string,
+  explicit?: unknown,
+): 'ok' | 'warn' | 'err' | 'muted' {
+  if (
+    explicit === 'ok' ||
+    explicit === 'warn' ||
+    explicit === 'err' ||
+    explicit === 'muted'
+  ) {
+    return explicit;
+  }
+  const d = (delta || '').trim();
+  if (!d) return 'muted';
+  if (/^(?:\+|✓|PASS|OK|성공|완료)/i.test(d) || d.includes('통과')) return 'ok';
+  if (/^(?:!|주의|WARN)/i.test(d)) return 'warn';
+  if (/^(?:✗|FAIL|ERR|실패|오류)/i.test(d) || /^-\d/.test(d)) return 'err';
+  return 'muted';
+}
+
+function tryParseStructuredBlock(
+  langSlug: string,
+  code: string,
+): MarkdownBlock | null {
+  const lang = langSlug.trim().toLowerCase();
+  const nonEmptyLines = code
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (lang === 'metrics' || lang === 'kpi' || lang === 'stats' || lang === 'cards') {
+    const json = tryParseJson(code);
+    const rawItems = Array.isArray(json)
+      ? json
+      : json && typeof json === 'object' && Array.isArray((json as { items?: unknown }).items)
+        ? (json as { items: unknown[] }).items
+        : null;
+    if (rawItems && rawItems.length > 0) {
+      const items: MetricCardItem[] = [];
+      for (const r of rawItems) {
+        if (!r || typeof r !== 'object') continue;
+        const obj = r as Record<string, unknown>;
+        const label = String(obj.label ?? obj.title ?? '').trim();
+        const value = String(obj.value ?? '').trim();
+        if (!label || !value) continue;
+        const delta = obj.delta !== undefined ? String(obj.delta).trim() : undefined;
+        items.push({
+          label,
+          value,
+          delta: delta || undefined,
+          tone: inferMetricTone(delta, obj.tone),
+        });
+      }
+      if (items.length > 0) return { type: 'metrics', items };
+    }
+
+    const items: MetricCardItem[] = [];
+    for (const ln of nonEmptyLines) {
+      const parts = ln.split('|').map((s) => s.trim());
+      if (parts.length >= 2) {
+        const [label, value, delta, tone] = parts;
+        if (label && value) {
+          items.push({
+            label,
+            value,
+            delta: delta || undefined,
+            tone: inferMetricTone(delta, tone),
+          });
+        }
+      }
+    }
+    if (items.length > 0) return { type: 'metrics', items };
+  }
+
+  if (lang === 'progress' || lang === 'bars') {
+    const json = tryParseJson(code);
+    let title: string | undefined;
+    const rawItems = Array.isArray(json)
+      ? json
+      : json && typeof json === 'object' && Array.isArray((json as { items?: unknown }).items)
+        ? ((title =
+            typeof (json as { title?: unknown }).title === 'string'
+              ? ((json as { title: string }).title)
+              : undefined),
+          (json as { items: unknown[] }).items)
+        : null;
+    if (rawItems && rawItems.length > 0) {
+      const items: ProgressBarItem[] = [];
+      for (const r of rawItems) {
+        if (!r || typeof r !== 'object') continue;
+        const obj = r as Record<string, unknown>;
+        const label = String(obj.label ?? '').trim();
+        const pct = Number(obj.percent ?? obj.value);
+        if (!label || !Number.isFinite(pct)) continue;
+        items.push({
+          label,
+          percent: Math.max(0, Math.min(100, Math.round(pct))),
+          valueText:
+            typeof obj.valueText === 'string' ? obj.valueText : undefined,
+        });
+      }
+      if (items.length > 0) return { type: 'progress', title, items };
+    }
+
+    const items: ProgressBarItem[] = [];
+    for (const ln of nonEmptyLines) {
+      const sepMatch = ln.match(/^(.+?)\s*(?:\||:)\s*(.+)$/);
+      if (!sepMatch) continue;
+      const label = sepMatch[1].trim();
+      const rhs = sepMatch[2].trim();
+      const fracMatch = rhs.match(/^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/);
+      const pctMatch = rhs.match(/(\d+(?:\.\d+)?)\s*%/);
+      if (fracMatch) {
+        const num = Number(fracMatch[1]);
+        const den = Number(fracMatch[2]);
+        const pct = den > 0 ? Math.max(0, Math.min(100, Math.round((num / den) * 100))) : 0;
+        items.push({ label, percent: pct, valueText: rhs });
+      } else if (pctMatch) {
+        items.push({
+          label,
+          percent: Math.max(0, Math.min(100, Math.round(Number(pctMatch[1])))),
+          valueText: rhs,
+        });
+      }
+    }
+    if (items.length > 0) return { type: 'progress', items };
+  }
+
+  if (lang === 'timeline' || lang === 'steps') {
+    const json = tryParseJson(code);
+    const rawItems = Array.isArray(json)
+      ? json
+      : json && typeof json === 'object' && Array.isArray((json as { items?: unknown }).items)
+        ? (json as { items: unknown[] }).items
+        : null;
+    if (rawItems && rawItems.length > 0) {
+      const items: TimelineStepItem[] = [];
+      for (const r of rawItems) {
+        if (!r || typeof r !== 'object') continue;
+        const obj = r as Record<string, unknown>;
+        const stepTitle = String(obj.title ?? '').trim();
+        if (!stepTitle) continue;
+        const st = String(obj.status ?? 'pending').toLowerCase();
+        const status: TimelineStepItem['status'] =
+          st === 'done' || st === 'ok'
+            ? 'done'
+            : st === 'active' || st === 'running' || st === 'in_progress'
+              ? 'active'
+              : st === 'err' || st === 'failed'
+                ? 'err'
+                : 'pending';
+        items.push({
+          title: stepTitle,
+          subtitle:
+            typeof obj.subtitle === 'string' && obj.subtitle.trim()
+              ? obj.subtitle.trim()
+              : undefined,
+          status,
+        });
+      }
+      if (items.length > 0) return { type: 'timeline', items };
+    }
+
+    const items: TimelineStepItem[] = [];
+    for (const ln of nonEmptyLines) {
+      const pipeParts = ln.split('|').map((s) => s.trim());
+      if (pipeParts.length >= 2) {
+        const s0 = pipeParts[0].toLowerCase();
+        const isStatusFirst = ['done', 'ok', 'active', 'running', 'pending', 'err', 'failed'].includes(s0);
+        if (isStatusFirst) {
+          const status: TimelineStepItem['status'] =
+            s0 === 'done' || s0 === 'ok'
+              ? 'done'
+              : s0 === 'active' || s0 === 'running'
+                ? 'active'
+                : s0 === 'err' || s0 === 'failed'
+                  ? 'err'
+                  : 'pending';
+          items.push({
+            status,
+            title: pipeParts[1],
+            subtitle: pipeParts[2] || undefined,
+          });
+          continue;
+        }
+      }
+      const checkMatch = ln.match(/^\[([ xX/!])\]\s+(.+)$/);
+      const bodyStr = checkMatch ? checkMatch[2] : ln.replace(/^\d+[.)]\s+/, '');
+      const status: TimelineStepItem['status'] = checkMatch
+        ? checkMatch[1].toLowerCase() === 'x'
+          ? 'done'
+          : checkMatch[1] === '/'
+            ? 'active'
+            : checkMatch[1] === '!'
+              ? 'err'
+              : 'pending'
+        : 'pending';
+      const splitTitle = bodyStr.split(/\s+(?:—|–|\|)\s+/);
+      items.push({
+        status,
+        title: splitTitle[0].trim(),
+        subtitle: splitTitle.slice(1).join(' · ').trim() || undefined,
+      });
+    }
+    if (items.length > 0) return { type: 'timeline', items };
+  }
+
+  if (lang === 'chart' || lang === 'graph' || lang === 'donut' || lang === 'pie') {
+    const isDonut = lang === 'donut' || lang === 'pie';
+    const json = tryParseJson(code);
+    let title: string | undefined;
+    let total: string | undefined;
+    let center: string | undefined;
+    let mode: 'line' | 'bar' = 'line';
+    let rawPoints: unknown[] | null = null;
+
+    if (Array.isArray(json)) {
+      rawPoints = json;
+    } else if (json && typeof json === 'object') {
+      const obj = json as Record<string, unknown>;
+      title = typeof obj.title === 'string' ? obj.title : undefined;
+      total = obj.total !== undefined ? String(obj.total) : undefined;
+      center = typeof obj.center === 'string' ? obj.center : undefined;
+      if (obj.mode === 'bar') mode = 'bar';
+      rawPoints = Array.isArray(obj.points)
+        ? obj.points
+        : Array.isArray(obj.items)
+          ? obj.items
+          : null;
+    }
+
+    const points: ChartDataPoint[] = [];
+    if (rawPoints) {
+      for (const p of rawPoints) {
+        if (!p || typeof p !== 'object') continue;
+        const obj = p as Record<string, unknown>;
+        const label = String(obj.label ?? obj.name ?? '').trim();
+        const value = Number(obj.value ?? obj.count);
+        if (label && Number.isFinite(value)) {
+          points.push({ label, value });
+        }
+      }
+    } else {
+      for (const ln of nonEmptyLines) {
+        const m = ln.match(/^(.+?)\s*(?:\||:)\s*(-?\d+(?:\.\d+)?)/);
+        if (m) {
+          points.push({ label: m[1].trim(), value: Number(m[2]) });
+        }
+      }
+    }
+
+    if (points.length >= 2) {
+      if (isDonut) {
+        return { type: 'donut', title, center, items: points };
+      }
+      return { type: 'chart', title, total, mode, points };
+    }
+  }
+
+  if (lang === 'file' || lang === 'files' || lang === 'artifact') {
+    const json = tryParseJson(code);
+    const rawItems = Array.isArray(json)
+      ? json
+      : json && typeof json === 'object'
+        ? Array.isArray((json as { items?: unknown }).items)
+          ? (json as { items: unknown[] }).items
+          : [json]
+        : null;
+    if (rawItems) {
+      const items: FileArtifactItem[] = [];
+      for (const r of rawItems) {
+        if (!r || typeof r !== 'object') continue;
+        const obj = r as Record<string, unknown>;
+        const name = String(obj.name ?? obj.filename ?? '').trim();
+        if (!name) continue;
+        const rawHref =
+          typeof obj.href === 'string'
+            ? obj.href
+            : typeof obj.url === 'string'
+              ? obj.url
+              : undefined;
+        const safeHref =
+          rawHref && classifyHref(rawHref)?.kind === 'external'
+            ? classifyHref(rawHref)!.kind === 'external'
+              ? rawHref
+              : undefined
+            : undefined;
+        items.push({
+          name,
+          meta: typeof obj.meta === 'string' ? obj.meta : undefined,
+          href: safeHref,
+          path: typeof obj.path === 'string' ? obj.path : undefined,
+        });
+      }
+      if (items.length > 0) return { type: 'file', items };
+    }
+
+    const items: FileArtifactItem[] = [];
+    for (const ln of nonEmptyLines) {
+      const parts = ln.split('|').map((s) => s.trim());
+      if (parts[0]) {
+        const target = parts[2];
+        const classified = target ? classifyHref(target) : null;
+        items.push({
+          name: parts[0],
+          meta: parts[1] || undefined,
+          href: classified?.kind === 'external' ? classified.href : undefined,
+          path:
+            classified?.kind === 'file'
+              ? classified.path
+              : target && !classified
+                ? target
+                : undefined,
+        });
+      }
+    }
+    if (items.length > 0) return { type: 'file', items };
+  }
+
+  if (lang === 'doc' || lang === 'draft') {
+    const json = tryParseJson(code);
+    if (json && typeof json === 'object' && !Array.isArray(json)) {
+      const obj = json as Record<string, unknown>;
+      if (typeof obj.body === 'string') {
+        return {
+          type: 'doc',
+          title: typeof obj.title === 'string' ? obj.title : '문서 초안',
+          body: obj.body,
+        };
+      }
+    }
+    const rawLines = code.split(/\r?\n/);
+    const first = rawLines[0]?.trim() || '';
+    let title = '문서 초안';
+    let body = code.trim();
+    if (/^(?:#|제목:)\s*/.test(first)) {
+      title = first.replace(/^(?:#+|제목:)\s*/, '').trim() || title;
+      body = rawLines.slice(1).join('\n').trim();
+    }
+    if (body) return { type: 'doc', title, body };
+  }
+
+  if (lang === 'followups' || lang === 'suggestions') {
+    const items = nonEmptyLines
+      .map((l) => l.replace(/^[-*+]\s+/, '').trim())
+      .filter(Boolean);
+    if (items.length > 0) return { type: 'followups', items };
+  }
+
+  return null;
+}
+
 /**
  * Parses full Markdown response text into typed blocks ready for React rendering.
  */
@@ -736,6 +1150,24 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
     if (!line.trim()) {
       i += 1;
       continue;
+    }
+
+    // Inline Antigravity widget tag <agent-embed src="file:///...">
+    const embedMatch = line.match(
+      /^\s*<agent-embed\b[^>]*\bsrc=["']([^"']+)["'][^>]*>\s*(?:<\/agent-embed>)?\s*$/i,
+    );
+    if (embedMatch) {
+      const target = classifyHref(embedMatch[1]);
+      if (target?.kind === 'file') {
+        const baseName = target.path.split(/[\\/]/).pop() || 'widget.html';
+        blocks.push({
+          type: 'widget',
+          title: baseName,
+          path: target.path,
+        });
+        i += 1;
+        continue;
+      }
     }
 
     // Fenced code blocks (``` or ~~~ with dynamic fence length)
@@ -761,10 +1193,18 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
         codeLines.push(lines[i]);
         i += 1;
       }
+      const rawCode = codeLines.join('\n');
+      if (closed) {
+        const structured = tryParseStructuredBlock(language, rawCode);
+        if (structured) {
+          blocks.push(structured);
+          continue;
+        }
+      }
       blocks.push({
         type: 'code',
         language,
-        code: codeLines.join('\n'),
+        code: rawCode,
         ...(closed ? {} : { unclosed: true }),
       });
       continue;
@@ -1232,6 +1672,32 @@ export function extractMermaidFlowNodes(source: string): string[] {
 }
 
 /**
+ * Detects an exit code marker in shell/terminal blocks so headers can display an Exit 0/1 badge.
+ */
+export function detectTerminalExitStatus(
+  code: string,
+  language: string,
+): { code: number; ok: boolean } | null {
+  const lang = language.trim().toLowerCase();
+  if (
+    !['bash', 'sh', 'zsh', 'shell', 'powershell', 'ps1', 'cmd', 'terminal', 'output', 'console'].includes(
+      lang,
+    )
+  ) {
+    return null;
+  }
+  const m = code.match(/(?:exit(?:ed with)?\s+code\s+|Exit\s+)(\d+)/i);
+  if (m) {
+    const exitCode = Number(m[1]);
+    return { code: exitCode, ok: exitCode === 0 };
+  }
+  if (/^\s*(?:✓|✔)\s+.+passed/im.test(code) || /\b(?:BUILD SUCCESSFUL|pass \d+, fail 0)\b/i.test(code)) {
+    return { code: 0, ok: true };
+  }
+  return null;
+}
+
+/**
  * Lightweight, zero-dependency syntax tokenizer matching the Chat UI gallery colors.
  */
 export function tokenizeCodeLines(
@@ -1240,9 +1706,18 @@ export function tokenizeCodeLines(
 ): TokenizedCodeLine[] {
   const lang = language.trim().toLowerCase();
   const isDiff = lang === 'diff';
-  const isShell = ['bash', 'sh', 'zsh', 'shell', 'powershell', 'ps1', 'cmd'].includes(
-    lang,
-  );
+  const isShell = [
+    'bash',
+    'sh',
+    'zsh',
+    'shell',
+    'powershell',
+    'ps1',
+    'cmd',
+    'terminal',
+    'output',
+    'console',
+  ].includes(lang);
   const lines = code.split('\n');
   let inBlockComment = false;
 
@@ -1269,6 +1744,27 @@ export function tokenizeCodeLines(
           lineNumber,
           diffKind: 'del',
           tokens: [{ kind: 'plain', text: line }],
+        };
+      }
+    }
+
+    if (isShell) {
+      if (/^\s*(?:✓|✔|PASS\b|ok\s+\d+)/i.test(line)) {
+        const leadingMatch = line.match(/^(\s*(?:✓|✔|PASS|ok\s+\d+))(.*)$/i);
+        if (leadingMatch) {
+          return {
+            lineNumber,
+            tokens: [
+              { kind: 'str', text: leadingMatch[1] },
+              { kind: 'plain', text: leadingMatch[2] },
+            ],
+          };
+        }
+      }
+      if (/^\s*(?:✗|✖|FAIL\b|Error:|Command exited with code [1-9])/i.test(line)) {
+        return {
+          lineNumber,
+          tokens: [{ kind: 'err', text: line }],
         };
       }
     }

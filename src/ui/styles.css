@@ -4115,3 +4115,363 @@ textarea {
 .chat-scroll-bottom-btn:active {
   transform: scale(0.95);
 }
+
+/* Gallery Extended Report Components: KPI Grid, Meters, Charts, Files & Follow-ups */
+.chat-tok-err {
+  color: var(--chat-red);
+}
+
+.chat-badge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.chat-table-pct-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+}
+
+.chat-mini-meter {
+  width: 38px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--chat-surface);
+  overflow: hidden;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.chat-mini-meter > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--chat-blue);
+}
+
+.chat-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chat-grid2,
+.chat-grid3 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 13px 0;
+}
+
+.chat-grid3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 560px) {
+  .chat-grid3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 400px) {
+  .chat-grid2,
+  .chat-grid3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.chat-kpi-card {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chat-metric {
+  font-size: 12px;
+  color: var(--fg-secondary);
+}
+
+.chat-big {
+  font-size: 26px;
+  font-weight: 680;
+  letter-spacing: -0.9px;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-delta {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.chat-delta.tone-ok {
+  color: var(--chat-green);
+}
+
+.chat-delta.tone-warn {
+  color: var(--chat-yellow);
+}
+
+.chat-delta.tone-err {
+  color: var(--chat-red);
+}
+
+.chat-delta.tone-muted {
+  color: var(--fg-secondary);
+}
+
+.chat-progress-title {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+.chat-progress-list {
+  display: grid;
+  gap: 9px;
+}
+
+.chat-meter {
+  height: 7px;
+  border-radius: 10px;
+  background: var(--chat-surface);
+  overflow: hidden;
+  margin-top: 5px;
+}
+
+.chat-meter > i {
+  display: block;
+  height: 100%;
+  border-radius: 10px;
+  background: var(--chat-blue);
+  transition: width 360ms var(--ease-spring);
+}
+
+.chat-step-num.status-done {
+  border-color: var(--chat-green);
+  color: var(--chat-green);
+}
+
+.chat-step-num.status-active {
+  border-color: var(--chat-blue);
+}
+
+.chat-step-num.status-err {
+  border-color: var(--chat-red);
+  color: var(--chat-red);
+}
+
+.chat-step-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--chat-blue);
+  animation: live-task-pulse 1.3s ease-in-out infinite;
+}
+
+.chat-seg {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--chat-surface);
+  border: 1px solid var(--chat-line);
+}
+
+.chat-seg button {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--fg-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chat-seg button.on {
+  background: var(--bg-primary);
+  color: var(--fg-primary);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+
+.chat-chart {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.chat-chart text {
+  font: 11px var(--font-family);
+  fill: var(--fg-secondary);
+}
+
+.chat-chart .gridline {
+  stroke: var(--chat-line);
+  stroke-dasharray: 3 4;
+}
+
+.chat-chart .series {
+  stroke: var(--chat-blue);
+  fill: none;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.chat-chart .point {
+  fill: var(--chat-blue);
+  stroke: var(--chat-panel);
+  stroke-width: 2;
+}
+
+.chat-chart .bar {
+  fill: var(--chat-blue);
+  opacity: 0.82;
+}
+
+.chat-chart .bar:hover,
+.chat-chart .point:hover {
+  opacity: 1;
+  stroke: var(--fg-primary);
+  stroke-width: 2;
+}
+
+.chat-donut-wrap {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  flex-wrap: wrap;
+}
+
+.chat-donut {
+  width: 116px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.chat-donut::before {
+  content: attr(data-center);
+  display: grid;
+  place-items: center;
+  width: 72px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--chat-panel);
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.chat-legend {
+  display: grid;
+  gap: 6px;
+}
+
+.chat-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+}
+
+.chat-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.chat-file-stack {
+  display: grid;
+  gap: 8px;
+  margin: 13px 0;
+}
+
+.chat-file-card {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.chat-file-icon {
+  width: 40px;
+  height: 43px;
+  display: grid;
+  place-items: center;
+  background: var(--chat-surface);
+  border: 1px solid var(--chat-line);
+  border-radius: 8px;
+  color: var(--fg-secondary);
+  flex: none;
+}
+
+.chat-file-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-filename {
+  font-weight: 600;
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.chat-document {
+  border: 1px solid var(--chat-line);
+  border-radius: 12px;
+  overflow: hidden;
+  margin: 13px 0;
+}
+
+.chat-docbody {
+  padding: 16px 18px;
+  background: var(--chat-panel);
+  white-space: pre-wrap;
+  line-height: 1.65;
+  font-size: 13.5px;
+  outline: none;
+}
+
+.chat-docbody:focus {
+  box-shadow: inset 0 0 0 1px var(--chat-blue);
+}
+
+.chat-followups {
+  display: grid;
+  gap: 6px;
+  margin: 13px 0 4px;
+}
+
+.chat-followup-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--chat-line);
+  background: var(--chat-surface);
+  color: var(--fg-primary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.chat-followup-btn:hover {
+  background: var(--chat-hover);
+  border-color: var(--chat-blue);
+}

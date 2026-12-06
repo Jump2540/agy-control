@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   classifyHref,
+  detectTerminalExitStatus,
   extractMermaidFlowNodes,
   formatMathForDisplay,
   parseInline,
@@ -166,4 +167,93 @@ test('formatMathForDisplay formats common TeX commands and superscripts', () => 
   assert.ok(formatted.includes('a² + b² = c²'));
   assert.ok(formatted.includes('→ ∞'));
   assert.ok(!formatted.includes('\\quad'));
+});
+
+test('parseMarkdownBlocks parses rich result-report blocks (metrics, progress, timeline, chart, donut, file, doc, followups, embed) and terminal exit badges', () => {
+  const md = [
+    '```metrics',
+    '테스트 통과 | 32 / 32 | +100%',
+    'APK 크기 | 2.84 MB | v1.4.6',
+    '```',
+    '',
+    '```progress',
+    'UI 디자인 | 100%',
+    '작업 진행 | 18 / 24',
+    '```',
+    '',
+    '```timeline',
+    '[x] 요청 접수 — 요구사항 정리 완료',
+    '[/] 검증 진행 중 — Chrome CDP 점검',
+    '```',
+    '',
+    '```chart',
+    '1일: 22',
+    '2일: 39',
+    '3일: 88',
+    '```',
+    '',
+    '```donut',
+    '직접 유입 | 48',
+    '검색 | 30',
+    '기타 | 22',
+    '```',
+    '',
+    '```file',
+    'AGY-Control-v1.4.6.apk | APK · 2.84 MB | https://github.com/Jump2540/agy-control/releases/tag/v1.4.6',
+    '```',
+    '',
+    '```doc',
+    '# 릴리스 공지',
+    '결과 보고용 UI가 추가되었습니다.',
+    '```',
+    '',
+    '```followups',
+    '- 모바일에서 차트를 확인해 볼까?',
+    '- 새 APK 변경 내역 요약해줘',
+    '```',
+    '',
+    '<agent-embed src="file:///C:/tmp/report-widget.html"></agent-embed>',
+    '',
+    '```terminal',
+    '$ npm test',
+    '✓ 32 tests passed',
+    'Exit 0',
+    '```',
+  ].join('\n');
+
+  const blocks = parseMarkdownBlocks(md);
+  assert.equal(blocks[0].type, 'metrics');
+  assert.equal(blocks[0].items.length, 2);
+  assert.equal(blocks[0].items[0].tone, 'ok');
+
+  assert.equal(blocks[1].type, 'progress');
+  assert.equal(blocks[1].items[1].percent, 75);
+
+  assert.equal(blocks[2].type, 'timeline');
+  assert.equal(blocks[2].items[0].status, 'done');
+  assert.equal(blocks[2].items[1].status, 'active');
+
+  assert.equal(blocks[3].type, 'chart');
+  assert.equal(blocks[3].points.length, 3);
+
+  assert.equal(blocks[4].type, 'donut');
+  assert.equal(blocks[4].items.length, 3);
+
+  assert.equal(blocks[5].type, 'file');
+  assert.equal(blocks[5].items[0].name, 'AGY-Control-v1.4.6.apk');
+
+  assert.equal(blocks[6].type, 'doc');
+  assert.equal(blocks[6].title, '릴리스 공지');
+
+  assert.equal(blocks[7].type, 'followups');
+  assert.equal(blocks[7].items[0], '모바일에서 차트를 확인해 볼까?');
+
+  assert.equal(blocks[8].type, 'widget');
+  assert.equal(blocks[8].title, 'report-widget.html');
+
+  assert.equal(blocks[9].type, 'code');
+  const exitStatus = detectTerminalExitStatus(blocks[9].code, 'terminal');
+  assert.deepEqual(exitStatus, { code: 0, ok: true });
+  const termLines = tokenizeCodeLines(blocks[9].code, 'terminal');
+  assert.equal(termLines[1].tokens[0].kind, 'str');
 });

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowRight,
   ArrowUpDown,
   Check,
   CheckCircle2,
@@ -10,18 +11,27 @@ import {
   Eye,
   EyeOff,
   FileCode2,
+  FileText,
   Info,
+  LayoutPanelLeft,
   Lightbulb,
   Terminal,
   Workflow,
+  X,
 } from 'lucide-react';
 import {
   type CalloutKind,
+  type ChartDataPoint,
+  type FileArtifactItem,
   type InlineNode,
   type ListItemAst,
   type MarkdownBlock,
+  type MetricCardItem,
+  type ProgressBarItem,
   type SourceLinkItem,
   type TableAlign,
+  type TimelineStepItem,
+  detectTerminalExitStatus,
   extractMermaidFlowNodes,
   formatCodeLanguageLabel,
   formatMathForDisplay,
@@ -98,8 +108,21 @@ function CodeBlockCard({
   const [showPreview, setShowPreview] = useState(false);
 
   const langSlug = language.trim().toLowerCase();
-  const isShell = ['bash', 'sh', 'zsh', 'shell', 'powershell', 'ps1', 'cmd'].includes(
-    langSlug,
+  const isShell = [
+    'bash',
+    'sh',
+    'zsh',
+    'shell',
+    'powershell',
+    'ps1',
+    'cmd',
+    'terminal',
+    'output',
+    'console',
+  ].includes(langSlug);
+  const terminalExit = useMemo(
+    () => (unclosed ? null : detectTerminalExitStatus(code, language)),
+    [code, language, unclosed],
   );
   const canPreviewHtml =
     !unclosed &&
@@ -141,6 +164,11 @@ function CodeBlockCard({
             <span className="chat-diff-counts mono">
               <span className="chat-diff-plus">+{diffStats.added}</span>
               <span className="chat-diff-minus">-{diffStats.removed}</span>
+            </span>
+          )}
+          {terminalExit && (
+            <span className={`chat-badge ${terminalExit.ok ? 'ok' : 'err'}`}>
+              Exit {terminalExit.code}
             </span>
           )}
           {unclosed && <span className="chat-badge ok">작성 중</span>}
@@ -285,6 +313,24 @@ function parseSortableValue(text: string): number | string {
   return text.trim().toLowerCase();
 }
 
+function detectTableCellStatusTone(
+  plain: string,
+): 'ok' | 'warn' | 'err' | null {
+  const s = plain.trim();
+  if (/^(?:완료|통과|성공|PASS|OK|done)$/i.test(s)) return 'ok';
+  if (/^(?:진행 중|대기|주의|WARN|pending|running)$/i.test(s)) return 'warn';
+  if (/^(?:실패|오류|FAIL|ERR|failed)$/i.test(s)) return 'err';
+  return null;
+}
+
+function parseStandalonePercentCell(plain: string): number | null {
+  const m = plain.trim().match(/^(\d+(?:\.\d+)?)%$/);
+  if (!m) return null;
+  const val = Number(m[1]);
+  if (!Number.isFinite(val)) return null;
+  return Math.max(0, Math.min(100, val));
+}
+
 function DataTableCard({
   headers,
   alignments,
@@ -365,6 +411,9 @@ function DataTableCard({
               <tr key={rIdx}>
                 {row.map((cell, cIdx) => {
                   const plain = inlineNodesToPlainText(cell);
+                  const statusTone = detectTableCellStatusTone(plain);
+                  const pctVal =
+                    statusTone === null ? parseStandalonePercentCell(plain) : null;
                   const numeric =
                     alignments[cIdx] === 'right' || isNumericCellText(plain);
                   return (
@@ -372,7 +421,21 @@ function DataTableCard({
                       key={cIdx}
                       className={`align-${alignments[cIdx] ?? 'left'} ${numeric ? 'number' : ''}`}
                     >
-                      <InlineRenderer nodes={cell} onToast={onToast} />
+                      {statusTone ? (
+                        <span className={`chat-badge ${statusTone}`}>
+                          <span className="chat-badge-dot" aria-hidden="true" />
+                          {plain.trim()}
+                        </span>
+                      ) : pctVal !== null ? (
+                        <span className="chat-table-pct-wrap">
+                          <span>{plain.trim()}</span>
+                          <span className="chat-mini-meter" aria-hidden="true">
+                            <i style={{ width: `${pctVal}%` }} />
+                          </span>
+                        </span>
+                      ) : (
+                        <InlineRenderer nodes={cell} onToast={onToast} />
+                      )}
                     </td>
                   );
                 })}
@@ -672,12 +735,451 @@ function InlineRenderer({
   );
 }
 
+function MetricsGridCard({ items }: { items: MetricCardItem[] }) {
+  const gridClass = items.length === 2 ? 'chat-grid2' : 'chat-grid3';
+  return (
+    <div className={gridClass}>
+      {items.map((item, idx) => (
+        <div key={idx} className="chat-card chat-kpi-card">
+          <div className="chat-metric">{item.label}</div>
+          <div className="chat-big">{item.value}</div>
+          {item.delta && (
+            <span className={`chat-delta tone-${item.tone ?? 'muted'}`}>
+              {item.delta}
+            </span>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ProgressCard({
+  title,
+  items,
+}: {
+  title?: string;
+  items: ProgressBarItem[];
+}) {
+  return (
+    <div className="chat-card chat-progress-card">
+      {title && <div className="chat-progress-title">{title}</div>}
+      <div className="chat-progress-list">
+        {items.map((item, idx) => (
+          <div key={idx} className="chat-progress-item">
+            <div className="chat-between small">
+              <span>{item.label}</span>
+              <span className="mono">{item.valueText ?? `${item.percent}%`}</span>
+            </div>
+            <div className="chat-meter">
+              <i style={{ width: `${item.percent}%` }} />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function TimelineCard({ items }: { items: TimelineStepItem[] }) {
+  return (
+    <div className="chat-card">
+      <div className="chat-timeline">
+        {items.map((step, idx) => (
+          <div key={idx} className="chat-step">
+            <div className={`chat-step-num status-${step.status}`}>
+              {step.status === 'done' ? (
+                <Check size={13} />
+              ) : step.status === 'err' ? (
+                <X size={13} />
+              ) : step.status === 'active' ? (
+                <span className="chat-step-dot" />
+              ) : (
+                idx + 1
+              )}
+            </div>
+            <div className="chat-step-text">
+              <strong>{step.title}</strong>
+              {step.subtitle && (
+                <div className="chat-muted-small">{step.subtitle}</div>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function InteractiveChartCard({
+  title,
+  total,
+  defaultMode,
+  points,
+}: {
+  title?: string;
+  total?: string;
+  defaultMode: 'line' | 'bar';
+  points: ChartDataPoint[];
+}) {
+  const [mode, setMode] = useState<'line' | 'bar'>(defaultMode);
+
+  const computedTotal = useMemo(() => {
+    if (total) return total;
+    const sum = points.reduce((acc, p) => acc + p.value, 0);
+    return Number.isInteger(sum) ? sum.toLocaleString() : sum.toFixed(1);
+  }, [points, total]);
+
+  const maxVal = useMemo(() => {
+    const m = Math.max(...points.map((p) => Math.abs(p.value)), 1);
+    return Math.ceil(m * 1.15);
+  }, [points]);
+
+  const xLeft = 44;
+  const xRight = 504;
+  const yTop = 22;
+  const yBottom = 175;
+  const plotW = xRight - xLeft;
+  const plotH = yBottom - yTop;
+  const xx = (idx: number) =>
+    points.length <= 1
+      ? xLeft + plotW / 2
+      : xLeft + (idx * plotW) / (points.length - 1);
+  const yy = (val: number) => yBottom - (Math.max(0, val) / maxVal) * plotH;
+  const barWidth = Math.max(12, Math.min(34, Math.floor(plotW / (points.length * 1.8))));
+
+  return (
+    <div className="chat-card">
+      <div className="chat-between" style={{ marginBottom: 10 }}>
+        <div>
+          <div className="chat-metric">{title || '추이 차트'}</div>
+          <div className="chat-big">{computedTotal}</div>
+        </div>
+        <div className="chat-seg" role="tablist" aria-label="차트 형태">
+          <button
+            type="button"
+            className={mode === 'line' ? 'on' : undefined}
+            onClick={() => {
+              triggerHaptic('light');
+              setMode('line');
+            }}
+          >
+            선
+          </button>
+          <button
+            type="button"
+            className={mode === 'bar' ? 'on' : undefined}
+            onClick={() => {
+              triggerHaptic('light');
+              setMode('bar');
+            }}
+          >
+            막대
+          </button>
+        </div>
+      </div>
+
+      <svg
+        className="chat-chart"
+        viewBox="0 0 530 205"
+        role="img"
+        aria-label={title || '데이터 차트'}
+      >
+        {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
+          const v = Math.round(maxVal * frac);
+          const y = yy(v);
+          return (
+            <React.Fragment key={frac}>
+              <line
+                className="gridline"
+                x1={xLeft}
+                y1={y}
+                x2={xRight}
+                y2={y}
+              />
+              <text x={xLeft - 9} y={y + 4} textAnchor="end">
+                {v}
+              </text>
+            </React.Fragment>
+          );
+        })}
+
+        {points.map((pt, idx) => (
+          <text key={idx} x={xx(idx)} y={196} textAnchor="middle">
+            {pt.label}
+          </text>
+        ))}
+
+        {mode === 'line' ? (
+          <>
+            <polyline
+              className="series"
+              points={points.map((pt, idx) => `${xx(idx)},${yy(pt.value)}`).join(' ')}
+            />
+            {points.map((pt, idx) => (
+              <circle
+                key={idx}
+                className="point"
+                cx={xx(idx)}
+                cy={yy(pt.value)}
+                r={4}
+              >
+                <title>{`${pt.label}: ${pt.value}`}</title>
+              </circle>
+            ))}
+          </>
+        ) : (
+          points.map((pt, idx) => {
+            const topY = yy(pt.value);
+            return (
+              <rect
+                key={idx}
+                className="bar"
+                x={xx(idx) - barWidth / 2}
+                y={topY}
+                width={barWidth}
+                height={Math.max(2, yBottom - topY)}
+                rx={3}
+              >
+                <title>{`${pt.label}: ${pt.value}`}</title>
+              </rect>
+            );
+          })
+        )}
+      </svg>
+    </div>
+  );
+}
+
+const DONUT_COLORS = [
+  'var(--chat-blue)',
+  'var(--chat-green)',
+  'var(--chat-yellow)',
+  'var(--chat-red)',
+  'var(--chat-line)',
+];
+
+function DonutChartCard({
+  title,
+  center,
+  items,
+}: {
+  title?: string;
+  center?: string;
+  items: ChartDataPoint[];
+}) {
+  const total = Math.max(
+    items.reduce((acc, it) => acc + Math.max(0, it.value), 0),
+    1,
+  );
+  let cursor = 0;
+  const slices = items.map((it, idx) => {
+    const pct = (Math.max(0, it.value) / total) * 100;
+    const start = cursor;
+    cursor += pct;
+    return {
+      ...it,
+      pct,
+      color: DONUT_COLORS[idx % DONUT_COLORS.length],
+      segment: `${DONUT_COLORS[idx % DONUT_COLORS.length]} ${start.toFixed(2)}% ${cursor.toFixed(2)}%`,
+    };
+  });
+
+  const gradient = `conic-gradient(${slices.map((s) => s.segment).join(', ')})`;
+
+  return (
+    <div className="chat-card">
+      {title && <div className="chat-progress-title">{title}</div>}
+      <div className="chat-donut-wrap">
+        <div
+          className="chat-donut"
+          style={{ background: gradient }}
+          data-center={center || '100%'}
+        />
+        <div className="chat-legend">
+          {slices.map((s, idx) => (
+            <span key={idx} className="chat-legend-item">
+              <i className="chat-swatch" style={{ background: s.color }} />
+              <span>{s.label}</span>
+              <strong className="mono">{Math.round(s.pct)}%</strong>
+            </span>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function FileArtifactCard({
+  items,
+  onToast,
+}: {
+  items: FileArtifactItem[];
+  onToast?: ToastFn;
+}) {
+  return (
+    <div className="chat-file-stack">
+      {items.map((item, idx) => (
+        <div key={idx} className="chat-card chat-file-card">
+          <div className="chat-file-icon" aria-hidden="true">
+            <FileText size={18} />
+          </div>
+          <div className="chat-file-text">
+            <div className="chat-filename">{item.name}</div>
+            {item.meta && <div className="chat-muted-small">{item.meta}</div>}
+          </div>
+          <div className="chat-codehead-right">
+            {item.path && (
+              <button
+                type="button"
+                className="chat-code-btn"
+                title={`경로 복사: ${item.path}`}
+                onClick={() =>
+                  void copyTextSafely(item.path!, '파일 경로를 복사했습니다.', onToast)
+                }
+              >
+                <Copy size={13} />
+              </button>
+            )}
+            {item.href && (
+              <a
+                className="chat-code-btn"
+                href={item.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="외부 링크 열기"
+              >
+                <ExternalLink size={13} />
+              </a>
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function DocumentDraftCard({
+  title,
+  body,
+  onToast,
+}: {
+  title: string;
+  body: string;
+  onToast?: ToastFn;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [editedBody, setEditedBody] = useState(body);
+
+  return (
+    <div className="chat-document">
+      <div className="chat-codehead">
+        <div className="chat-codehead-left">
+          <FileText size={13} aria-hidden="true" />
+          <span className="chat-code-lang">{title}</span>
+        </div>
+        <button
+          type="button"
+          className={`chat-code-btn ${copied ? 'on' : ''}`}
+          onClick={() => {
+            void copyTextSafely(editedBody, '문서 초안을 복사했습니다.', onToast).then(
+              (ok) => {
+                if (ok) {
+                  setCopied(true);
+                  window.setTimeout(() => setCopied(false), 1600);
+                }
+              },
+            );
+          }}
+        >
+          {copied ? <Check size={12} /> : <Copy size={12} />}
+          <span>{copied ? '복사됨' : '복사'}</span>
+        </button>
+      </div>
+      <div
+        className="chat-docbody"
+        contentEditable
+        suppressContentEditableWarning
+        role="textbox"
+        aria-label={title}
+        onInput={(e) => setEditedBody(e.currentTarget.innerText)}
+      >
+        {body}
+      </div>
+    </div>
+  );
+}
+
+function WidgetEmbedCard({
+  title,
+  path,
+  onToast,
+}: {
+  title: string;
+  path: string;
+  onToast?: ToastFn;
+}) {
+  return (
+    <div className="chat-card chat-file-card">
+      <div className="chat-file-icon" aria-hidden="true">
+        <LayoutPanelLeft size={18} />
+      </div>
+      <div className="chat-file-text">
+        <div className="chat-filename">{title}</div>
+        <div className="chat-muted-small">
+          인라인 HTML 위젯 아티팩트 · 경로 복사 후 PC 브라우저에서 열 수 있습니다
+        </div>
+      </div>
+      <button
+        type="button"
+        className="chat-code-btn"
+        title={`경로 복사: ${path}`}
+        onClick={() =>
+          void copyTextSafely(path, '위젯 파일 경로를 복사했습니다.', onToast)
+        }
+      >
+        <Copy size={13} />
+        <span>경로</span>
+      </button>
+    </div>
+  );
+}
+
+function FollowUpButtons({
+  items,
+  onFollowUp,
+}: {
+  items: string[];
+  onFollowUp?: (prompt: string) => void;
+}) {
+  return (
+    <div className="chat-followups">
+      {items.map((prompt, idx) => (
+        <button
+          key={idx}
+          type="button"
+          className="chat-followup-btn"
+          onClick={() => {
+            triggerHaptic('light');
+            onFollowUp?.(prompt);
+          }}
+        >
+          <span>{prompt}</span>
+          <ArrowRight size={14} aria-hidden="true" />
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function BlockList({
   blocks,
   onToast,
+  onFollowUp,
 }: {
   blocks: MarkdownBlock[];
   onToast?: ToastFn;
+  onFollowUp?: (prompt: string) => void;
 }) {
   return (
     <>
@@ -793,6 +1295,80 @@ function BlockList({
           case 'sources':
             return <SourceListCard key={idx} items={block.items} />;
 
+          case 'metrics':
+            return <MetricsGridCard key={idx} items={block.items} />;
+
+          case 'progress':
+            return (
+              <ProgressCard
+                key={idx}
+                title={block.title}
+                items={block.items}
+              />
+            );
+
+          case 'timeline':
+            return <TimelineCard key={idx} items={block.items} />;
+
+          case 'chart':
+            return (
+              <InteractiveChartCard
+                key={idx}
+                title={block.title}
+                total={block.total}
+                defaultMode={block.mode}
+                points={block.points}
+              />
+            );
+
+          case 'donut':
+            return (
+              <DonutChartCard
+                key={idx}
+                title={block.title}
+                center={block.center}
+                items={block.items}
+              />
+            );
+
+          case 'file':
+            return (
+              <FileArtifactCard
+                key={idx}
+                items={block.items}
+                onToast={onToast}
+              />
+            );
+
+          case 'doc':
+            return (
+              <DocumentDraftCard
+                key={idx}
+                title={block.title}
+                body={block.body}
+                onToast={onToast}
+              />
+            );
+
+          case 'widget':
+            return (
+              <WidgetEmbedCard
+                key={idx}
+                title={block.title}
+                path={block.path}
+                onToast={onToast}
+              />
+            );
+
+          case 'followups':
+            return (
+              <FollowUpButtons
+                key={idx}
+                items={block.items}
+                onFollowUp={onFollowUp}
+              />
+            );
+
           case 'list': {
             const hasCheckboxes = block.items.some(
               (it) => it.checked !== undefined,
@@ -835,14 +1411,20 @@ function BlockList({
 export function MarkdownResponse({
   text,
   onToast,
+  onFollowUp,
 }: {
   text: string;
   onToast?: ToastFn;
+  onFollowUp?: (prompt: string) => void;
 }) {
   const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
   return (
     <div className="chat-answer-body">
-      <BlockList blocks={blocks} onToast={onToast} />
+      <BlockList
+        blocks={blocks}
+        onToast={onToast}
+        onFollowUp={onFollowUp}
+      />
     </div>
   );
 }

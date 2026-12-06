@@ -612,7 +612,17 @@ export function ConversationChatView({
                       </pre>
                     </div>
                   ) : (
-                    <MarkdownResponse text={turn.text} onToast={onToast} />
+                    <MarkdownResponse
+                      text={turn.text}
+                      onToast={onToast}
+                      onFollowUp={(prompt) => {
+                        setDraft(prompt);
+                        onToast('info', '입력창에 후속 질문을 채웠습니다.');
+                        window.setTimeout(() => {
+                          textareaRef.current?.focus();
+                        }, 30);
+                      }}
+                    />
                   ))}
 
                 {turn.text && (
