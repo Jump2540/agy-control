@@ -1184,6 +1184,107 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     }),
   );
 
+  app.get(
+    '/api/v1/conversations/:id/queue',
+    wrap(async (req, res) => {
+      res.json(await engine.getMessageQueue(paramStr(req.params.id)));
+    }),
+  );
+
+  app.post(
+    '/api/v1/conversations/:id/queue',
+    wrap(async (req, res) => {
+      const result = await engine.enqueueConversationMessage(
+        {
+          conversationId: paramStr(req.params.id),
+          message: String(req.body?.message ?? ''),
+          displayText:
+            typeof req.body?.displayText === 'string'
+              ? req.body.displayText
+              : undefined,
+          model:
+            typeof req.body?.model === 'string' ? req.body.model : undefined,
+          mode:
+            req.body?.mode === 'plan' ||
+            req.body?.mode === 'ask' ||
+            req.body?.mode === 'agent'
+              ? req.body.mode
+              : undefined,
+        },
+        'rest-api',
+      );
+      res.status(201).json(result);
+    }),
+  );
+
+  app.patch(
+    '/api/v1/conversations/:id/queue',
+    wrap(async (req, res) => {
+      const action = String(req.body?.action ?? '');
+      const validActions = new Set([
+        'remove',
+        'clear',
+        'pause',
+        'resume',
+        'move',
+        'edit',
+        'retry',
+        'send_now',
+      ]);
+      if (!validActions.has(action)) {
+        throw new Error(`Invalid queue action: ${action}`);
+      }
+      const result = await engine.manageMessageQueue(
+        {
+          conversationId: paramStr(req.params.id),
+          action: action as
+            | 'remove'
+            | 'clear'
+            | 'pause'
+            | 'resume'
+            | 'move'
+            | 'edit'
+            | 'retry'
+            | 'send_now',
+          itemId:
+            typeof req.body?.itemId === 'string' ? req.body.itemId : undefined,
+          direction:
+            req.body?.direction === 'up' ||
+            req.body?.direction === 'down' ||
+            req.body?.direction === 'top' ||
+            req.body?.direction === 'bottom'
+              ? req.body.direction
+              : undefined,
+          message:
+            typeof req.body?.message === 'string'
+              ? req.body.message
+              : undefined,
+          displayText:
+            typeof req.body?.displayText === 'string'
+              ? req.body.displayText
+              : undefined,
+        },
+        'rest-api',
+      );
+      res.json(result);
+    }),
+  );
+
+  app.delete(
+    '/api/v1/conversations/:id/queue/:itemId',
+    wrap(async (req, res) => {
+      const result = await engine.manageMessageQueue(
+        {
+          conversationId: paramStr(req.params.id),
+          action: 'remove',
+          itemId: paramStr(req.params.itemId),
+        },
+        'rest-api',
+      );
+      res.json(result);
+    }),
+  );
+
   // --- Customizations ---
   app.get(
     '/api/v1/customizations',

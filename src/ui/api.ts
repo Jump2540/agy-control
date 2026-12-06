@@ -110,6 +110,7 @@ const ALWAYS_RETRYABLE_READ_TOOLS = new Set([
   'app_list_conversations',
   'get_conversation_transcript',
   'app_get_conversation_transcript',
+  'app_get_message_queue',
   'list_customizations',
   'get_orchestration_data',
   'app_get_integrations',

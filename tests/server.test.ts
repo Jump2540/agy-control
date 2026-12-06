@@ -1361,6 +1361,7 @@ test('Gateway exposes fast auth check, batched bootstrap, keep-alive tuning, and
     assert.ok(collected.includes(ev2.id), 'SSE should replay missed event since Last-Event-ID');
     assert.ok(!collected.includes(ev1.id), 'SSE should not duplicate event already received');
   } finally {
+    await engine.shutdownRuntimes();
     await gw.close();
     if (prevDisableMonitor === undefined) delete process.env.AGY_DISABLE_RUNTIME_MONITOR;
     else process.env.AGY_DISABLE_RUNTIME_MONITOR = prevDisableMonitor;
@@ -1478,11 +1479,258 @@ test('Gateway supports live token rotation with grace period, SSE proactive push
     assert.equal(parsedJson?.token, rotated.token);
     assert.equal(parsedJson?.url, gw.baseUrl);
   } finally {
+    await engine.shutdownRuntimes();
     await gw.close();
     if (prevDisableMonitor === undefined) delete process.env.AGY_DISABLE_RUNTIME_MONITOR;
     else process.env.AGY_DISABLE_RUNTIME_MONITOR = prevDisableMonitor;
     if (prevCliBin === undefined) delete process.env.AGY_CLI_BIN;
     else process.env.AGY_CLI_BIN = prevCliBin;
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Durable conversation message queue supports enqueue, reorder, edit, pause/resume, transcript sync, and auto-drain when idle', async () => {
+  const { root, paths } = await makeTempPaths();
+  const prevDisableMonitor = process.env.AGY_DISABLE_RUNTIME_MONITOR;
+  process.env.AGY_DISABLE_RUNTIME_MONITOR = '1';
+
+  let mockLsConfigured = false;
+  let mockRunState = 'RUN_STATE_RUNNING';
+  const sentPayloads: Array<{ conversationId: string; message: string; model?: string }> = [];
+
+  class QueueTestEngine extends AgyControlEngine {
+    override async getPaths() {
+      return paths;
+    }
+
+    override async sendConversationMessage(
+      input: {
+        conversationId: string;
+        message: string;
+        model?: string;
+        allowContinueFallback?: boolean;
+        runtimeId?: string;
+      },
+    ) {
+      sentPayloads.push({
+        conversationId: input.conversationId,
+        message: input.message,
+        model: input.model,
+      });
+      return {
+        ok: true,
+        conversationId: input.conversationId,
+        mode: 'agentapi' as const,
+      };
+    }
+  }
+
+  const fakeApi = new AntigravityApiClient();
+  fakeApi.isConfigured = () => mockLsConfigured;
+  fakeApi.getConnectionInfo = () => ({
+    address: mockLsConfigured ? 'http://127.0.0.1:49999' : null,
+    csrfToken: mockLsConfigured ? 'csrf-test' : null,
+    addressConfigured: mockLsConfigured,
+    csrfConfigured: mockLsConfigured,
+  });
+  fakeApi.callConversationService = (async <T>(
+    method: string,
+    body: Record<string, unknown>,
+  ) => {
+    if (method === 'GetConversation') {
+      return {
+        id: String(body.conversationId || ''),
+        metadata: { projectId: 'proj-1' },
+        state: { summary: 'Queue Test', runState: mockRunState },
+        annotations: { title: 'Queue Test' },
+      } as T;
+    }
+    throw new Error(`Unexpected callConversationService: ${method}`);
+  }) as AntigravityApiClient['callConversationService'];
+
+  const engine = new QueueTestEngine({
+    api: fakeApi,
+    disableGatewayProxy: true,
+  });
+  // Override drain target so drainConversationQueue hits mocked dispatch cleanly without spawning agentapi binary
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  (engine as any).localSendConversationMessage = async (input: {
+    conversationId: string;
+    message: string;
+    model?: string;
+  }) => {
+    sentPayloads.push({
+      conversationId: input.conversationId,
+      message: input.message,
+      model: input.model,
+    });
+    return {
+      ok: true,
+      conversationId: input.conversationId,
+      mode: 'agentapi' as const,
+    };
+  };
+
+  const cid = 'queue-conv-001';
+  const txDir = path.join(paths.appDataDir, 'brain', cid, '.system_generated', 'logs');
+  await fs.mkdir(txDir, { recursive: true });
+  await fs.writeFile(
+    path.join(txDir, 'transcript.jsonl'),
+    `${JSON.stringify({
+      step_index: 0,
+      type: 'USER_INPUT',
+      created_at: new Date().toISOString(),
+      content: '<USER_REQUEST>\n첫 요청 진행 중\n</USER_REQUEST>',
+    })}\n`,
+    'utf8',
+  );
+
+  const token = 'queue-test-token-123';
+  const gw = await startGatewayServer({
+    engine,
+    host: '127.0.0.1',
+    port: 0,
+    token,
+  });
+
+  try {
+    // 1. Enqueue 2 messages via REST while LS is running/offline
+    mockLsConfigured = true;
+    mockRunState = 'RUN_STATE_RUNNING';
+
+    const enq1 = await fetch(`${gw.baseUrl}/api/v1/conversations/${cid}/queue`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        message: '첫 번째 후속 작업',
+        model: 'flash',
+        mode: 'agent',
+      }),
+    });
+    assert.equal(enq1.status, 201);
+    const body1 = (await enq1.json()) as {
+      item: { id: string };
+      queue: { items: Array<{ id: string; message: string; status: string }> };
+    };
+    assert.equal(body1.queue.items.length, 1);
+
+    const enq2 = await fetch(`${gw.baseUrl}/api/v1/conversations/${cid}/queue`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        message: '두 번째 우선 작업',
+        model: 'pro',
+        mode: 'plan',
+      }),
+    });
+    assert.equal(enq2.status, 201);
+    const body2 = (await enq2.json()) as {
+      item: { id: string };
+      queue: { items: Array<{ id: string; message: string }> };
+    };
+    assert.equal(body2.queue.items.length, 2);
+    // Still RUN_STATE_RUNNING -> nothing auto-sent yet
+    assert.equal(sentPayloads.length, 0);
+
+    // 2. Reorder #2 to top + edit #2 text
+    const moveRes = await fetch(`${gw.baseUrl}/api/v1/conversations/${cid}/queue`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        action: 'move',
+        itemId: body2.item.id,
+        direction: 'top',
+      }),
+    });
+    assert.equal(moveRes.status, 200);
+    const moved = (await moveRes.json()) as {
+      queue: { items: Array<{ id: string; message: string }> };
+    };
+    assert.equal(moved.queue.items[0].id, body2.item.id);
+
+    const editRes = await fetch(`${gw.baseUrl}/api/v1/conversations/${cid}/queue`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        action: 'edit',
+        itemId: body2.item.id,
+        message: '수정된 최우선 작업',
+      }),
+    });
+    assert.equal(editRes.status, 200);
+
+    // 3. Pause blocks auto-drain even when IDLE
+    await fetch(`${gw.baseUrl}/api/v1/conversations/${cid}/queue`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ action: 'pause' }),
+    });
+    mockRunState = 'RUN_STATE_IDLE';
+    const pausedDrain = await engine.drainConversationQueue(cid);
+    assert.equal(pausedDrain.queue.paused, true);
+    assert.equal(pausedDrain.queue.items.length, 2);
+    assert.equal(sentPayloads.length, 0);
+
+    // 4. Resume drains head item cleanly into conversation & syncs transcript
+    const resumeRes = await fetch(`${gw.baseUrl}/api/v1/conversations/${cid}/queue`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ action: 'resume' }),
+    });
+    assert.equal(resumeRes.status, 200);
+    for (let i = 0; i < 20 && sentPayloads.length === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+
+    assert.equal(sentPayloads.length, 1);
+    assert.equal(sentPayloads[0].message, '수정된 최우선 작업');
+    assert.equal(sentPayloads[0].model, 'pro');
+
+    const txRes = await fetch(
+      `${gw.baseUrl}/api/v1/conversations/${cid}/transcript`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    assert.equal(txRes.status, 200);
+    const txJson = (await txRes.json()) as {
+      messageQueue?: { items: Array<{ id: string; message: string }> };
+    };
+    assert.equal(txJson.messageQueue?.items.length, 1);
+    assert.equal(txJson.messageQueue?.items[0].message, '첫 번째 후속 작업');
+
+    // 5. Delete remaining item
+    const delRes = await fetch(
+      `${gw.baseUrl}/api/v1/conversations/${cid}/queue/${body1.item.id}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      },
+    );
+    assert.equal(delRes.status, 200);
+    const delJson = (await delRes.json()) as { queue: { items: unknown[] } };
+    assert.equal(delJson.queue.items.length, 0);
+  } finally {
+    await engine.shutdownRuntimes();
+    await gw.close();
+    if (prevDisableMonitor === undefined) delete process.env.AGY_DISABLE_RUNTIME_MONITOR;
+    else process.env.AGY_DISABLE_RUNTIME_MONITOR = prevDisableMonitor;
     await fs.rm(root, { recursive: true, force: true });
   }
 });

@@ -11,6 +11,7 @@ const EVENT_COLORS: Record<AgyEventType, number> = {
   'conversation.created': 0x3b82f6,
   'conversation.updated': 0x6366f1,
   'conversation.deleted': 0xef4444,
+  'conversation.queue_updated': 0x0ea5e9,
   'batch.dispatched': 0x8b5cf6,
   'skill.saved': 0x10b981,
   'skill.deleted': 0xf59e0b,

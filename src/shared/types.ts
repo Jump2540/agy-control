@@ -244,6 +244,37 @@ export interface ChatTurn {
   externalSender?: string;
 }
 
+export type QueuedMessageStatus = 'queued' | 'sending' | 'failed';
+
+export interface QueuedConversationMessage {
+  id: string;
+  conversationId: string;
+  message: string;
+  displayText?: string;
+  model?: string;
+  mode?: 'agent' | 'plan' | 'ask';
+  status: QueuedMessageStatus;
+  createdAt: string;
+  updatedAt: string;
+  error?: string | null;
+}
+
+export interface ConversationMessageQueueState {
+  conversationId: string;
+  paused: boolean;
+  items: QueuedConversationMessage[];
+}
+
+export type MessageQueueManageAction =
+  | 'remove'
+  | 'clear'
+  | 'pause'
+  | 'resume'
+  | 'move'
+  | 'edit'
+  | 'retry'
+  | 'send_now';
+
 export interface ConversationTranscriptResult {
   conversationId: string;
   title: string;
@@ -256,6 +287,7 @@ export interface ConversationTranscriptResult {
   hasTranscriptFile: boolean;
   artifactFiles?: string[];
   mediaFiles?: string[];
+  messageQueue?: ConversationMessageQueueState;
   liveTask?: ConversationLiveTask | null;
 }
 
@@ -452,6 +484,7 @@ export type AgyEventType =
   | 'conversation.created'
   | 'conversation.updated'
   | 'conversation.deleted'
+  | 'conversation.queue_updated'
   | 'batch.dispatched'
   | 'skill.saved'
   | 'skill.deleted'

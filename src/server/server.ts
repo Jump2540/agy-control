@@ -66,7 +66,7 @@ export function createAgyControlServer(options?: {
   const server = new McpServer(
     {
       name: 'agy-control',
-      version: '1.5.4',
+      version: '1.5.5',
     },
     {
       capabilities: {
@@ -499,6 +499,90 @@ export function createAgyControlServer(options?: {
           res.ok
             ? `Sent message to ${res.newConversationId || res.conversationId}`
             : `Send failed: ${res.error}`,
+          res,
+        );
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_get_message_queue',
+    {
+      description: 'Get the durable pending message queue for an Antigravity conversation',
+      inputSchema: z.object({ conversationId: z.string() }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const queue = await engine.getMessageQueue(args.conversationId);
+        return jsonResult(
+          `Queue has ${queue.items.length} item(s) (paused=${queue.paused}).`,
+          queue,
+        );
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_enqueue_conversation_message',
+    {
+      description:
+        'Add a message to a conversation durable FIFO queue so it sends automatically when the agent finishes its current turn',
+      inputSchema: z.object({
+        conversationId: z.string(),
+        message: z.string(),
+        displayText: z.string().optional(),
+        model: z.string().optional(),
+        mode: z.enum(['agent', 'plan', 'ask']).optional(),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const res = await engine.enqueueConversationMessage(args, 'mcp-app');
+        return jsonResult(
+          `Enqueued message (${res.queue.items.length} item(s) in queue).`,
+          res,
+        );
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_manage_message_queue',
+    {
+      description:
+        'Reorder, edit, pause, resume, retry, remove, clear, or immediately dispatch items in a conversation message queue',
+      inputSchema: z.object({
+        conversationId: z.string(),
+        action: z.enum([
+          'remove',
+          'clear',
+          'pause',
+          'resume',
+          'move',
+          'edit',
+          'retry',
+          'send_now',
+        ]),
+        itemId: z.string().optional(),
+        direction: z.enum(['up', 'down', 'top', 'bottom']).optional(),
+        message: z.string().optional(),
+        displayText: z.string().optional(),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const res = await engine.manageMessageQueue(args, 'mcp-app');
+        return jsonResult(
+          `Queue updated (${args.action}, ${res.queue.items.length} remaining).`,
           res,
         );
       } catch (err) {

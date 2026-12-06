@@ -40,6 +40,14 @@ import {
   updateConversation,
 } from '../server/services/conversations.js';
 import {
+  claimNextQueuedMessage,
+  enqueueConversationMessage,
+  finishClaimedQueueMessage,
+  getConversationMessageQueue,
+  listActiveQueueConversationIds,
+  manageConversationMessageQueue,
+} from '../server/services/message-queue.js';
+import {
   deleteHook,
   deleteMcpServer,
   deleteSkill,
@@ -114,6 +122,7 @@ import type {
   CommandExecutionResult,
   ConversationItem,
   ConversationListResult,
+  ConversationMessageQueueState,
   ConversationTranscriptResult,
   CustomizationsInventory,
   GatewayBootstrapData,
@@ -122,6 +131,7 @@ import type {
   IntegrationsData,
   IsolatedRuntimeStatus,
   ManagedWorkerRecord,
+  MessageQueueManageAction,
   ModelQuotaSnapshot,
   QuotaBucket,
   RuntimeBrokerSnapshot,
@@ -309,9 +319,13 @@ export class AgyControlEngine {
   private recentEvents: AgyEvent[] = [];
   private gatewayProxyDisabled = false;
   private hostMonitorTimer: NodeJS.Timeout | null = null;
+  private queueDrainTimer: NodeJS.Timeout | null = null;
   private lastObservedSessionKey: string | null = null;
   private lastObservedLanKey: string | null = null;
   private hostSweepInFlight = false;
+  private queueSweepInFlight = false;
+  private readonly queueDispatchInFlight = new Set<string>();
+  private readonly lastQueueDispatchAt = new Map<string, number>();
 
   constructor(options?: {
     api?: AntigravityApiClient;
@@ -684,7 +698,298 @@ export class AgyControlEngine {
     limit = 120,
   ) {
     const paths = await this.getPaths();
-    return getConversationTranscript(this.api, paths, conversationId, { limit });
+    const [tx, queue] = await Promise.all([
+      getConversationTranscript(this.api, paths, conversationId, { limit }),
+      getConversationMessageQueue(paths, conversationId),
+    ]);
+    tx.messageQueue = queue;
+    if (
+      !queue.paused &&
+      queue.items.some((it) => it.status === 'queued') &&
+      tx.runState !== 'RUN_STATE_RUNNING'
+    ) {
+      this.ensureQueueDrainTimer();
+      void this.drainConversationQueue(conversationId).catch(() => undefined);
+    }
+    return tx;
+  }
+
+  async getMessageQueue(
+    conversationId: string,
+  ): Promise<ConversationMessageQueueState> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<ConversationMessageQueueState>(
+        paths,
+        'GET',
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}/queue`,
+      ).catch(() => null);
+      if (proxied) return proxied;
+    }
+    return getConversationMessageQueue(paths, conversationId);
+  }
+
+  async enqueueConversationMessage(
+    input: {
+      conversationId: string;
+      message: string;
+      displayText?: string;
+      model?: string;
+      mode?: 'agent' | 'plan' | 'ask';
+    },
+    source = 'mcp',
+  ) {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<{
+        item: unknown;
+        queue: ConversationMessageQueueState;
+      }>(
+        paths,
+        'POST',
+        `/api/v1/conversations/${encodeURIComponent(input.conversationId)}/queue`,
+        {
+          message: input.message,
+          displayText: input.displayText,
+          model: input.model,
+          mode: input.mode,
+        },
+        12_000,
+      );
+      if (proxied) return proxied;
+    }
+
+    const res = await enqueueConversationMessage(paths, input);
+    await this.emitEvent(
+      'conversation.queue_updated',
+      source,
+      `대기열 추가 (${res.queue.items.length}개): ${res.queue.conversationId}`,
+      {
+        conversationId: res.queue.conversationId,
+        queue: res.queue,
+      },
+      paths,
+    );
+    this.ensureQueueDrainTimer();
+    void this.drainConversationQueue(res.queue.conversationId).catch(
+      () => undefined,
+    );
+    return res;
+  }
+
+  async manageMessageQueue(
+    input: {
+      conversationId: string;
+      action: MessageQueueManageAction;
+      itemId?: string;
+      direction?: 'up' | 'down' | 'top' | 'bottom';
+      message?: string;
+      displayText?: string;
+    },
+    source = 'mcp',
+  ): Promise<{
+    queue: ConversationMessageQueueState;
+    dispatched?: SendConversationMessageResult;
+  }> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<{
+        queue: ConversationMessageQueueState;
+        dispatched?: SendConversationMessageResult;
+      }>(
+        paths,
+        'PATCH',
+        `/api/v1/conversations/${encodeURIComponent(input.conversationId)}/queue`,
+        {
+          action: input.action,
+          itemId: input.itemId,
+          direction: input.direction,
+          message: input.message,
+          displayText: input.displayText,
+        },
+        20_000,
+      );
+      if (proxied) return proxied;
+    }
+
+    if (input.action === 'send_now') {
+      return this.drainConversationQueue(input.conversationId, {
+        force: true,
+        specificItemId: input.itemId,
+        source,
+      });
+    }
+
+    const queue = await manageConversationMessageQueue(paths, {
+      ...input,
+      action: input.action,
+    });
+    await this.emitEvent(
+      'conversation.queue_updated',
+      source,
+      `대기열 업데이트 (${input.action}): ${queue.conversationId}`,
+      {
+        conversationId: queue.conversationId,
+        action: input.action,
+        queue,
+      },
+      paths,
+    );
+    if (
+      (input.action === 'resume' || input.action === 'retry') &&
+      queue.items.some((it) => it.status === 'queued')
+    ) {
+      this.ensureQueueDrainTimer();
+      void this.drainConversationQueue(queue.conversationId).catch(
+        () => undefined,
+      );
+    }
+    return { queue };
+  }
+
+  private ensureQueueDrainTimer(): void {
+    if (this.queueDrainTimer) return;
+    this.queueDrainTimer = setInterval(() => {
+      void this.sweepPendingMessageQueues().catch(() => undefined);
+    }, 2_500);
+    this.queueDrainTimer.unref();
+  }
+
+  private async sweepPendingMessageQueues(): Promise<void> {
+    if (this.queueSweepInFlight) return;
+    this.queueSweepInFlight = true;
+    try {
+      const paths = await this.getPaths();
+      const pendingCids = await listActiveQueueConversationIds(paths);
+      if (pendingCids.length === 0) {
+        if (this.queueDrainTimer) {
+          clearInterval(this.queueDrainTimer);
+          this.queueDrainTimer = null;
+        }
+        return;
+      }
+      if (!this.api.isConfigured()) {
+        return;
+      }
+      for (const cid of pendingCids) {
+        await this.drainConversationQueue(cid).catch(() => undefined);
+      }
+    } finally {
+      this.queueSweepInFlight = false;
+    }
+  }
+
+  async drainConversationQueue(
+    conversationId: string,
+    options: {
+      force?: boolean;
+      specificItemId?: string;
+      source?: string;
+    } = {},
+  ): Promise<{
+    queue: ConversationMessageQueueState;
+    dispatched?: SendConversationMessageResult;
+  }> {
+    const paths = await this.getPaths();
+    if (this.queueDispatchInFlight.has(conversationId)) {
+      return { queue: await getConversationMessageQueue(paths, conversationId) };
+    }
+
+    this.queueDispatchInFlight.add(conversationId);
+    try {
+      if (!options.force) {
+        const lastAt = this.lastQueueDispatchAt.get(conversationId) ?? 0;
+        if (Date.now() - lastAt < 3_500) {
+          return {
+            queue: await getConversationMessageQueue(paths, conversationId),
+          };
+        }
+        if (!this.api.isConfigured()) {
+          return {
+            queue: await getConversationMessageQueue(paths, conversationId),
+          };
+        }
+        const conv = await getConversation(
+          this.api,
+          paths,
+          conversationId,
+        ).catch(() => null);
+        if (!conv || conv.runState === 'RUN_STATE_RUNNING') {
+          return {
+            queue: await getConversationMessageQueue(paths, conversationId),
+          };
+        }
+      }
+
+      const claimedRes = await claimNextQueuedMessage(paths, conversationId, {
+        specificItemId: options.specificItemId,
+        force: options.force,
+      });
+      if (!claimedRes.item) {
+        return { queue: claimedRes.queue };
+      }
+
+      const claimed = claimedRes.item;
+      await this.emitEvent(
+        'conversation.queue_updated',
+        options.source || 'queue-drain',
+        `대기열 메시지 전송 시작: ${conversationId}`,
+        { conversationId, queue: claimedRes.queue },
+        paths,
+      );
+
+      let dispatched: SendConversationMessageResult;
+      try {
+        dispatched = await this.localSendConversationMessage(
+          {
+            conversationId,
+            message: claimed.message,
+            model: claimed.model,
+            allowContinueFallback: false,
+          },
+          options.source || 'queue',
+        );
+      } catch (err) {
+        dispatched = {
+          ok: false,
+          conversationId,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+
+      if (dispatched.ok) {
+        this.lastQueueDispatchAt.set(conversationId, Date.now());
+      }
+
+      const finalQueue = await finishClaimedQueueMessage(
+        paths,
+        conversationId,
+        claimed.id,
+        dispatched.ok
+          ? { ok: true }
+          : { ok: false, error: dispatched.error || '메시지 전송 실패' },
+      );
+
+      await this.emitEvent(
+        'conversation.queue_updated',
+        options.source || 'queue-drain',
+        dispatched.ok
+          ? `대기열 메시지 전송 완료 (${finalQueue.items.length}개 남음)`
+          : `대기열 메시지 전송 실패: ${dispatched.error || '오류'}`,
+        { conversationId, queue: finalQueue },
+        paths,
+      );
+
+      if (
+        !finalQueue.paused &&
+        finalQueue.items.some((it) => it.status === 'queued')
+      ) {
+        this.ensureQueueDrainTimer();
+      }
+      return { queue: finalQueue, dispatched };
+    } finally {
+      this.queueDispatchInFlight.delete(conversationId);
+    }
   }
 
   async sendConversationMessage(
@@ -2958,6 +3263,10 @@ export class AgyControlEngine {
   }
 
   async shutdownRuntimes(): Promise<void> {
+    if (this.queueDrainTimer) {
+      clearInterval(this.queueDrainTimer);
+      this.queueDrainTimer = null;
+    }
     if (this.hostMonitorTimer) {
       clearInterval(this.hostMonitorTimer);
       this.hostMonitorTimer = null;

@@ -14,6 +14,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Code2,
   Copy,
   CornerDownLeft,
@@ -21,10 +22,15 @@ import {
   FileDiff,
   FileText,
   Image as ImageIcon,
+  ListPlus,
   ListTree,
   Loader2,
   Menu,
+  Pause,
+  Pencil,
+  Play,
   RefreshCw,
+  RotateCcw,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -32,6 +38,7 @@ import {
   Terminal,
   ThumbsDown,
   ThumbsUp,
+  Trash2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -39,7 +46,10 @@ import type {
   AgyEvent,
   ChatMediaItem,
   ChatTurn,
+  ConversationMessageQueueState,
   ConversationTranscriptResult,
+  MessageQueueManageAction,
+  QueuedConversationMessage,
   SendConversationMessageResult,
 } from '../../shared/types.js';
 import {
@@ -472,6 +482,10 @@ export function ConversationChatView({
     null,
   );
   const [pollUntil, setPollUntil] = useState<number>(0);
+  const [queueState, setQueueState] =
+    useState<ConversationMessageQueueState | null>(null);
+  const [queueExpanded, setQueueExpanded] = useState(true);
+  const [queueBusy, setQueueBusy] = useState(false);
   const [lightboxState, setLightboxState] = useState<{
     items: LightboxItem[];
     index: number;
@@ -536,6 +550,9 @@ export function ConversationChatView({
         );
         if (mySeq !== fetchSeqRef.current) return;
         setTranscript(res);
+        if (res.messageQueue) {
+          setQueueState(res.messageQueue);
+        }
         writeCachedTranscript(res);
       } catch (err) {
         if (!silent && mySeq === fetchSeqRef.current) {
@@ -564,6 +581,7 @@ export function ConversationChatView({
     setRawTurns({});
     setViewMenuOpen(false);
     setVotes(loadTurnVotes(conversationId));
+    setQueueState(cached?.messageQueue ?? null);
     setShowScrollBottom(false);
     // If cached snapshot exists, hydrate silently in background without flash of skeleton!
     void loadTranscript(Boolean(cached), initialLim);
@@ -572,6 +590,29 @@ export function ConversationChatView({
 
   useEffect(() => {
     if (!lastSseEvent) return;
+    if (lastSseEvent.type === 'conversation.queue_updated') {
+      const evCid =
+        typeof lastSseEvent.payload?.conversationId === 'string'
+          ? lastSseEvent.payload.conversationId
+          : undefined;
+      if (!evCid || evCid === conversationId) {
+        const nextQueue = lastSseEvent.payload?.queue as
+          | ConversationMessageQueueState
+          | undefined;
+        if (nextQueue && Array.isArray(nextQueue.items)) {
+          setQueueState(nextQueue);
+        } else {
+          void callTool<ConversationMessageQueueState>(
+            app,
+            'app_get_message_queue',
+            { conversationId },
+          )
+            .then((q) => setQueueState(q))
+            .catch(() => undefined);
+        }
+      }
+      return;
+    }
     if (
       lastSseEvent.type !== 'conversation.updated' &&
       lastSseEvent.type !== 'conversation.created'
@@ -585,7 +626,7 @@ export function ConversationChatView({
     if (!evCid || evCid === conversationId) {
       void loadTranscript(true);
     }
-  }, [lastSseEvent, conversationId, loadTranscript]);
+  }, [lastSseEvent, conversationId, loadTranscript, app]);
 
   useEffect(() => {
     if (!viewMenuOpen) return;
@@ -694,9 +735,103 @@ export function ConversationChatView({
     }, 30);
   }
 
+  const queueItems = queueState?.items ?? [];
+  const queuePaused = Boolean(queueState?.paused);
+
+  async function enqueueMessage(overridePrompt?: string) {
+    const rawInput = overridePrompt !== undefined ? overridePrompt : draft;
+    const trimmed = rawInput.trim();
+    if (!trimmed || queueBusy) return;
+
+    const messagePayload =
+      overridePrompt !== undefined
+        ? trimmed
+        : buildPrefixedMessage(trimmed, composerMode);
+
+    triggerHaptic('light');
+    try {
+      setQueueBusy(true);
+      const res = await callTool<{
+        item: QueuedConversationMessage;
+        queue: ConversationMessageQueueState;
+      }>(app, 'app_enqueue_conversation_message', {
+        conversationId,
+        message: messagePayload,
+        displayText: trimmed,
+        model: modelTier,
+        mode: composerMode,
+      });
+      setQueueState(res.queue);
+      setQueueExpanded(true);
+      if (overridePrompt === undefined) {
+        setDraft('');
+      }
+      onToast(
+        'success',
+        lsConnected
+          ? `대기열 #${res.queue.items.length}에 추가했습니다 (응답 완료 시 자동 전송).`
+          : `대기열 #${res.queue.items.length}에 저장했습니다 (LS 연결 시 자동 전송).`,
+      );
+      setPollUntil(Date.now() + 20_000);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setQueueBusy(false);
+    }
+  }
+
+  async function handleQueueAction(
+    action: MessageQueueManageAction,
+    extra: {
+      itemId?: string;
+      direction?: 'up' | 'down' | 'top' | 'bottom';
+      message?: string;
+    } = {},
+  ) {
+    if (queueBusy) return;
+    triggerHaptic('light');
+    try {
+      setQueueBusy(true);
+      const res = await callTool<{
+        queue: ConversationMessageQueueState;
+        dispatched?: SendConversationMessageResult;
+      }>(app, 'app_manage_message_queue', {
+        conversationId,
+        action,
+        ...extra,
+      });
+      setQueueState(res.queue);
+      if (action === 'send_now') {
+        if (res.dispatched?.ok) {
+          onToast('success', '대기 메시지를 즉시 전송했습니다.');
+          setPollUntil(Date.now() + 20_000);
+          await loadTranscript(true);
+        } else if (res.dispatched?.error) {
+          onToast('error', res.dispatched.error);
+        }
+      } else if (action === 'clear') {
+        onToast('info', '메시지 대기열을 비웠습니다.');
+      }
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setQueueBusy(false);
+    }
+  }
+
+  function handleEditQueuedItem(item: QueuedConversationMessage) {
+    const nextDraft = (item.displayText || item.message).trim();
+    if (nextDraft) {
+      setDraft((prev) => (prev.trim() ? `${prev}\n${nextDraft}` : nextDraft));
+    }
+    void handleQueueAction('remove', { itemId: item.id });
+    window.setTimeout(() => textareaRef.current?.focus(), 30);
+  }
+
   async function submitMessage(
     allowContinueFallback = false,
     overridePrompt?: string,
+    forceImmediate = false,
   ) {
     const rawInput =
       overridePrompt !== undefined
@@ -705,7 +840,17 @@ export function ConversationChatView({
           ? crossProjectPrompt
           : draft;
     const trimmed = rawInput.trim();
-    if (!trimmed || sending) return;
+    if (!trimmed) return;
+
+    const shouldAutoQueue =
+      !forceImmediate &&
+      !allowContinueFallback &&
+      (!lsConnected || isRunning || sending || queueItems.length > 0);
+    if (shouldAutoQueue) {
+      await enqueueMessage(overridePrompt);
+      return;
+    }
+    if (sending) return;
 
     const messagePayload =
       overridePrompt !== undefined
@@ -840,7 +985,7 @@ export function ConversationChatView({
   function handleFollowUpAction(prompt: string) {
     const clean = prompt.trim();
     if (!clean) return;
-    if (lsConnected && prefs.instantFollowUpSend && !sending && !isRunning) {
+    if (lsConnected && prefs.instantFollowUpSend) {
       void submitMessage(false, clean);
       return;
     }
@@ -1814,8 +1959,193 @@ export function ConversationChatView({
         <LiveTaskCard liveTask={transcript.liveTask} isRunning={isRunning} />
       )}
 
-      {/* ChatGPT Floating Pill Composer */}
+      {/* ChatGPT Floating Pill Composer + Message Queue Tray */}
       <div className="chatgpt-composer-dock">
+        {(queueItems.length > 0 || queuePaused) && (
+          <div className="v6-queue-tray" aria-label="메시지 대기열">
+            <div className="v6-queue-head">
+              <button
+                type="button"
+                className="v6-queue-toggle"
+                onClick={() => setQueueExpanded((v) => !v)}
+                aria-expanded={queueExpanded}
+              >
+                <span
+                  className={`v6-queue-dot ${
+                    queueItems.some((it) => it.status === 'failed')
+                      ? 'is-err'
+                      : queueItems.some((it) => it.status === 'sending')
+                        ? 'is-sending'
+                        : queuePaused
+                          ? 'is-paused'
+                          : 'is-ready'
+                  }`}
+                />
+                <span className="v6-queue-title">
+                  메시지 대기열 ({queueItems.length})
+                </span>
+                <span className="v6-queue-sub">
+                  {queuePaused
+                    ? '일시정지됨'
+                    : queueItems.some((it) => it.status === 'failed')
+                      ? '오류 확인'
+                      : !lsConnected
+                        ? 'LS 연결 시 자동 전송'
+                        : isRunning
+                          ? '현재 응답 후 자동 전송'
+                          : '순차 전송 준비'}
+                </span>
+                {queueExpanded ? (
+                  <ChevronDown size={14} aria-hidden="true" />
+                ) : (
+                  <ChevronUp size={14} aria-hidden="true" />
+                )}
+              </button>
+              <div className="v6-queue-head-actions">
+                <button
+                  type="button"
+                  className="v6-queue-head-btn"
+                  disabled={queueBusy}
+                  onClick={() =>
+                    void handleQueueAction(queuePaused ? 'resume' : 'pause')
+                  }
+                  title={queuePaused ? '대기열 재개' : '대기열 일시정지'}
+                >
+                  {queuePaused ? <Play size={12} /> : <Pause size={12} />}
+                  <span>{queuePaused ? '재개' : '일시정지'}</span>
+                </button>
+                {queueItems.length > 0 && (
+                  <button
+                    type="button"
+                    className="v6-queue-head-btn is-danger"
+                    disabled={queueBusy}
+                    onClick={() => void handleQueueAction('clear')}
+                    title="대기열 전체 삭제"
+                    aria-label="대기열 비우기"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {queueExpanded && queueItems.length > 0 && (
+              <div className="v6-queue-list">
+                {queueItems.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className={`v6-queue-item is-${item.status}`}
+                  >
+                    <span className="v6-queue-idx mono">#{idx + 1}</span>
+                    <div className="v6-queue-body">
+                      <div className="v6-queue-text">
+                        {item.displayText || item.message}
+                      </div>
+                      <div className="v6-queue-meta">
+                        {item.status === 'sending' && (
+                          <span className="chat-badge ok">전송 중</span>
+                        )}
+                        {item.status === 'failed' && (
+                          <span className="chat-badge err">
+                            실패{item.error ? `: ${item.error}` : ''}
+                          </span>
+                        )}
+                        {item.mode && item.mode !== 'agent' && (
+                          <span className="v6-queue-chip">
+                            {item.mode === 'plan' ? '계획 먼저' : '설명·분석'}
+                          </span>
+                        )}
+                        {item.model && (
+                          <span className="v6-queue-chip mono">
+                            {item.model}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="v6-queue-actions">
+                      {item.status === 'failed' && (
+                        <button
+                          type="button"
+                          className="v6-queue-icon-btn"
+                          title="다시 시도"
+                          aria-label="대기 메시지 다시 시도"
+                          disabled={queueBusy}
+                          onClick={() =>
+                            void handleQueueAction('retry', { itemId: item.id })
+                          }
+                        >
+                          <RotateCcw size={13} />
+                        </button>
+                      )}
+                      {item.status !== 'sending' && lsConnected && (
+                        <button
+                          type="button"
+                          className="v6-queue-icon-btn"
+                          title="지금 바로 전송"
+                          aria-label="지금 바로 전송"
+                          disabled={queueBusy}
+                          onClick={() =>
+                            void handleQueueAction('send_now', {
+                              itemId: item.id,
+                            })
+                          }
+                        >
+                          <Play size={12} />
+                        </button>
+                      )}
+                      {idx > 0 && item.status !== 'sending' && (
+                        <button
+                          type="button"
+                          className="v6-queue-icon-btn"
+                          title="위로 이동"
+                          aria-label="대기 순서 위로 이동"
+                          disabled={queueBusy}
+                          onClick={() =>
+                            void handleQueueAction('move', {
+                              itemId: item.id,
+                              direction: 'up',
+                            })
+                          }
+                        >
+                          <ArrowUp size={13} />
+                        </button>
+                      )}
+                      {item.status !== 'sending' && (
+                        <button
+                          type="button"
+                          className="v6-queue-icon-btn"
+                          title="수정"
+                          aria-label="대기 메시지 수정"
+                          disabled={queueBusy}
+                          onClick={() => handleEditQueuedItem(item)}
+                        >
+                          <Pencil size={12} />
+                        </button>
+                      )}
+                      {item.status !== 'sending' && (
+                        <button
+                          type="button"
+                          className="v6-queue-icon-btn"
+                          title="대기열에서 삭제"
+                          aria-label="대기열에서 삭제"
+                          disabled={queueBusy}
+                          onClick={() =>
+                            void handleQueueAction('remove', {
+                              itemId: item.id,
+                            })
+                          }
+                        >
+                          <X size={13} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {crossProjectPrompt && (
           <div
             className="notice warning"
@@ -1827,7 +2157,7 @@ export function ConversationChatView({
             <button
               className="btn btn-primary btn-sm"
               disabled={sending}
-              onClick={() => void submitMessage(true)}
+              onClick={() => void submitMessage(true, undefined, true)}
             >
               이 맥락으로 새 대화 이어쓰기
             </button>
@@ -1846,11 +2176,12 @@ export function ConversationChatView({
             rows={1}
             className="chatgpt-pill-textarea"
             placeholder={
-              lsConnected
-                ? '무엇이든 물어보세요'
-                : '게이트웨이 LS 연결이 필요합니다'
+              !lsConnected
+                ? 'LS 오프라인 — 입력하면 대기열에 저장됩니다'
+                : isRunning || queueItems.length > 0
+                  ? '응답 중에도 다음 메시지를 대기열에 추가할 수 있습니다'
+                  : '무엇이든 물어보세요'
             }
-            disabled={!lsConnected || sending}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
@@ -1893,14 +2224,46 @@ export function ConversationChatView({
                 </span>
               )}
             </div>
-            <button
-              type="submit"
-              className="chatgpt-send-circle"
-              disabled={!lsConnected || sending || !draft.trim()}
-              aria-label="전송"
-            >
-              <ArrowUp size={18} strokeWidth={2.5} />
-            </button>
+            <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+              {lsConnected && !isRunning && queueItems.length === 0 && (
+                <button
+                  type="button"
+                  className="v6-queue-add-pill"
+                  disabled={!draft.trim() || queueBusy}
+                  title="지금 바로 보내지 않고 대기열에 예약"
+                  aria-label="대기열에 예약"
+                  onClick={() => void enqueueMessage()}
+                >
+                  <ListPlus size={14} />
+                  <span>대기</span>
+                </button>
+              )}
+              <button
+                type="submit"
+                className={`chatgpt-send-circle ${
+                  !lsConnected || isRunning || queueItems.length > 0
+                    ? 'is-queue-mode'
+                    : ''
+                }`}
+                disabled={!draft.trim() || queueBusy}
+                title={
+                  !lsConnected || isRunning || queueItems.length > 0
+                    ? '대기열에 추가'
+                    : '전송'
+                }
+                aria-label={
+                  !lsConnected || isRunning || queueItems.length > 0
+                    ? '대기열에 추가'
+                    : '전송'
+                }
+              >
+                {!lsConnected || isRunning || queueItems.length > 0 ? (
+                  <ListPlus size={17} strokeWidth={2.3} />
+                ) : (
+                  <ArrowUp size={18} strokeWidth={2.5} />
+                )}
+              </button>
+            </div>
           </div>
         </form>
       </div>
