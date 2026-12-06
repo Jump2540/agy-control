@@ -1,6 +1,7 @@
 package com.agycontrol.app;
 
 import android.annotation.SuppressLint;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.net.ConnectivityManager;
@@ -10,7 +11,9 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.MediaStore;
 import android.provider.Settings;
+import android.util.Base64;
 import android.view.HapticFeedbackConstants;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
@@ -39,6 +42,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.concurrent.ExecutorService;
@@ -412,6 +416,62 @@ public class MainActivity extends AppCompatActivity {
         public void openExternalUrl(String url) {
             if (url != null && (url.startsWith("https://") || url.startsWith("http://"))) {
                 openExternalBrowser(url);
+            }
+        }
+
+        @JavascriptInterface
+        public String saveMediaBase64(String base64Data, String fileName, String mimeType) {
+            try {
+                if (base64Data == null || base64Data.isEmpty()) {
+                    return "{\"ok\":false,\"error\":\"Empty media payload\"}";
+                }
+                byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
+                String safeName = (fileName == null || fileName.trim().isEmpty())
+                        ? "agy-image-" + System.currentTimeMillis() + ".png"
+                        : fileName.replaceAll("[\\\\/:*?\"<>|]", "_");
+                String safeMime = (mimeType == null || mimeType.trim().isEmpty())
+                        ? "image/png"
+                        : mimeType.split(";")[0].trim();
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                    values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/AGYControl");
+                    Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) {
+                        return "{\"ok\":false,\"error\":\"Failed to allocate MediaStore download URI\"}";
+                    }
+                    try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                        if (out == null) {
+                            return "{\"ok\":false,\"error\":\"Failed to open output stream\"}";
+                        }
+                        out.write(bytes);
+                    }
+                } else {
+                    File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                    if (dir == null) dir = getCacheDir();
+                    File outDir = new File(dir, "AGYControl");
+                    if (!outDir.exists()) outDir.mkdirs();
+                    File outFile = new File(outDir, safeName);
+                    try (FileOutputStream out = new FileOutputStream(outFile)) {
+                        out.write(bytes);
+                    }
+                }
+
+                JSONObject res = new JSONObject();
+                res.put("ok", true);
+                res.put("fileName", safeName);
+                return res.toString();
+            } catch (Exception err) {
+                try {
+                    JSONObject errObj = new JSONObject();
+                    errObj.put("ok", false);
+                    errObj.put("error", err.getMessage() != null ? err.getMessage() : err.toString());
+                    return errObj.toString();
+                } catch (Exception ignored) {
+                    return "{\"ok\":false,\"error\":\"Save failed\"}";
+                }
             }
         }
 

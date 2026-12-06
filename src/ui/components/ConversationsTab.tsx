@@ -24,8 +24,10 @@ import {
   attachModelContext,
   callTool,
   formatRelativeTime,
+  openFileInAuxPane,
   sendChatMessage,
 } from '../api.js';
+import { triggerHaptic } from '../feedback.js';
 import { Modal, SegmentedControl } from './UiPrimitives.js';
 import { ConversationChatView } from './ConversationChatView.js';
 
@@ -302,14 +304,25 @@ export function ConversationsTab({
                       </button>
                     </div>
                   </div>
-                  <div className="row" style={{ fontSize: 11 }}>
+                  <div className="row" style={{ fontSize: 11, gap: 6, flexWrap: 'wrap' }}>
                     {s.artifactFiles.length === 0 ? (
                       <span className="muted">저장된 아티팩트 없음</span>
                     ) : (
                       s.artifactFiles.map((f) => (
-                        <span key={f} className="pill mono">
+                        <button
+                          key={f}
+                          type="button"
+                          className="pill mono v6-artifact-pill-btn"
+                          title={`미리보기 열기: ${f}`}
+                          onClick={() => {
+                            triggerHaptic('light');
+                            void openFileInAuxPane(app, f, {
+                              conversationId: s.id,
+                            });
+                          }}
+                        >
                           {f}
-                        </span>
+                        </button>
                       ))
                     )}
                   </div>

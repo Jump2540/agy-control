@@ -1013,6 +1013,85 @@ test('Dedicated standalone app hosting, manifest, tool dispatcher, and scoped fi
     );
     assert.equal(blockedFileRes.status, 400);
 
+    // 3b. Image preview returns base64 dataUrl & /api/v1/files/raw streams exact binary PNG
+    const samplePngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const samplePngPath = path.join(paths.appDataDir, 'brain', 'demo-conv', 'scratch', 'shot.png');
+    await fs.mkdir(path.dirname(samplePngPath), { recursive: true });
+    await fs.writeFile(samplePngPath, samplePngBytes);
+
+    const imgPreviewRes = await fetch(
+      `${gw.baseUrl}/api/v1/tools/app_read_file_preview`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${secretToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          filePath: 'scratch/shot.png',
+          conversationId: 'demo-conv',
+        }),
+      },
+    );
+    assert.equal(imgPreviewRes.status, 200);
+    const imgPreviewPayload = (await imgPreviewRes.json()) as {
+      structuredContent?: { kind?: string; mimeType?: string; dataUrl?: string };
+    };
+    assert.equal(imgPreviewPayload.structuredContent?.kind, 'image');
+    assert.equal(imgPreviewPayload.structuredContent?.mimeType, 'image/png');
+    assert.ok(
+      imgPreviewPayload.structuredContent?.dataUrl?.startsWith('data:image/png;base64,'),
+    );
+
+    const rawPngRes = await fetch(
+      `${gw.baseUrl}/api/v1/files/raw?path=${encodeURIComponent('scratch/shot.png')}&conversationId=demo-conv`,
+      {
+        headers: { Authorization: `Bearer ${secretToken}` },
+      },
+    );
+    assert.equal(rawPngRes.status, 200);
+    assert.equal(rawPngRes.headers.get('content-type'), 'image/png');
+    const fetchedBuf = Buffer.from(await rawPngRes.arrayBuffer());
+    assert.equal(Buffer.compare(fetchedBuf, samplePngBytes), 0);
+
+    const blockedRawRes = await fetch(
+      `${gw.baseUrl}/api/v1/files/raw?path=${encodeURIComponent(path.join(paths.pluginDataDir, 'gateway.json'))}`,
+      {
+        headers: { Authorization: `Bearer ${secretToken}` },
+      },
+    );
+    assert.equal(blockedRawRes.status, 400);
+
+    // 3c. Image-only USER_INPUT transcript turn & mediaFiles are preserved cleanly
+    const txDir = path.join(paths.appDataDir, 'brain', 'demo-conv', '.system_generated', 'logs');
+    await fs.mkdir(txDir, { recursive: true });
+    await fs.writeFile(
+      path.join(txDir, 'transcript.jsonl'),
+      `${JSON.stringify({
+        step_index: 0,
+        type: 'USER_INPUT',
+        created_at: new Date().toISOString(),
+        content: '<USER_REQUEST>\n\n</USER_REQUEST>',
+        media: [{ mime_type: 'image/png', uri: samplePngPath }],
+      })}\n`,
+      'utf8',
+    );
+    const txRes = await fetch(
+      `${gw.baseUrl}/api/v1/conversations/demo-conv/transcript`,
+      { headers: { Authorization: `Bearer ${secretToken}` } },
+    );
+    assert.equal(txRes.status, 200);
+    const txJson = (await txRes.json()) as {
+      turns: Array<{ role: string; media?: Array<{ uri: string; mimeType: string }> }>;
+      mediaFiles?: string[];
+    };
+    assert.equal(txJson.turns.length, 1);
+    assert.equal(txJson.turns[0].media?.[0]?.mimeType, 'image/png');
+    assert.ok(txJson.mediaFiles?.includes('scratch/shot.png'));
+
     // 4. External network metadata & security headers
     assert.equal(htmlRes.headers.get('referrer-policy'), 'no-referrer');
     assert.equal(htmlRes.headers.get('x-content-type-options'), 'nosniff');

@@ -63,6 +63,7 @@ import {
   readCachedBootstrap,
   readSavedEndpoints,
   recordSavedEndpoint,
+  saveMediaToDevice,
   sendChatMessage,
   writeCachedBootstrap,
 } from './api.js';
@@ -82,6 +83,7 @@ import {
   startNativeApkUpdate,
 } from './updater.js';
 import { AccountAvatar, Modal, Toast, ToastState } from './components/UiPrimitives.js';
+import { ImageLightbox } from './components/ImageLightbox.js';
 import { OverviewTab } from './components/OverviewTab.js';
 import { AccountsTab } from './components/AccountsTab.js';
 import { ConversationsTab } from './components/ConversationsTab.js';
@@ -300,6 +302,23 @@ function StandaloneAppShell() {
   const [filePreview, setFilePreview] = useState<FilePreviewPayload | null>(
     null,
   );
+
+  useEffect(() => {
+    if (!filePreview || typeof window === 'undefined') return;
+    const win = window as unknown as {
+      __agyCloseActiveOverlay?: (() => boolean) | null;
+    };
+    const prev = win.__agyCloseActiveOverlay;
+    win.__agyCloseActiveOverlay = () => {
+      setFilePreview(null);
+      return true;
+    };
+    return () => {
+      if (win.__agyCloseActiveOverlay) {
+        win.__agyCloseActiveOverlay = prev ?? null;
+      }
+    };
+  }, [filePreview]);
   const lastEventIdRef = useRef<string | null>(null);
   const sseConnectedRef = useRef(false);
   const hadConnectedOnceRef = useRef(false);
@@ -1183,22 +1202,68 @@ function StandaloneAppShell() {
         showToast={showToast}
       />
 
-      {filePreview && (
-        <Modal
-          open={Boolean(filePreview)}
-          title={`${filePreview.fileName} (${formatBytes(filePreview.sizeBytes)})`}
-          onClose={() => setFilePreview(null)}
-        >
-          <div className="list-stack" style={{ gap: 8 }}>
-            <div className="mono muted" style={{ fontSize: 11 }}>
-              {filePreview.filePath}
+      {filePreview &&
+        (filePreview.kind === 'image' && filePreview.dataUrl ? (
+          <ImageLightbox
+            items={[
+              {
+                src: filePreview.dataUrl,
+                alt: filePreview.fileName,
+                mimeType: filePreview.mimeType,
+                sizeBytes: filePreview.sizeBytes,
+              },
+            ]}
+            app={bridge ?? undefined}
+            onToast={showToast}
+            onClose={() => setFilePreview(null)}
+          />
+        ) : (
+          <Modal
+            open={Boolean(filePreview)}
+            title={`${filePreview.fileName} (${formatBytes(filePreview.sizeBytes)})`}
+            onClose={() => setFilePreview(null)}
+          >
+            <div className="list-stack" style={{ gap: 8 }}>
+              <div className="row-between" style={{ gap: 8 }}>
+                <div className="mono muted" style={{ fontSize: 11, overflowWrap: 'anywhere' }}>
+                  {filePreview.filePath}
+                </div>
+                {filePreview.dataUrl && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      void saveMediaToDevice(
+                        filePreview.dataUrl!,
+                        filePreview.fileName,
+                        filePreview.mimeType || 'application/octet-stream',
+                      ).then(() => showToast('success', `저장됨: ${filePreview.fileName}`))
+                    }
+                  >
+                    다운로드
+                  </button>
+                )}
+              </div>
+              {filePreview.kind === 'pdf' && filePreview.dataUrl ? (
+                <iframe
+                  title={filePreview.fileName}
+                  src={filePreview.dataUrl}
+                  style={{
+                    width: '100%',
+                    height: '64vh',
+                    border: '1px solid var(--border-primary)',
+                    borderRadius: 10,
+                    background: '#fff',
+                  }}
+                />
+              ) : (
+                <pre className="code-block" style={{ maxHeight: '64vh' }}>
+                  {filePreview.content}
+                </pre>
+              )}
             </div>
-            <pre className="code-block" style={{ maxHeight: '64vh' }}>
-              {filePreview.content}
-            </pre>
-          </div>
-        </Modal>
-      )}
+          </Modal>
+        ))}
     </>
   );
 }
@@ -1353,6 +1418,12 @@ function DashboardWorkspace({
   useEffect(() => {
     if (typeof window === 'undefined') return;
     window.__agyHandleBack = () => {
+      const closeOverlay = (
+        window as unknown as { __agyCloseActiveOverlay?: (() => boolean) | null }
+      ).__agyCloseActiveOverlay;
+      if (closeOverlay && closeOverlay()) {
+        return 'handled';
+      }
       if (connModalOpen) {
         setConnModalOpen(false);
         return 'handled';

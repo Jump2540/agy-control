@@ -19,6 +19,8 @@ import {
   CornerDownLeft,
   Download,
   FileDiff,
+  FileText,
+  Image as ImageIcon,
   ListTree,
   Loader2,
   Menu,
@@ -35,19 +37,31 @@ import {
 } from 'lucide-react';
 import type {
   AgyEvent,
+  ChatMediaItem,
   ChatTurn,
   ConversationTranscriptResult,
   SendConversationMessageResult,
 } from '../../shared/types.js';
-import { type AppOrBridge, callTool, formatRelativeTime } from '../api.js';
+import {
+  type AppOrBridge,
+  callTool,
+  formatRelativeTime,
+  openFileInAuxPane,
+} from '../api.js';
 import { triggerHaptic } from '../feedback.js';
 import {
   deriveFollowUpQuestions,
   extractResponseOutline,
+  isImageFilePath,
   summarizeToolRunGroup,
   type ResponseOutlineEntry,
   type ToolRunGroupSummary,
 } from '../lib/chat-markdown.js';
+import {
+  ImageLightbox,
+  type LightboxItem,
+  MediaThumbnail,
+} from './ImageLightbox.js';
 import { LiveTaskCard } from './LiveTaskCard.js';
 import { FollowUpChipBar, MarkdownResponse } from './MarkdownResponse.js';
 
@@ -164,6 +178,7 @@ interface DisplayChatTurn {
   turn: ChatTurn;
   mergedThinking: string[];
   mergedToolCalls: Array<{ name: string; args?: unknown }>;
+  mergedMedia: ChatMediaItem[];
   mergedNotes: MergedStepNote[];
   mergedStepIndices: number[];
   hasError: boolean;
@@ -213,6 +228,7 @@ function buildDisplayTurns(
           turn: t,
           mergedThinking: t.thinking ? [t.thinking] : [],
           mergedToolCalls: toolCalls,
+          mergedMedia: t.media ? [...t.media] : [],
           mergedNotes: [],
           mergedStepIndices: [t.stepIndex],
           hasError: detectTurnError(t.text, toolCalls),
@@ -240,6 +256,8 @@ function buildDisplayTurns(
       const primaryTurn = items[primaryIdx];
       const mergedThinking: string[] = [];
       const mergedToolCalls: Array<{ name: string; args?: unknown }> = [];
+      const mergedMedia: ChatMediaItem[] = [];
+      const seenMediaKeys = new Set<string>();
       const mergedNotes: MergedStepNote[] = [];
       const mergedStepIndices: number[] = [];
       let anyError = false;
@@ -250,6 +268,15 @@ function buildDisplayTurns(
         if (st.thinking?.trim()) mergedThinking.push(st.thinking.trim());
         const tcs = st.toolCalls ?? [];
         if (tcs.length > 0) mergedToolCalls.push(...tcs);
+        if (Array.isArray(st.media)) {
+          for (const m of st.media) {
+            const key = m.uri.toLowerCase();
+            if (!seenMediaKeys.has(key)) {
+              seenMediaKeys.add(key);
+              mergedMedia.push(m);
+            }
+          }
+        }
         if (detectTurnError(st.text, tcs)) anyError = true;
         if (i !== primaryIdx && st.text?.trim()) {
           mergedNotes.push({ stepIndex: st.stepIndex, text: st.text.trim() });
@@ -259,6 +286,7 @@ function buildDisplayTurns(
       if (
         !options.showTools &&
         !primaryTurn.text?.trim() &&
+        mergedMedia.length === 0 &&
         mergedNotes.length === 0
       ) {
         return;
@@ -268,6 +296,7 @@ function buildDisplayTurns(
         turn: primaryTurn,
         mergedThinking,
         mergedToolCalls,
+        mergedMedia,
         mergedNotes,
         mergedStepIndices,
         hasError: anyError,
@@ -289,12 +318,17 @@ function buildDisplayTurns(
   for (const t of turns) {
     if (t.role === 'user') {
       flushAssistantStreak();
-      if (t.text?.trim() || (t.toolCalls && t.toolCalls.length > 0)) {
+      if (
+        t.text?.trim() ||
+        (t.media && t.media.length > 0) ||
+        (t.toolCalls && t.toolCalls.length > 0)
+      ) {
         const toolCalls = t.toolCalls ?? [];
         result.push({
           turn: t,
           mergedThinking: [],
           mergedToolCalls: toolCalls,
+          mergedMedia: t.media ? [...t.media] : [],
           mergedNotes: [],
           mergedStepIndices: [t.stepIndex],
           hasError: false,
@@ -438,6 +472,34 @@ export function ConversationChatView({
     null,
   );
   const [pollUntil, setPollUntil] = useState<number>(0);
+  const [lightboxState, setLightboxState] = useState<{
+    items: LightboxItem[];
+    index: number;
+  } | null>(null);
+
+  const openLightbox = useCallback((items: LightboxItem[], index = 0) => {
+    setLightboxState({ items, index });
+  }, []);
+
+  const conversationMediaItems = useMemo<LightboxItem[]>(() => {
+    const list = transcript?.mediaFiles ?? [];
+    return list
+      .filter((f) => isImageFilePath(f))
+      .map((f) => ({
+        src: f,
+        alt: f.split('/').pop() || f,
+        isLocalFile: true,
+        conversationId,
+      }));
+  }, [transcript?.mediaFiles, conversationId]);
+
+  const conversationArtifactFiles = useMemo(() => {
+    const merged = new Set<string>([
+      ...(transcript?.mediaFiles ?? []),
+      ...(transcript?.artifactFiles ?? []),
+    ]);
+    return Array.from(merged).sort();
+  }, [transcript?.mediaFiles, transcript?.artifactFiles]);
 
   const messagesRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -1089,6 +1151,67 @@ export function ConversationChatView({
                   </button>
                 </div>
 
+                {conversationArtifactFiles.length > 0 && (
+                  <>
+                    <div className="v6-pop-sep" />
+                    <div className="v6-pop-label">
+                      <ImageIcon size={11} style={{ marginRight: 4 }} />
+                      <span>이미지 · 아티팩트 ({conversationArtifactFiles.length})</span>
+                    </div>
+                    <div className="v6-pop-outline">
+                      {conversationArtifactFiles.slice(0, 14).map((f) => {
+                        const isImg = isImageFilePath(f);
+                        const label = f.split('/').pop() || f;
+                        return (
+                          <button
+                            key={f}
+                            type="button"
+                            className="v6-pop-outline-item lv-2"
+                            onClick={() => {
+                              setViewMenuOpen(false);
+                              if (isImg) {
+                                const imgIdx = conversationMediaItems.findIndex(
+                                  (it) => it.src === f,
+                                );
+                                openLightbox(
+                                  conversationMediaItems.length > 0
+                                    ? conversationMediaItems
+                                    : [
+                                        {
+                                          src: f,
+                                          alt: label,
+                                          isLocalFile: true,
+                                          conversationId,
+                                        },
+                                      ],
+                                  imgIdx >= 0 ? imgIdx : 0,
+                                );
+                              } else {
+                                void openFileInAuxPane(app, f, {
+                                  conversationId,
+                                }).then((res) => {
+                                  if (!res.opened && res.reason) {
+                                    onToast('error', res.reason);
+                                  }
+                                });
+                              }
+                            }}
+                          >
+                            {isImg ? (
+                              <ImageIcon size={12} aria-hidden="true" />
+                            ) : (
+                              <FileText size={12} aria-hidden="true" />
+                            )}
+                            <span className="v6-pop-outline-text mono">
+                              {label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+
                 {outlineEntries.length > 0 && (
                   <>
                     <div className="v6-pop-sep" />
@@ -1219,6 +1342,7 @@ export function ConversationChatView({
               turn,
               mergedThinking,
               mergedToolCalls,
+              mergedMedia,
               mergedNotes,
               hasError,
             } = dt;
@@ -1230,12 +1354,40 @@ export function ConversationChatView({
             const isLatestAssistant = dtIdx === lastAssistantDisplayIdx;
 
             if (isUser) {
+              const userLightboxItems: LightboxItem[] = mergedMedia.map((m) => ({
+                src: m.uri,
+                alt: m.name || '업로드 이미지',
+                isLocalFile:
+                  !/^https?:/i.test(m.uri) && !m.uri.startsWith('data:'),
+                mimeType: m.mimeType,
+                conversationId,
+              }));
               return (
                 <div
                   key={`${turn.stepIndex}-${turn.role}`}
                   className="chat-bubble-row user"
                 >
-                  <div className="chat-bubble user">{turn.text}</div>
+                  {userLightboxItems.length > 0 && (
+                    <div
+                      className={`v6-user-media-grid ${
+                        userLightboxItems.length === 1 ? 'is-single' : 'is-multi'
+                      }`}
+                    >
+                      {userLightboxItems.map((item, mIdx) => (
+                        <MediaThumbnail
+                          key={`${mIdx}-${item.src}`}
+                          item={item}
+                          app={app}
+                          variant="user"
+                          onToast={onToast}
+                          onOpen={() => openLightbox(userLightboxItems, mIdx)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  {turn.text?.trim() && (
+                    <div className="chat-bubble user">{turn.text}</div>
+                  )}
                   {(turn.externalSender || turn.timestamp) && (
                     <div className="chat-meta">
                       {turn.externalSender && (
@@ -1465,6 +1617,42 @@ export function ConversationChatView({
                   </div>
                 )}
 
+                {mergedMedia.length > 0 && (() => {
+                  const lowText = (turn.text || '').toLowerCase();
+                  const extraMedia = mergedMedia.filter((m) => {
+                    const base = (
+                      m.uri.split(/[\\/]/).pop() ||
+                      m.name ||
+                      ''
+                    ).toLowerCase();
+                    if (!base) return true;
+                    return !lowText.includes(base);
+                  });
+                  if (extraMedia.length === 0) return null;
+                  const stripItems: LightboxItem[] = extraMedia.map((m) => ({
+                    src: m.uri,
+                    alt: m.name || '이미지',
+                    isLocalFile:
+                      !/^https?:/i.test(m.uri) && !m.uri.startsWith('data:'),
+                    mimeType: m.mimeType,
+                    conversationId,
+                  }));
+                  return (
+                    <div className="v6-media-strip">
+                      {stripItems.map((item, sIdx) => (
+                        <MediaThumbnail
+                          key={`${sIdx}-${item.src}`}
+                          item={item}
+                          app={app}
+                          variant="strip"
+                          onToast={onToast}
+                          onOpen={() => openLightbox(stripItems, sIdx)}
+                        />
+                      ))}
+                    </div>
+                  );
+                })()}
+
                 {turn.text &&
                   (isRaw ? (
                     <div className="chat-codebox" style={{ width: '100%' }}>
@@ -1480,8 +1668,10 @@ export function ConversationChatView({
                       text={turn.text}
                       turnId={String(turn.stepIndex)}
                       app={app}
+                      conversationId={conversationId}
                       onToast={onToast}
                       onFollowUp={handleFollowUpAction}
+                      onOpenLightbox={openLightbox}
                       compactSummary={prefs.summaryFirst}
                       detailsExpanded={Boolean(expandedDetails[turn.stepIndex])}
                       onToggleDetails={() =>
@@ -1714,6 +1904,16 @@ export function ConversationChatView({
           </div>
         </form>
       </div>
+
+      {lightboxState && (
+        <ImageLightbox
+          items={lightboxState.items}
+          initialIndex={lightboxState.index}
+          app={app}
+          onToast={onToast}
+          onClose={() => setLightboxState(null)}
+        />
+      )}
     </div>
   );
 }

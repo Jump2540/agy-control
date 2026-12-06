@@ -1,4 +1,11 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertCircle,
@@ -14,6 +21,7 @@ import {
   EyeOff,
   FileCode2,
   FileText,
+  Image as ImageIcon,
   Info,
   LayoutGrid,
   LayoutPanelLeft,
@@ -29,6 +37,7 @@ import {
   type ChartDataPoint,
   type FileArtifactItem,
   type FollowUpSuggestion,
+  type ImageAssetItem,
   type InlineNode,
   type ListItemAst,
   type MarkdownBlock,
@@ -38,11 +47,13 @@ import {
   type SpecListItem,
   type TableAlign,
   type TimelineStepItem,
+  classifyImageSource,
   detectTerminalExitStatus,
   extractMermaidFlowNodes,
   formatCodeLanguageLabel,
   formatMathForDisplay,
   inlineNodesToPlainText,
+  isImageFilePath,
   parseMarkdownBlocks,
   partitionMarkdownForSummary,
   tokenizeCodeLines,
@@ -51,8 +62,23 @@ import {
   type AppOrBridge,
   type FilePreviewPayload,
   callTool,
+  openFileInAuxPane,
+  resolveDataUrlForEmbed,
 } from '../api.js';
 import { triggerHaptic } from '../feedback.js';
+import {
+  ImageLightbox,
+  type LightboxItem,
+  MediaThumbnail,
+} from './ImageLightbox.js';
+
+interface MarkdownRenderCtxValue {
+  app?: AppOrBridge;
+  conversationId?: string;
+  onOpenLightbox?: (items: LightboxItem[], index?: number) => void;
+}
+
+const MarkdownRenderCtx = createContext<MarkdownRenderCtxValue>({});
 
 type ToastFn = (kind: 'info' | 'success' | 'error', msg: string) => void;
 
@@ -751,33 +777,106 @@ function FileLinkChip({
   lineRange?: string;
   onToast?: ToastFn;
 }) {
+  const { app, conversationId, onOpenLightbox } = useContext(MarkdownRenderCtx);
   const [copied, setCopied] = useState(false);
+  const [opening, setOpening] = useState(false);
   const fullDisplay = lineRange ? `${path}#${lineRange}` : path;
+  const isImg = isImageFilePath(path);
+
+  const handleClick = async () => {
+    if (isImg && onOpenLightbox) {
+      triggerHaptic('light');
+      onOpenLightbox(
+        [{ src: path, alt: label, isLocalFile: true, conversationId }],
+        0,
+      );
+      return;
+    }
+    if (app && !opening) {
+      setOpening(true);
+      try {
+        const cleanPath = path.replace(/#L\d+(?:-L?\d+)?$/i, '');
+        const res = await openFileInAuxPane(app, cleanPath, { conversationId });
+        if (res.opened) {
+          triggerHaptic('light');
+          return;
+        }
+      } catch {
+        // Fallback to clipboard copy below
+      } finally {
+        setOpening(false);
+      }
+    }
+    void copyTextSafely(fullDisplay, `파일 경로 복사: ${label}`, onToast).then(
+      (ok) => {
+        if (ok) {
+          setCopied(true);
+          window.setTimeout(() => setCopied(false), 1400);
+        }
+      },
+    );
+  };
 
   return (
     <button
       type="button"
-      className={`chat-file-chip ${copied ? 'copied' : ''}`}
-      title={`경로 복사: ${fullDisplay}`}
-      onClick={() => {
-        void copyTextSafely(fullDisplay, `파일 경로 복사: ${label}`, onToast).then(
-          (ok) => {
-            if (ok) {
-              setCopied(true);
-              window.setTimeout(() => setCopied(false), 1400);
-            }
-          },
-        );
-      }}
+      className={`chat-file-chip ${copied ? 'copied' : ''} ${isImg ? 'is-image' : ''}`}
+      title={
+        isImg
+          ? `이미지 보기: ${fullDisplay}`
+          : app
+            ? `미리보기 열기: ${fullDisplay}`
+            : `경로 복사: ${fullDisplay}`
+      }
+      onClick={() => void handleClick()}
     >
       {copied ? (
         <CheckCircle2 size={12} style={{ color: 'var(--chat-green)' }} />
+      ) : isImg ? (
+        <ImageIcon size={12} />
       ) : (
         <FileCode2 size={12} />
       )}
       <span className="chat-file-chip-label">{label}</span>
       {lineRange && <span className="chat-file-chip-line mono">{lineRange}</span>}
     </button>
+  );
+}
+
+function ImageGalleryBlock({
+  items,
+  onToast,
+}: {
+  items: ImageAssetItem[];
+  onToast?: ToastFn;
+}) {
+  const { app, conversationId, onOpenLightbox } = useContext(MarkdownRenderCtx);
+  const lightboxItems: LightboxItem[] = useMemo(
+    () =>
+      items.map((it) => ({
+        src: it.src,
+        alt: it.alt,
+        isLocalFile: it.isLocalFile,
+        conversationId,
+      })),
+    [items, conversationId],
+  );
+
+  return (
+    <div
+      className={`v6-img-grid ${items.length === 1 ? 'is-single' : 'is-multi'}`}
+    >
+      {lightboxItems.map((it, idx) => (
+        <MediaThumbnail
+          key={`${idx}-${it.src}`}
+          item={it}
+          app={app}
+          variant="card"
+          onToast={onToast}
+          onOpen={() => onOpenLightbox?.(lightboxItems, idx)}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -788,6 +887,7 @@ function InlineRenderer({
   nodes: InlineNode[];
   onToast?: ToastFn;
 }) {
+  const { app, conversationId, onOpenLightbox } = useContext(MarkdownRenderCtx);
   return (
     <>
       {nodes.map((node, idx) => {
@@ -846,6 +946,24 @@ function InlineRenderer({
                 onToast={onToast}
               />
             );
+          case 'image': {
+            const lbItem: LightboxItem = {
+              src: node.src,
+              alt: node.alt,
+              isLocalFile: node.isLocalFile,
+              conversationId,
+            };
+            return (
+              <MediaThumbnail
+                key={idx}
+                item={lbItem}
+                app={app}
+                variant="inline"
+                onToast={onToast}
+                onOpen={() => onOpenLightbox?.([lbItem], 0)}
+              />
+            );
+          }
           case 'link': {
             const isHash = node.href.startsWith('#');
             return (
@@ -1161,44 +1279,86 @@ function FileArtifactCard({
   items: FileArtifactItem[];
   onToast?: ToastFn;
 }) {
+  const { app, conversationId, onOpenLightbox } = useContext(MarkdownRenderCtx);
+
+  const openItemPreview = async (item: FileArtifactItem) => {
+    const targetSrc = item.path || item.href;
+    if (!targetSrc) return;
+    if (isImageFilePath(targetSrc) && onOpenLightbox) {
+      triggerHaptic('light');
+      onOpenLightbox(
+        [
+          {
+            src: targetSrc,
+            alt: item.name,
+            isLocalFile: Boolean(item.path) || !/^https?:/i.test(targetSrc),
+            conversationId,
+          },
+        ],
+        0,
+      );
+      return;
+    }
+    if (app && item.path) {
+      const res = await openFileInAuxPane(app, item.path, { conversationId });
+      if (res.opened) return;
+      onToast?.('error', res.reason || '파일을 열 수 없습니다.');
+    }
+  };
+
   return (
     <div className="chat-file-stack">
-      {items.map((item, idx) => (
-        <div key={idx} className="chat-card chat-file-card">
-          <div className="chat-file-icon" aria-hidden="true">
-            <FileText size={18} />
+      {items.map((item, idx) => {
+        const targetPath = item.path || item.href || item.name;
+        const isImg = isImageFilePath(targetPath);
+        const canPreview = Boolean(isImg || (app && item.path));
+        return (
+          <div key={idx} className="chat-card chat-file-card">
+            <div className="chat-file-icon" aria-hidden="true">
+              {isImg ? <ImageIcon size={18} /> : <FileText size={18} />}
+            </div>
+            <div className="chat-file-text">
+              <div className="chat-filename">{item.name}</div>
+              {item.meta && <div className="chat-muted-small">{item.meta}</div>}
+            </div>
+            <div className="chat-codehead-right">
+              {canPreview && (
+                <button
+                  type="button"
+                  className="chat-code-btn"
+                  title={isImg ? `이미지 보기: ${item.name}` : `미리보기: ${item.name}`}
+                  onClick={() => void openItemPreview(item)}
+                >
+                  <Eye size={13} />
+                </button>
+              )}
+              {item.path && (
+                <button
+                  type="button"
+                  className="chat-code-btn"
+                  title={`경로 복사: ${item.path}`}
+                  onClick={() =>
+                    void copyTextSafely(item.path!, '파일 경로를 복사했습니다.', onToast)
+                  }
+                >
+                  <Copy size={13} />
+                </button>
+              )}
+              {item.href && (
+                <a
+                  className="chat-code-btn"
+                  href={item.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="외부 링크 열기"
+                >
+                  <ExternalLink size={13} />
+                </a>
+              )}
+            </div>
           </div>
-          <div className="chat-file-text">
-            <div className="chat-filename">{item.name}</div>
-            {item.meta && <div className="chat-muted-small">{item.meta}</div>}
-          </div>
-          <div className="chat-codehead-right">
-            {item.path && (
-              <button
-                type="button"
-                className="chat-code-btn"
-                title={`경로 복사: ${item.path}`}
-                onClick={() =>
-                  void copyTextSafely(item.path!, '파일 경로를 복사했습니다.', onToast)
-                }
-              >
-                <Copy size={13} />
-              </button>
-            )}
-            {item.href && (
-              <a
-                className="chat-code-btn"
-                href={item.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="외부 링크 열기"
-              >
-                <ExternalLink size={13} />
-              </a>
-            )}
-          </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -1378,9 +1538,13 @@ function WidgetEmbedCard({
   app?: AppOrBridge;
   onToast?: ToastFn;
 }) {
+  const { conversationId } = useContext(MarkdownRenderCtx);
   const widgetId = useId();
   const displayTitle = useMemo(() => formatWidgetDisplayTitle(title), [title]);
   const [htmlSource, setHtmlSource] = useState<string | null>(
+    () => WIDGET_HTML_CACHE.get(path) ?? null,
+  );
+  const [inlinedHtml, setInlinedHtml] = useState<string | null>(
     () => WIDGET_HTML_CACHE.get(path) ?? null,
   );
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -1397,6 +1561,7 @@ function WidgetEmbedCard({
     const cached = WIDGET_HTML_CACHE.get(path);
     if (cached) {
       setHtmlSource(cached);
+      setInlinedHtml(cached);
       setLoading(false);
       return;
     }
@@ -1405,6 +1570,7 @@ function WidgetEmbedCard({
     setLoadError(null);
     void callTool<FilePreviewPayload>(app, 'app_read_file_preview', {
       filePath: path,
+      ...(conversationId ? { conversationId } : {}),
     })
       .then((res) => {
         if (!cancelled && typeof res?.content === 'string') {
@@ -1414,6 +1580,7 @@ function WidgetEmbedCard({
           }
           WIDGET_HTML_CACHE.set(path, res.content);
           setHtmlSource(res.content);
+          setInlinedHtml(res.content);
         }
       })
       .catch((err) => {
@@ -1427,7 +1594,59 @@ function WidgetEmbedCard({
     return () => {
       cancelled = true;
     };
-  }, [app, isHtml, path]);
+  }, [app, isHtml, path, conversationId]);
+
+  useEffect(() => {
+    if (!htmlSource || !app) {
+      setInlinedHtml(htmlSource);
+      return;
+    }
+    const imgSrcRe = /(<img\b[^>]*\bsrc\s*=\s*)(["'])([^"']+)\2/gi;
+    const matches: Array<{ rawSrc: string; targetSrc: string }> = [];
+    let m: RegExpExecArray | null;
+    while ((m = imgSrcRe.exec(htmlSource)) !== null) {
+      const rawSrc = m[3];
+      const classified = classifyImageSource(rawSrc);
+      if (classified?.isLocalFile) {
+        matches.push({ rawSrc, targetSrc: classified.src });
+      }
+      if (matches.length >= 12) break;
+    }
+    if (matches.length === 0) {
+      setInlinedHtml(htmlSource);
+      return;
+    }
+
+    let cancelled = false;
+    void (async () => {
+      const replacements = new Map<string, string>();
+      await Promise.all(
+        Array.from(new Set(matches.map((x) => `${x.rawSrc}:::${x.targetSrc}`))).map(
+          async (key) => {
+            const [rawSrc, targetSrc] = key.split(':::');
+            const dataUrl = await resolveDataUrlForEmbed(app, targetSrc, {
+              isLocalFile: true,
+              conversationId,
+            });
+            if (dataUrl) replacements.set(rawSrc, dataUrl);
+          },
+        ),
+      );
+      if (cancelled || replacements.size === 0) return;
+      const updated = htmlSource.replace(
+        imgSrcRe,
+        (full, prefix: string, quote: string, srcVal: string) => {
+          const rep = replacements.get(srcVal);
+          return rep ? `${prefix}${quote}${rep}${quote}` : full;
+        },
+      );
+      setInlinedHtml(updated);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [htmlSource, app, conversationId]);
 
   useEffect(() => {
     function onMsg(ev: MessageEvent) {
@@ -1452,11 +1671,29 @@ function WidgetEmbedCard({
 
   useEffect(() => {
     if (!fullscreen) return;
+    const win =
+      typeof window !== 'undefined'
+        ? (window as unknown as {
+            __agyCloseActiveOverlay?: (() => boolean) | null;
+          })
+        : null;
+    const prev = win?.__agyCloseActiveOverlay;
+    if (win) {
+      win.__agyCloseActiveOverlay = () => {
+        setFullscreen(false);
+        return true;
+      };
+    }
     function onKey(e: KeyboardEvent) {
       if (e.key === 'Escape') setFullscreen(false);
     }
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      if (win && win.__agyCloseActiveOverlay) {
+        win.__agyCloseActiveOverlay = prev ?? null;
+      }
+    };
   }, [fullscreen]);
 
   const isLight =
@@ -1464,8 +1701,11 @@ function WidgetEmbedCard({
     document.documentElement.dataset.theme === 'light';
 
   const themedSrcDoc = useMemo(
-    () => (htmlSource ? buildInjectedWidgetHtml(htmlSource, widgetId, isLight) : null),
-    [htmlSource, widgetId, isLight],
+    () =>
+      inlinedHtml
+        ? buildInjectedWidgetHtml(inlinedHtml, widgetId, isLight)
+        : null,
+    [inlinedHtml, widgetId, isLight],
   );
 
   if (loading && !themedSrcDoc) {
@@ -1904,6 +2144,15 @@ function BlockList({
               />
             );
 
+          case 'image':
+            return (
+              <ImageGalleryBlock
+                key={idx}
+                items={block.items}
+                onToast={onToast}
+              />
+            );
+
           case 'followups':
             return (
               <FollowUpButtons
@@ -1994,8 +2243,10 @@ function BlockList({
 export function MarkdownResponse({
   text,
   app,
+  conversationId,
   onToast,
   onFollowUp,
+  onOpenLightbox,
   turnId,
   compactSummary = false,
   detailsExpanded,
@@ -2003,19 +2254,40 @@ export function MarkdownResponse({
 }: {
   text: string;
   app?: AppOrBridge;
+  conversationId?: string;
   onToast?: ToastFn;
   onFollowUp?: (prompt: string) => void;
+  onOpenLightbox?: (items: LightboxItem[], index?: number) => void;
   turnId?: string;
   compactSummary?: boolean;
   detailsExpanded?: boolean;
   onToggleDetails?: () => void;
 }) {
   const [internalOpen, setInternalOpen] = useState(false);
+  const [localLightbox, setLocalLightbox] = useState<{
+    items: LightboxItem[];
+    index: number;
+  } | null>(null);
   const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
   const partitioned = useMemo(
     () =>
       compactSummary ? partitionMarkdownForSummary(blocks, text) : null,
     [compactSummary, blocks, text],
+  );
+
+  const openLightboxHandler =
+    onOpenLightbox ??
+    ((items: LightboxItem[], index = 0) => {
+      setLocalLightbox({ items, index });
+    });
+
+  const ctxValue = useMemo<MarkdownRenderCtxValue>(
+    () => ({
+      app,
+      conversationId,
+      onOpenLightbox: openLightboxHandler,
+    }),
+    [app, conversationId, onOpenLightbox],
   );
 
   const isDetailsOpen =
@@ -2031,15 +2303,26 @@ export function MarkdownResponse({
 
   if (!partitioned || !partitioned.hasDetails) {
     return (
-      <div className="chat-answer-body">
-        <BlockList
-          blocks={blocks}
-          app={app}
-          onToast={onToast}
-          onFollowUp={onFollowUp}
-          turnId={turnId}
-        />
-      </div>
+      <MarkdownRenderCtx.Provider value={ctxValue}>
+        <div className="chat-answer-body">
+          <BlockList
+            blocks={blocks}
+            app={app}
+            onToast={onToast}
+            onFollowUp={onFollowUp}
+            turnId={turnId}
+          />
+          {localLightbox && (
+            <ImageLightbox
+              items={localLightbox.items}
+              initialIndex={localLightbox.index}
+              app={app}
+              onToast={onToast}
+              onClose={() => setLocalLightbox(null)}
+            />
+          )}
+        </div>
+      </MarkdownRenderCtx.Provider>
     );
   }
 
@@ -2048,77 +2331,92 @@ export function MarkdownResponse({
   if (detailStats.sectionCount > 0) metaParts.push(`섹션 ${detailStats.sectionCount}`);
   if (detailStats.tableCount > 0) metaParts.push(`표 ${detailStats.tableCount}`);
   if (detailStats.codeCount > 0) metaParts.push(`코드 ${detailStats.codeCount}`);
+  if (detailStats.imageCount && detailStats.imageCount > 0) {
+    metaParts.push(`이미지 ${detailStats.imageCount}`);
+  }
   if (detailStats.fileCount > 0) metaParts.push(`링크·파일 ${detailStats.fileCount}`);
   if (metaParts.length === 0) metaParts.push(`항목 ${detailStats.blockCount}개`);
 
   return (
-    <div className="chat-answer-body">
-      <BlockList
-        blocks={partitioned.summaryBlocks}
-        app={app}
-        onToast={onToast}
-        onFollowUp={onFollowUp}
-        turnId={turnId}
-        headingStartIndex={0}
-      />
-
-      {!isDetailsOpen ? (
-        <button
-          type="button"
-          className="v6-detail-toggle"
-          aria-expanded={false}
-          onClick={toggleDetails}
-        >
-          <span className="v6-detail-toggle-main">
-            <span className="v6-detail-toggle-title">자세히 보기</span>
-            <span className="v6-detail-toggle-meta">{metaParts.join(' · ')}</span>
-          </span>
-          <ChevronDown size={15} aria-hidden="true" />
-        </button>
-      ) : (
-        <div className="v6-details-drawer">
-          <div className="v6-details-drawer-head">
-            <span className="v6-detail-toggle-meta">
-              상세 내용 ({metaParts.join(' · ')})
-            </span>
-            <button
-              type="button"
-              className="v6-detail-collapse-btn"
-              onClick={toggleDetails}
-              aria-expanded={true}
-            >
-              <span>요약만 보기</span>
-              <ChevronUp size={13} aria-hidden="true" />
-            </button>
-          </div>
-          <BlockList
-            blocks={partitioned.detailBlocks}
-            app={app}
-            onToast={onToast}
-            onFollowUp={onFollowUp}
-            turnId={turnId}
-            headingStartIndex={partitioned.summaryHeadingCount}
-          />
-          <button
-            type="button"
-            className="v6-detail-toggle is-collapse"
-            aria-expanded={true}
-            onClick={toggleDetails}
-          >
-            <span className="v6-detail-toggle-title">요약으로 접기</span>
-            <ChevronUp size={15} aria-hidden="true" />
-          </button>
-        </div>
-      )}
-
-      {partitioned.trailingFollowUps.length > 0 && (
+    <MarkdownRenderCtx.Provider value={ctxValue}>
+      <div className="chat-answer-body">
         <BlockList
-          blocks={partitioned.trailingFollowUps}
+          blocks={partitioned.summaryBlocks}
           app={app}
           onToast={onToast}
           onFollowUp={onFollowUp}
+          turnId={turnId}
+          headingStartIndex={0}
         />
-      )}
-    </div>
+
+        {!isDetailsOpen ? (
+          <button
+            type="button"
+            className="v6-detail-toggle"
+            aria-expanded={false}
+            onClick={toggleDetails}
+          >
+            <span className="v6-detail-toggle-main">
+              <span className="v6-detail-toggle-title">자세히 보기</span>
+              <span className="v6-detail-toggle-meta">{metaParts.join(' · ')}</span>
+            </span>
+            <ChevronDown size={15} aria-hidden="true" />
+          </button>
+        ) : (
+          <div className="v6-details-drawer">
+            <div className="v6-details-drawer-head">
+              <span className="v6-detail-toggle-meta">
+                상세 내용 ({metaParts.join(' · ')})
+              </span>
+              <button
+                type="button"
+                className="v6-detail-collapse-btn"
+                onClick={toggleDetails}
+                aria-expanded={true}
+              >
+                <span>요약만 보기</span>
+                <ChevronUp size={13} aria-hidden="true" />
+              </button>
+            </div>
+            <BlockList
+              blocks={partitioned.detailBlocks}
+              app={app}
+              onToast={onToast}
+              onFollowUp={onFollowUp}
+              turnId={turnId}
+              headingStartIndex={partitioned.summaryHeadingCount}
+            />
+            <button
+              type="button"
+              className="v6-detail-toggle is-collapse"
+              aria-expanded={true}
+              onClick={toggleDetails}
+            >
+              <span className="v6-detail-toggle-title">요약으로 접기</span>
+              <ChevronUp size={15} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        {partitioned.trailingFollowUps.length > 0 && (
+          <BlockList
+            blocks={partitioned.trailingFollowUps}
+            app={app}
+            onToast={onToast}
+            onFollowUp={onFollowUp}
+          />
+        )}
+
+        {localLightbox && (
+          <ImageLightbox
+            items={localLightbox.items}
+            initialIndex={localLightbox.index}
+            app={app}
+            onToast={onToast}
+            onClose={() => setLocalLightbox(null)}
+          />
+        )}
+      </div>
+    </MarkdownRenderCtx.Provider>
   );
 }

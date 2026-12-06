@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   classifyHref,
+  classifyImageSource,
   deriveFollowUpQuestions,
   detectTerminalExitStatus,
   extractMermaidFlowNodes,
   extractResponseOutline,
   extractToolTargetHint,
   formatMathForDisplay,
+  isImageFilePath,
   parseInline,
   parseMarkdownBlocks,
   partitionMarkdownForSummary,
@@ -459,4 +461,40 @@ test('partitionMarkdownForSummary splits rich responses into curated summary + e
   assert.equal(part.detailStats.sectionCount, 1);
   assert.equal(part.detailStats.tableCount, 1);
   assert.equal(part.detailStats.fileCount, 2);
+});
+
+test('parseMarkdownBlocks & parseInline support local, remote, and HTML images safely', () => {
+  assert.equal(isImageFilePath('C:/Users/maste/shot.PNG?v=1'), true);
+  assert.equal(isImageFilePath('src/ui/App.tsx'), false);
+  assert.equal(classifyImageSource('javascript:alert(1)'), null);
+  assert.equal(classifyImageSource('data:text/html;base64,PHNjcmlwdD4='), null);
+
+  const md = [
+    '![모바일 화면](file:///C:/Users/maste/.gemini/antigravity/brain/abc/shot.png)',
+    '',
+    '<img src="https://example.com/diagram.webp" alt="아키텍처 다이어그램" />',
+    '',
+    '<img src="javascript:alert(1)" alt="bad" />',
+  ].join('\n');
+
+  const blocks = parseMarkdownBlocks(md);
+  assert.equal(blocks[0].type, 'image');
+  assert.equal(blocks[0].items[0].isLocalFile, true);
+  assert.equal(blocks[0].items[0].alt, '모바일 화면');
+  assert.ok(blocks[0].items[0].src.endsWith('shot.png'));
+
+  assert.equal(blocks[1].type, 'image');
+  assert.equal(blocks[1].items[0].isLocalFile, false);
+  assert.equal(blocks[1].items[0].src, 'https://example.com/diagram.webp');
+  assert.equal(blocks[1].items[0].alt, '아키텍처 다이어그램');
+
+  // Unsafe img src must NOT become an image node
+  assert.equal(blocks[2].type, 'paragraph');
+  assert.ok(!blocks[2].children.some((n) => n.type === 'image'));
+
+  const inlineNodes = parseInline('여기에 ![아이콘](scratch/icon.jpg) 참고');
+  const imgNode = inlineNodes.find((n) => n.type === 'image');
+  assert.ok(imgNode && imgNode.type === 'image');
+  assert.equal(imgNode.isLocalFile, true);
+  assert.equal(imgNode.src, 'scratch/icon.jpg');
 });

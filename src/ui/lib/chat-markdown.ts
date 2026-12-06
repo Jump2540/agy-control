@@ -13,7 +13,14 @@ export type InlineNode =
   | { type: 'kbd'; label: string }
   | { type: 'math'; tex: string }
   | { type: 'link'; label: InlineNode[]; href: string }
-  | { type: 'file'; label: string; path: string; lineRange?: string };
+  | { type: 'file'; label: string; path: string; lineRange?: string }
+  | { type: 'image'; alt: string; src: string; isLocalFile: boolean };
+
+export interface ImageAssetItem {
+  alt: string;
+  src: string;
+  isLocalFile: boolean;
+}
 
 export type TableAlign = 'left' | 'center' | 'right';
 
@@ -115,6 +122,7 @@ export type MarkdownBlock =
   | { type: 'doc'; title: string; body: string }
   | { type: 'followups'; items: string[] }
   | { type: 'widget'; title: string; path: string }
+  | { type: 'image'; items: ImageAssetItem[] }
   | { type: 'math'; tex: string }
   | { type: 'hr' };
 
@@ -268,6 +276,50 @@ export function classifyHref(
       };
     } catch {
       return null;
+    }
+  }
+
+  return null;
+}
+
+const IMAGE_FILE_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg|bmp|ico|avif|apng)$/i;
+const SAFE_DATA_IMAGE_RE =
+  /^data:image\/(?:png|jpe?g|webp|gif|bmp|ico|avif|apng);base64,[a-z0-9+/=\s]+$/i;
+
+export function isImageFilePath(rawPath: string): boolean {
+  const clean = (rawPath || '').trim().split('#')[0].split('?')[0];
+  return IMAGE_FILE_EXT_RE.test(clean);
+}
+
+export function classifyImageSource(
+  rawHref: string,
+): { src: string; isLocalFile: boolean } | null {
+  let trimmed = (rawHref || '').trim();
+  if (trimmed.startsWith('<') && trimmed.endsWith('>')) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  if (!trimmed) return null;
+
+  if (SAFE_DATA_IMAGE_RE.test(trimmed)) {
+    return { src: trimmed.replace(/\s+/g, ''), isLocalFile: false };
+  }
+
+  const classified = classifyHref(trimmed);
+  if (classified?.kind === 'file') {
+    return { src: classified.path, isLocalFile: true };
+  }
+  if (classified?.kind === 'external' && /^https?:/i.test(classified.href)) {
+    return { src: classified.href, isLocalFile: false };
+  }
+
+  // Bare local absolute path (Windows `C:\...` or POSIX `/...`) or relative image asset path
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    const clean = trimmed.split('#')[0].split('?')[0];
+    if (
+      /^(?:[A-Za-z]:[\\/]|\/[^/])/.test(clean) ||
+      isImageFilePath(clean)
+    ) {
+      return { src: clean, isLocalFile: true };
     }
   }
 
@@ -437,6 +489,30 @@ export function parseInline(text: string, depth = 0): InlineNode[] {
       }
     }
 
+    // Inline safe HTML <img src="..." alt="..."> tag
+    if (text.slice(i, i + 4).toLowerCase() === '<img' && /[\s/>]/.test(text[i + 4] || '')) {
+      const tagEnd = text.indexOf('>', i + 4);
+      if (tagEnd > i + 4 && tagEnd - i < 2048) {
+        const rawTag = text.slice(i, tagEnd + 1);
+        const srcMatch = rawTag.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+        const altMatch = rawTag.match(/\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+        const rawSrc = (srcMatch?.[1] ?? srcMatch?.[2] ?? srcMatch?.[3] ?? '').trim();
+        const imgTarget = classifyImageSource(rawSrc);
+        if (imgTarget) {
+          const fallbackAlt =
+            imgTarget.src.split(/[\\/]/).pop()?.split('?')[0] || 'image';
+          nodes.push({
+            type: 'image',
+            alt: (altMatch?.[1] ?? altMatch?.[2] ?? '').trim() || fallbackAlt,
+            src: imgTarget.src,
+            isLocalFile: imgTarget.isLocalFile,
+          });
+          i = tagEnd + 1;
+          continue;
+        }
+      }
+    }
+
     // Markdown links [label](href) or ![alt](href)
     if (
       text[i] === '[' ||
@@ -456,6 +532,21 @@ export function parseInline(text: string, depth = 0): InlineNode[] {
             .slice(closeBracket + 2, closeParen)
             .replace(/\s+"[^"]*"$/, '')
             .trim();
+          if (isImage) {
+            const imgTarget = classifyImageSource(hrefStr);
+            if (imgTarget) {
+              const fallbackAlt =
+                imgTarget.src.split(/[\\/]/).pop()?.split('?')[0] || 'image';
+              nodes.push({
+                type: 'image',
+                alt: labelStr.trim() || fallbackAlt,
+                src: imgTarget.src,
+                isLocalFile: imgTarget.isLocalFile,
+              });
+              i = closeParen + 1;
+              continue;
+            }
+          }
           const target = classifyHref(hrefStr);
           if (target?.kind === 'file') {
             nodes.push({
@@ -957,6 +1048,8 @@ export function inlineNodesToPlainText(nodes: InlineNode[]): string {
           return n.tex;
         case 'file':
           return n.label;
+        case 'image':
+          return n.alt;
         case 'link':
           return inlineNodesToPlainText(n.label);
         case 'strong':
@@ -1726,10 +1819,31 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
       i += 1;
     }
 
-    blocks.push({
-      type: 'paragraph',
-      children: parseInline(paraLines.join('\n')),
-    });
+    const inlineNodes = parseInline(paraLines.join('\n'));
+    const imageNodes = inlineNodes.filter(
+      (n): n is Extract<InlineNode, { type: 'image' }> => n.type === 'image',
+    );
+    const onlyImagesInParagraph =
+      imageNodes.length > 0 &&
+      inlineNodes.every(
+        (n) => n.type === 'image' || (n.type === 'text' && !n.text.trim()),
+      );
+
+    if (onlyImagesInParagraph) {
+      blocks.push({
+        type: 'image',
+        items: imageNodes.map((img) => ({
+          alt: img.alt,
+          src: img.src,
+          isLocalFile: img.isLocalFile,
+        })),
+      });
+    } else {
+      blocks.push({
+        type: 'paragraph',
+        children: inlineNodes,
+      });
+    }
   }
 
   return blocks;
@@ -2643,6 +2757,7 @@ export interface MarkdownPartitionResult {
     codeCount: number;
     tableCount: number;
     fileCount: number;
+    imageCount?: number;
     charCount: number;
   };
 }
@@ -2720,7 +2835,8 @@ export function partitionMarkdownForSummary(
       b.type === 'widget' ||
       b.type === 'metrics' ||
       b.type === 'progress' ||
-      b.type === 'callout';
+      b.type === 'callout' ||
+      b.type === 'image';
 
     if (isVisualLead && summaryBlocks.length < 4) {
       summaryBlocks.push(b);
@@ -2812,6 +2928,10 @@ export function partitionMarkdownForSummary(
   const sectionCount = detailBlocks.filter((b) => b.type === 'heading').length;
   const codeCount = detailBlocks.filter((b) => b.type === 'code').length;
   const tableCount = detailBlocks.filter((b) => b.type === 'table').length;
+  const imageCount = detailBlocks.reduce(
+    (sum, b) => sum + (b.type === 'image' ? b.items.length : 0),
+    0,
+  );
   const fileCount = detailBlocks.reduce(
     (sum, b) =>
       sum + (b.type === 'file' ? b.items.length : b.type === 'sources' ? b.items.length : 0),
@@ -2835,6 +2955,7 @@ export function partitionMarkdownForSummary(
       codeCount,
       tableCount,
       fileCount,
+      imageCount,
       charCount: Math.max(0, trimmedLen - Math.min(trimmedLen, 160 * summaryBlocks.length)),
     },
   };

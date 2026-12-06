@@ -1865,19 +1865,106 @@ export class AgyControlEngine {
     };
   }
 
-  async readFilePreview(filePath: string): Promise<{
-    filePath: string;
-    fileName: string;
-    content: string;
+  private detectPreviewMediaMeta(filePath: string): {
+    isImage: boolean;
+    isPdf: boolean;
+    isSvg: boolean;
+    mimeType: string;
+  } {
+    const ext = path.extname(filePath).toLowerCase();
+    switch (ext) {
+      case '.png':
+        return { isImage: true, isPdf: false, isSvg: false, mimeType: 'image/png' };
+      case '.jpg':
+      case '.jpeg':
+        return { isImage: true, isPdf: false, isSvg: false, mimeType: 'image/jpeg' };
+      case '.webp':
+        return { isImage: true, isPdf: false, isSvg: false, mimeType: 'image/webp' };
+      case '.gif':
+        return { isImage: true, isPdf: false, isSvg: false, mimeType: 'image/gif' };
+      case '.bmp':
+        return { isImage: true, isPdf: false, isSvg: false, mimeType: 'image/bmp' };
+      case '.ico':
+        return { isImage: true, isPdf: false, isSvg: false, mimeType: 'image/x-icon' };
+      case '.avif':
+        return { isImage: true, isPdf: false, isSvg: false, mimeType: 'image/avif' };
+      case '.apng':
+        return { isImage: true, isPdf: false, isSvg: false, mimeType: 'image/apng' };
+      case '.svg':
+        return { isImage: true, isPdf: false, isSvg: true, mimeType: 'image/svg+xml' };
+      case '.pdf':
+        return { isImage: false, isPdf: true, isSvg: false, mimeType: 'application/pdf' };
+      case '.html':
+      case '.htm':
+        return { isImage: false, isPdf: false, isSvg: false, mimeType: 'text/html; charset=utf-8' };
+      case '.md':
+      case '.markdown':
+        return { isImage: false, isPdf: false, isSvg: false, mimeType: 'text/markdown; charset=utf-8' };
+      case '.json':
+        return { isImage: false, isPdf: false, isSvg: false, mimeType: 'application/json; charset=utf-8' };
+      case '.mp4':
+        return { isImage: false, isPdf: false, isSvg: false, mimeType: 'video/mp4' };
+      case '.webm':
+        return { isImage: false, isPdf: false, isSvg: false, mimeType: 'video/webm' };
+      default:
+        return { isImage: false, isPdf: false, isSvg: false, mimeType: 'text/plain; charset=utf-8' };
+    }
+  }
+
+  private async resolveSafePreviewFile(
+    filePath: string,
+    conversationId?: string,
+  ): Promise<{
+    resolved: string;
     sizeBytes: number;
+    meta: {
+      isImage: boolean;
+      isPdf: boolean;
+      isSvg: boolean;
+      mimeType: string;
+    };
   }> {
     const paths = await this.getPaths();
-    const resolved = path.resolve(uriToLocalPath(filePath));
     const norm = (p: string) =>
       process.platform === 'win32' ? p.toLowerCase() : p;
     const allowedRoots = [paths.geminiDir, ...paths.workspaceDirs].map((r) =>
       path.resolve(r),
     );
+
+    const decodedInput = uriToLocalPath(filePath).trim();
+    if (!decodedInput) {
+      throw new Error('File path is required.');
+    }
+
+    let candidate = decodedInput;
+    // Strip optional `#L10-L20` line suffix from markdown file links if passed raw
+    if (!/^[A-Za-z]:\\?#/.test(candidate) && candidate.includes('#L')) {
+      candidate = candidate.replace(/#L\d+(?:-L?\d+)?$/i, '');
+    }
+
+    let resolved = path.resolve(candidate);
+    if (!path.isAbsolute(candidate)) {
+      const searchCandidates: string[] = [];
+      if (conversationId) {
+        const cleanCid = path.basename(conversationId.trim());
+        if (cleanCid && /^[a-zA-Z0-9._-]+$/.test(cleanCid)) {
+          searchCandidates.push(
+            path.resolve(paths.appDataDir, 'brain', cleanCid, candidate),
+            path.resolve(paths.appDataDir, 'brain', cleanCid, '.user_uploaded', path.basename(candidate)),
+            path.resolve(paths.appDataDir, 'brain', cleanCid, 'scratch', path.basename(candidate)),
+          );
+        }
+      }
+      for (const wsDir of paths.workspaceDirs) {
+        searchCandidates.push(path.resolve(wsDir, candidate));
+      }
+      for (const cand of searchCandidates) {
+        if (await pathExists(cand)) {
+          resolved = cand;
+          break;
+        }
+      }
+    }
 
     const insideAllowed = allowedRoots.some((root) => {
       const rel = path.relative(norm(root), norm(resolved));
@@ -1909,10 +1996,57 @@ export class AgyControlEngine {
     if (!stat.isFile()) {
       throw new Error('Target path is not a regular file.');
     }
+
+    return {
+      resolved,
+      sizeBytes: stat.size,
+      meta: this.detectPreviewMediaMeta(resolved),
+    };
+  }
+
+  async readFilePreview(
+    filePath: string,
+    conversationId?: string,
+  ): Promise<{
+    filePath: string;
+    fileName: string;
+    content: string;
+    sizeBytes: number;
+    kind: 'text' | 'image' | 'pdf';
+    mimeType: string;
+    dataUrl?: string;
+  }> {
+    const { resolved, sizeBytes, meta } = await this.resolveSafePreviewFile(
+      filePath,
+      conversationId,
+    );
+
+    if (meta.isImage || meta.isPdf) {
+      const maxMediaBytes = 10 * 1024 * 1024;
+      if (sizeBytes > maxMediaBytes) {
+        throw new Error(
+          `Preview limit exceeded: file is ${Math.round(sizeBytes / (1024 * 1024))} MB (max 10 MB inline preview).`,
+        );
+      }
+      const buf = await fs.readFile(resolved);
+      const dataUrl = `data:${meta.mimeType};base64,${buf.toString('base64')}`;
+      const content =
+        meta.isSvg && sizeBytes <= 200 * 1024 ? buf.toString('utf8') : '';
+      return {
+        filePath: resolved,
+        fileName: path.basename(resolved),
+        content,
+        sizeBytes,
+        kind: meta.isPdf ? 'pdf' : 'image',
+        mimeType: meta.mimeType,
+        dataUrl,
+      };
+    }
+
     const maxBytes = 200 * 1024;
     const raw = await fs.readFile(resolved, 'utf8');
     const content =
-      stat.size > maxBytes
+      sizeBytes > maxBytes
         ? `${raw.slice(0, maxBytes)}\n\n... [truncated after 200 KB]`
         : raw;
 
@@ -1920,7 +2054,39 @@ export class AgyControlEngine {
       filePath: resolved,
       fileName: path.basename(resolved),
       content,
-      sizeBytes: stat.size,
+      sizeBytes,
+      kind: 'text',
+      mimeType: meta.mimeType,
+    };
+  }
+
+  async readFileRaw(
+    filePath: string,
+    conversationId?: string,
+  ): Promise<{
+    filePath: string;
+    fileName: string;
+    mimeType: string;
+    isSvg: boolean;
+    sizeBytes: number;
+    buffer: Buffer;
+  }> {
+    const { resolved, sizeBytes, meta } = await this.resolveSafePreviewFile(
+      filePath,
+      conversationId,
+    );
+    const maxRawBytes = 25 * 1024 * 1024;
+    if (sizeBytes > maxRawBytes) {
+      throw new Error('File exceeds 25 MB raw transfer limit.');
+    }
+    const buffer = await fs.readFile(resolved);
+    return {
+      filePath: resolved,
+      fileName: path.basename(resolved),
+      mimeType: meta.mimeType,
+      isSvg: meta.isSvg,
+      sizeBytes,
+      buffer,
     };
   }
 

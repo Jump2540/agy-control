@@ -5,13 +5,14 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { AntigravityApiClient, RawConversation } from '../antigravity-api.js';
-import { AntigravityPaths, pathExists } from '../paths.js';
+import { AntigravityPaths, pathExists, uriToLocalPath } from '../paths.js';
 import { listProjects } from './projects.js';
 import {
   listAgyCliConversations,
   runAgyHeadlessPrompt,
 } from './quota.js';
 import type {
+  ChatMediaItem,
   ChatTurn,
   ConversationItem,
   ConversationLiveTask,
@@ -639,7 +640,112 @@ interface RawTranscriptEntry {
   thinking?: string;
   model?: string;
   tool_calls?: Array<{ name?: string; args?: unknown }>;
+  media?: Array<{ mime_type?: string; mimeType?: string; uri?: string; name?: string }>;
   truncated_fields?: string[];
+}
+
+const IMAGE_MEDIA_EXT_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon',
+  '.avif': 'image/avif',
+  '.svg': 'image/svg+xml',
+};
+
+function inferMimeTypeFromUri(uri: string): string {
+  const clean = uri.split('#')[0].split('?')[0].toLowerCase();
+  const ext = path.extname(clean);
+  if (IMAGE_MEDIA_EXT_MIME[ext]) return IMAGE_MEDIA_EXT_MIME[ext];
+  if (ext === '.pdf') return 'application/pdf';
+  return 'image/png';
+}
+
+function normalizeMediaUri(rawUri: string): string {
+  const trimmed = rawUri.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('file://')) {
+    return uriToLocalPath(trimmed);
+  }
+  return trimmed;
+}
+
+function extractEntryMedia(entry: RawTranscriptEntry): ChatMediaItem[] {
+  const items: ChatMediaItem[] = [];
+  const seen = new Set<string>();
+
+  const pushItem = (rawUri?: string, rawMime?: string, rawName?: string) => {
+    const uri = normalizeMediaUri(rawUri ?? '');
+    if (!uri) return;
+    const key = uri.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    const mimeType =
+      (rawMime && rawMime.trim()) || inferMimeTypeFromUri(uri);
+    const name =
+      (rawName && rawName.trim()) ||
+      path.basename(uri.split('#')[0].split('?')[0]) ||
+      'image';
+    items.push({ mimeType, uri, name });
+  };
+
+  if (Array.isArray(entry.media)) {
+    for (const m of entry.media) {
+      if (!m || typeof m.uri !== 'string') continue;
+      pushItem(m.uri, m.mime_type ?? m.mimeType, m.name);
+    }
+  }
+
+  if (entry.type === 'USER_INPUT' && entry.content) {
+    const metaMatch = entry.content.match(
+      /<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/i,
+    );
+    if (metaMatch) {
+      const uploadedRe =
+        /^-\s+([^\r\n]+?\.(?:png|jpe?g|webp|gif|bmp|svg|avif|ico))\s*$/gim;
+      let m: RegExpExecArray | null;
+      while ((m = uploadedRe.exec(metaMatch[0])) !== null) {
+        pushItem(m[1]);
+      }
+    }
+  }
+
+  return items;
+}
+
+async function getConversationMediaFiles(
+  paths: AntigravityPaths,
+  conversationId: string,
+): Promise<string[]> {
+  const brainDir = path.join(paths.appDataDir, 'brain', conversationId);
+  if (!(await pathExists(brainDir))) return [];
+  const subdirs = ['', '.user_uploaded', 'scratch', 'artifacts'];
+  const collected: string[] = [];
+  const seen = new Set<string>();
+
+  for (const sub of subdirs) {
+    const dir = sub ? path.join(brainDir, sub) : brainDir;
+    try {
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      for (const e of entries) {
+        if (!e.isFile()) continue;
+        const ext = path.extname(e.name).toLowerCase();
+        if (!IMAGE_MEDIA_EXT_MIME[ext] && ext !== '.pdf') continue;
+        const rel = sub ? `${sub}/${e.name}` : e.name;
+        const key = rel.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          collected.push(rel);
+        }
+      }
+    } catch {
+      // Ignore missing or unreadable subdirs
+    }
+  }
+  return collected.sort().slice(0, 60);
 }
 
 function sanitizeConversationId(conversationId: string): string {
@@ -770,12 +876,15 @@ export async function getConversationTranscript(
       ])
     : Promise.resolve(null);
 
-  const [meta, compactStat, fullStat, taskStat] = await Promise.all([
-    metaPromise,
-    fs.stat(compactPath).catch(() => null),
-    fs.stat(fullPath).catch(() => null),
-    fs.stat(taskMdPath).catch(() => null),
-  ]);
+  const [meta, compactStat, fullStat, taskStat, artifactFiles, mediaFiles] =
+    await Promise.all([
+      metaPromise,
+      fs.stat(compactPath).catch(() => null),
+      fs.stat(fullPath).catch(() => null),
+      fs.stat(taskMdPath).catch(() => null),
+      getConversationArtifactFiles(paths, cid),
+      getConversationMediaFiles(paths, cid),
+    ]);
 
   if (!compactStat) {
     const mdOnly = taskStat ? await readTaskMdIfExists(paths, cid) : null;
@@ -790,6 +899,8 @@ export async function getConversationTranscript(
       turns: [],
       totalSteps: 0,
       hasTranscriptFile: false,
+      artifactFiles,
+      mediaFiles,
       liveTask,
     };
   }
@@ -807,6 +918,8 @@ export async function getConversationTranscript(
       turns: cached.turns,
       totalSteps: cached.totalSteps,
       hasTranscriptFile: true,
+      artifactFiles,
+      mediaFiles,
       liveTask: cached.liveTask,
     };
   }
@@ -874,18 +987,19 @@ export async function getConversationTranscript(
 
   const turns: ChatTurn[] = [];
   for (const entry of mergedWindow) {
-
     const stepIndex = entry.step_index ?? turns.length;
     const timestamp = entry.created_at ?? '';
 
     if (entry.type === 'USER_INPUT') {
       const text = extractUserRequestText(entry.content ?? '');
-      if (!text) continue;
+      const media = extractEntryMedia(entry);
+      if (!text && media.length === 0) continue;
       turns.push({
         stepIndex,
         role: 'user',
         timestamp,
         text,
+        media: media.length > 0 ? media : undefined,
       });
       continue;
     }
@@ -906,13 +1020,16 @@ export async function getConversationTranscript(
 
     if (entry.type === 'PLANNER_RESPONSE') {
       const text = (entry.content ?? '').trim();
+      const media = extractEntryMedia(entry);
       const toolCalls = Array.isArray(entry.tool_calls)
         ? entry.tool_calls
             .filter((tc) => Boolean(tc?.name))
             .map((tc) => ({ name: tc.name!, args: tc.args }))
         : undefined;
 
-      if (!text && (!toolCalls || toolCalls.length === 0)) continue;
+      if (!text && media.length === 0 && (!toolCalls || toolCalls.length === 0)) {
+        continue;
+      }
 
       turns.push({
         stepIndex,
@@ -922,7 +1039,27 @@ export async function getConversationTranscript(
         thinking: entry.thinking?.trim() || undefined,
         model: entry.model,
         toolCalls: toolCalls && toolCalls.length > 0 ? toolCalls : undefined,
+        media: media.length > 0 ? media : undefined,
       });
+      continue;
+    }
+
+    if (entry.type === 'GENERIC' && Array.isArray(entry.media) && entry.media.length > 0) {
+      const genMedia = extractEntryMedia(entry);
+      if (genMedia.length > 0) {
+        const lastTurn = turns[turns.length - 1];
+        if (lastTurn && lastTurn.role === 'assistant') {
+          const existing = lastTurn.media ? [...lastTurn.media] : [];
+          const existingKeys = new Set(existing.map((m) => m.uri.toLowerCase()));
+          for (const gm of genMedia) {
+            if (!existingKeys.has(gm.uri.toLowerCase()) && existing.length < 8) {
+              existing.push(gm);
+              existingKeys.add(gm.uri.toLowerCase());
+            }
+          }
+          lastTurn.media = existing;
+        }
+      }
     }
   }
 
@@ -950,6 +1087,8 @@ export async function getConversationTranscript(
     turns: sliced,
     totalSteps: entries.length,
     hasTranscriptFile: true,
+    artifactFiles,
+    mediaFiles,
     liveTask,
   };
 }

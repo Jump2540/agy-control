@@ -66,7 +66,7 @@ export function createAgyControlServer(options?: {
   const server = new McpServer(
     {
       name: 'agy-control',
-      version: '1.5.3',
+      version: '1.5.4',
     },
     {
       capabilities: {
@@ -1221,13 +1221,19 @@ export function createAgyControlServer(options?: {
   server.registerTool(
     'app_read_file_preview',
     {
-      description: 'Read a customization, workflow, or workspace file safely for in-app preview',
-      inputSchema: z.object({ filePath: z.string() }),
+      description: 'Read a customization, workflow, image, or workspace file safely for in-app preview',
+      inputSchema: z.object({
+        filePath: z.string(),
+        conversationId: z.string().optional(),
+      }),
       _meta: APP_ONLY,
     },
     async (args) => {
       try {
-        const res = await engine.readFilePreview(args.filePath);
+        const res = await engine.readFilePreview(
+          args.filePath,
+          args.conversationId,
+        );
         return jsonResult(`Loaded ${res.fileName} (${res.sizeBytes} bytes)`, res);
       } catch (err) {
         return errorResult(err);

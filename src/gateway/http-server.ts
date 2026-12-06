@@ -1434,6 +1434,42 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     }),
   );
 
+  // Authenticated raw binary/image asset streaming for standalone Web & Mobile APK
+  app.get(
+    '/api/v1/files/raw',
+    wrap(async (req, res) => {
+      const rawPath =
+        typeof req.query.path === 'string'
+          ? req.query.path
+          : typeof req.query.filePath === 'string'
+            ? req.query.filePath
+            : '';
+      const conversationId =
+        typeof req.query.conversationId === 'string'
+          ? req.query.conversationId
+          : undefined;
+      const download =
+        req.query.download === '1' || req.query.download === 'true';
+      const raw = await engine.readFileRaw(rawPath, conversationId);
+      const asciiFallback = raw.fileName.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, "'");
+      const utf8Encoded = encodeURIComponent(raw.fileName);
+      res.setHeader('Content-Type', raw.mimeType);
+      res.setHeader('Content-Length', String(raw.buffer.length));
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader(
+        'Content-Disposition',
+        `${download ? 'attachment' : 'inline'}; filename="${asciiFallback}"; filename*=UTF-8''${utf8Encoded}`,
+      );
+      if (raw.isSvg) {
+        res.setHeader(
+          'Content-Security-Policy',
+          "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        );
+      }
+      res.send(raw.buffer);
+    }),
+  );
+
   // --- Real-time Event Stream (SSE) ---
   app.get('/api/v1/events', (req, res) => {
     req.socket?.setTimeout?.(0);

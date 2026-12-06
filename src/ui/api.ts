@@ -17,6 +17,16 @@ export interface FilePreviewPayload {
   fileName: string;
   content: string;
   sizeBytes: number;
+  kind?: 'text' | 'image' | 'pdf';
+  mimeType?: string;
+  dataUrl?: string;
+}
+
+export interface MediaResolveResult {
+  url: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  fileName?: string;
 }
 
 export interface AgyUiBridge {
@@ -27,7 +37,12 @@ export interface AgyUiBridge {
   ): Promise<T>;
   openFile(
     localPath: string,
+    options?: { conversationId?: string },
   ): Promise<{ opened: boolean; reason?: string }>;
+  resolveMediaUrl?(
+    localPath: string,
+    options?: { conversationId?: string },
+  ): Promise<MediaResolveResult>;
   sendToHostChat?(
     text: string,
     options?: { newBackgroundConversation?: boolean },
@@ -561,14 +576,114 @@ export function createStandaloneBridge(options: {
     return pending;
   }
 
+  const MEDIA_BLOB_CACHE = new Map<string, MediaResolveResult>();
+  const MEDIA_BLOB_INFLIGHT = new Map<string, Promise<MediaResolveResult>>();
+  const MEDIA_BLOB_MAX = 60;
+
+  async function resolveMediaUrl(
+    localPath: string,
+    opts?: { conversationId?: string },
+  ): Promise<MediaResolveResult> {
+    const cid = opts?.conversationId?.trim() || '';
+    const cacheKey = `${cid}::${localPath}`;
+    const cached = MEDIA_BLOB_CACHE.get(cacheKey);
+    if (cached) return cached;
+
+    const inflight = MEDIA_BLOB_INFLIGHT.get(cacheKey);
+    if (inflight) return inflight;
+
+    const task = (async (): Promise<MediaResolveResult> => {
+      try {
+        const params = new URLSearchParams({ path: localPath });
+        if (cid) params.set('conversationId', cid);
+        const res = await fetchWithTimeout(
+          `${baseUrl}/api/v1/files/raw?${params.toString()}`,
+          {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${token}` },
+          },
+          DEFAULT_READ_TIMEOUT_MS,
+          'files/raw',
+        );
+        if (res.status === 401) {
+          options.onUnauthorized?.();
+          throw new Error('인증 토큰이 유효하지 않거나 만료되었습니다.');
+        }
+        if (res.ok) {
+          const blob = await res.blob();
+          const objUrl = URL.createObjectURL(blob);
+          const result: MediaResolveResult = {
+            url: objUrl,
+            mimeType: res.headers.get('content-type') || blob.type || undefined,
+            sizeBytes: blob.size,
+            fileName: localPath.split(/[\\/]/).pop() || 'file',
+          };
+          if (MEDIA_BLOB_CACHE.size >= MEDIA_BLOB_MAX) {
+            const oldestKey = MEDIA_BLOB_CACHE.keys().next().value;
+            if (oldestKey) {
+              const evicted = MEDIA_BLOB_CACHE.get(oldestKey);
+              MEDIA_BLOB_CACHE.delete(oldestKey);
+              if (evicted?.url.startsWith('blob:')) {
+                URL.revokeObjectURL(evicted.url);
+              }
+            }
+          }
+          MEDIA_BLOB_CACHE.set(cacheKey, result);
+          return result;
+        }
+      } catch {
+        // Fallback cleanly to tool preview dataUrl below
+      }
+
+      const preview = await callToolHttp<FilePreviewPayload>(
+        'app_read_file_preview',
+        { filePath: localPath, ...(cid ? { conversationId: cid } : {}) },
+      );
+      if (preview.dataUrl) {
+        const result: MediaResolveResult = {
+          url: preview.dataUrl,
+          mimeType: preview.mimeType,
+          sizeBytes: preview.sizeBytes,
+          fileName: preview.fileName,
+        };
+        if (MEDIA_BLOB_CACHE.size >= MEDIA_BLOB_MAX) {
+          const oldestKey = MEDIA_BLOB_CACHE.keys().next().value;
+          if (oldestKey) {
+            const evicted = MEDIA_BLOB_CACHE.get(oldestKey);
+            MEDIA_BLOB_CACHE.delete(oldestKey);
+            if (evicted?.url.startsWith('blob:')) {
+              URL.revokeObjectURL(evicted.url);
+            }
+          }
+        }
+        MEDIA_BLOB_CACHE.set(cacheKey, result);
+        return result;
+      }
+      throw new Error('이미지 또는 미디어 미리보기를 불러올 수 없습니다.');
+    })().finally(() => {
+      if (MEDIA_BLOB_INFLIGHT.get(cacheKey) === task) {
+        MEDIA_BLOB_INFLIGHT.delete(cacheKey);
+      }
+    });
+
+    MEDIA_BLOB_INFLIGHT.set(cacheKey, task);
+    return task;
+  }
+
   return {
     mode: 'standalone',
     callTool: callToolHttp,
-    async openFile(localPath: string) {
+    resolveMediaUrl,
+    async openFile(localPath: string, opts?: { conversationId?: string }) {
       try {
         const preview = await callToolHttp<FilePreviewPayload>(
           'app_read_file_preview',
-          { filePath: localPath },
+          {
+            filePath: localPath,
+            ...(opts?.conversationId
+              ? { conversationId: opts.conversationId }
+              : {}),
+          },
         );
         options.onOpenFilePreview?.(preview);
         return { opened: true };
@@ -609,12 +724,172 @@ export function localPathToFileUri(localPath: string): string {
   return encodeURI(`file:///${normalized}`);
 }
 
+const MCP_MEDIA_CACHE = new Map<string, MediaResolveResult>();
+const MCP_MEDIA_INFLIGHT = new Map<string, Promise<MediaResolveResult>>();
+
+export async function resolvePreviewMediaUrl(
+  app: AppOrBridge | undefined,
+  source: string,
+  options?: { isLocalFile?: boolean; conversationId?: string },
+): Promise<MediaResolveResult> {
+  const cleanSrc = (source || '').trim();
+  if (!cleanSrc) {
+    throw new Error('Empty image source.');
+  }
+  if (
+    cleanSrc.startsWith('data:image/') ||
+    cleanSrc.startsWith('blob:') ||
+    (!options?.isLocalFile &&
+      (cleanSrc.startsWith('https://') || cleanSrc.startsWith('http://')))
+  ) {
+    return {
+      url: cleanSrc,
+      fileName: cleanSrc.split(/[\\/]/).pop()?.split('?')[0] || 'image',
+    };
+  }
+
+  if (!app) {
+    throw new Error('로컬 이미지를 불러올 브리지가 연결되어 있지 않습니다.');
+  }
+
+  if (isBridge(app) && app.resolveMediaUrl) {
+    return app.resolveMediaUrl(cleanSrc, {
+      conversationId: options?.conversationId,
+    });
+  }
+
+  const cid = options?.conversationId?.trim() || '';
+  const cacheKey = `${cid}::${cleanSrc}`;
+  const cached = MCP_MEDIA_CACHE.get(cacheKey);
+  if (cached) return cached;
+
+  const inflight = MCP_MEDIA_INFLIGHT.get(cacheKey);
+  if (inflight) return inflight;
+
+  const task = callTool<FilePreviewPayload>(app, 'app_read_file_preview', {
+    filePath: cleanSrc,
+    ...(cid ? { conversationId: cid } : {}),
+  })
+    .then((res) => {
+      if (!res?.dataUrl) {
+        throw new Error('이미지 데이터를 가져올 수 없습니다.');
+      }
+      const out: MediaResolveResult = {
+        url: res.dataUrl,
+        mimeType: res.mimeType,
+        sizeBytes: res.sizeBytes,
+        fileName: res.fileName,
+      };
+      if (MCP_MEDIA_CACHE.size >= 40) {
+        const oldest = MCP_MEDIA_CACHE.keys().next().value;
+        if (oldest) MCP_MEDIA_CACHE.delete(oldest);
+      }
+      MCP_MEDIA_CACHE.set(cacheKey, out);
+      return out;
+    })
+    .finally(() => {
+      if (MCP_MEDIA_INFLIGHT.get(cacheKey) === task) {
+        MCP_MEDIA_INFLIGHT.delete(cacheKey);
+      }
+    });
+
+  MCP_MEDIA_INFLIGHT.set(cacheKey, task);
+  return task;
+}
+
+export async function blobToDataUrl(blob: Blob): Promise<string> {
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('Blob read failed'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export async function resolveDataUrlForEmbed(
+  app: AppOrBridge | undefined,
+  source: string,
+  options?: { isLocalFile?: boolean; conversationId?: string },
+): Promise<string | null> {
+  try {
+    const resolved = await resolvePreviewMediaUrl(app, source, options);
+    if (resolved.url.startsWith('data:')) return resolved.url;
+    if (resolved.url.startsWith('blob:')) {
+      const resp = await fetch(resolved.url);
+      const blob = await resp.blob();
+      return await blobToDataUrl(blob);
+    }
+    return resolved.url;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveMediaToDevice(
+  resolvedUrl: string,
+  fileName: string,
+  mimeType = 'image/png',
+): Promise<{ saved: boolean; method: 'android' | 'browser' }> {
+  const android = (
+    typeof window !== 'undefined'
+      ? (window as unknown as {
+          AgyAndroid?: {
+            saveMediaBase64?: (
+              base64Data: string,
+              fileName: string,
+              mimeType: string,
+            ) => string;
+          };
+        }).AgyAndroid
+      : undefined
+  );
+
+  let dataUrl = resolvedUrl;
+  if (
+    android?.saveMediaBase64 &&
+    (resolvedUrl.startsWith('blob:') ||
+      resolvedUrl.startsWith('https://') ||
+      resolvedUrl.startsWith('http://'))
+  ) {
+    const resp = await fetch(resolvedUrl);
+    const blob = await resp.blob();
+    dataUrl = await blobToDataUrl(blob);
+    mimeType = blob.type || mimeType;
+  }
+
+  if (android?.saveMediaBase64 && dataUrl.startsWith('data:')) {
+    const commaIdx = dataUrl.indexOf(',');
+    const b64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+    const rawResult = android.saveMediaBase64(b64, fileName, mimeType);
+    let parsed: { ok?: boolean; error?: string } | null = null;
+    try {
+      parsed = JSON.parse(rawResult) as { ok?: boolean; error?: string };
+    } catch {
+      // ignore non-json
+    }
+    if (parsed && parsed.ok === false) {
+      throw new Error(parsed.error || 'Android 기기에 이미지를 저장하지 못했습니다.');
+    }
+    return { saved: true, method: 'android' };
+  }
+
+  const a = document.createElement('a');
+  a.href = resolvedUrl;
+  a.download = fileName || 'image.png';
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  return { saved: true, method: 'browser' };
+}
+
 export async function openFileInAuxPane(
   app: AppOrBridge,
   localPath: string,
+  options?: { conversationId?: string },
 ): Promise<{ opened: boolean; reason?: string }> {
   if (isBridge(app)) {
-    return app.openFile(localPath);
+    return app.openFile(localPath, options);
   }
 
   const uri = localPathToFileUri(localPath);

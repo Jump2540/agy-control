@@ -226,6 +226,12 @@ export interface ConversationListResult {
   nextPageToken?: string;
 }
 
+export interface ChatMediaItem {
+  mimeType: string;
+  uri: string;
+  name?: string;
+}
+
 export interface ChatTurn {
   stepIndex: number;
   role: 'user' | 'assistant' | 'system';
@@ -234,6 +240,7 @@ export interface ChatTurn {
   thinking?: string;
   model?: string;
   toolCalls?: Array<{ name: string; args?: unknown }>;
+  media?: ChatMediaItem[];
   externalSender?: string;
 }
 
@@ -247,6 +254,8 @@ export interface ConversationTranscriptResult {
   turns: ChatTurn[];
   totalSteps: number;
   hasTranscriptFile: boolean;
+  artifactFiles?: string[];
+  mediaFiles?: string[];
   liveTask?: ConversationLiveTask | null;
 }
 
