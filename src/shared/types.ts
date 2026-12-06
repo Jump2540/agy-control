@@ -471,6 +471,8 @@ export type AgyEventType =
   | 'worker.stopped'
   | 'worker.reauth_required'
   | 'worker.removed'
+  | 'gateway.token_rotated'
+  | 'gateway.network_updated'
   | 'test.ping';
 
 export interface AgyEvent {

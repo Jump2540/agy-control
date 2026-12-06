@@ -70,6 +70,8 @@ export interface GatewayConfigFile {
   externalPort?: number;
   externalHost?: string;
   token: string;
+  previousToken?: string;
+  previousTokenExpiresAt?: string;
   corsOrigin: string;
 }
 
@@ -316,9 +318,12 @@ export async function rotateGatewayToken(
   paths: AntigravityPaths,
 ): Promise<GatewayConfigFile> {
   const current = await getOrCreateGatewayConfig(paths);
+  const graceExpiresAt = new Date(Date.now() + 180_000).toISOString();
   const updated: GatewayConfigFile = {
     ...current,
     token: `agy_${crypto.randomBytes(24).toString('hex')}`,
+    previousToken: current.token,
+    previousTokenExpiresAt: graceExpiresAt,
   };
   const file = gatewayFile(paths);
   await writeJsonAtomic(file, updated);

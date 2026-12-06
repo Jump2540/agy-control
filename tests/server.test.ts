@@ -1290,3 +1290,120 @@ test('Gateway exposes fast auth check, batched bootstrap, keep-alive tuning, and
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('Gateway supports live token rotation with grace period, SSE proactive push, and pairing link parsing', async () => {
+  const { root, paths } = await makeTempPaths();
+  const prevDisableMonitor = process.env.AGY_DISABLE_RUNTIME_MONITOR;
+  const prevCliBin = process.env.AGY_CLI_BIN;
+  process.env.AGY_DISABLE_RUNTIME_MONITOR = '1';
+  process.env.AGY_CLI_BIN = 'none';
+
+  class IsolatedEngine extends AgyControlEngine {
+    override async getPaths() {
+      return paths;
+    }
+  }
+
+  const engine = new IsolatedEngine({
+    api: new AntigravityApiClient(),
+    disableGatewayProxy: true,
+  });
+  const gw = await startGatewayServer({
+    engine,
+    host: '127.0.0.1',
+    port: 0,
+  });
+
+  try {
+    const initialToken = gw.token;
+    const baselineEv = await engine.emitEvent('command.executed', 'test', 'baseline');
+
+    // Subscribe live SSE stream with initial token
+    const sseAc = new AbortController();
+    const sseRes = await fetch(`${gw.baseUrl}/api/v1/events`, {
+      headers: {
+        Authorization: `Bearer ${initialToken}`,
+        Accept: 'text/event-stream',
+      },
+      signal: sseAc.signal,
+    });
+    assert.equal(sseRes.status, 200);
+    assert.ok(sseRes.body);
+    const reader = sseRes.body.getReader();
+    const decoder = new TextDecoder();
+
+    // Read initial connected frame
+    let sseBuf = '';
+    for (let i = 0; i < 6 && !sseBuf.includes('event: connected'); i += 1) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseBuf += decoder.decode(value, { stream: true });
+    }
+
+    // Rotate token live without restarting gateway
+    const rotated = await engine.rotateGatewayToken();
+    assert.ok(rotated.token && rotated.token !== initialToken);
+
+    // Expect live SSE push of gateway.token_rotated
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline && !sseBuf.includes('gateway.token_rotated')) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseBuf += decoder.decode(value, { stream: true });
+    }
+    sseAc.abort();
+    assert.ok(sseBuf.includes('gateway.token_rotated'));
+    assert.ok(sseBuf.includes(rotated.token));
+
+    // BOTH old token (within grace period) AND new token succeed immediately without restart
+    const graceCheck = await fetch(`${gw.baseUrl}/api/v1/auth/check`, {
+      headers: { Authorization: `Bearer ${initialToken}` },
+    });
+    assert.equal(graceCheck.status, 200);
+
+    const newCheck = await fetch(`${gw.baseUrl}/api/v1/auth/check`, {
+      headers: { Authorization: `Bearer ${rotated.token}` },
+    });
+    assert.equal(newCheck.status, 200);
+
+    // Replay check during grace window delivers token_rotated event cleanly
+    const replay = engine.getEventsSince(baselineEv.id);
+    assert.ok(
+      replay.some((e) => e.type === 'gateway.token_rotated' && e.payload?.token === rotated.token),
+    );
+
+    // Pairing link codec round-trip (app deep-link + web fragment + gateway.json)
+    const { buildGatewayPairingLinks, parseGatewaySyncInput } = await import(
+      '../src/ui/api.js'
+    );
+    const links = buildGatewayPairingLinks({
+      primaryUrl: gw.baseUrl,
+      endpoints: [gw.baseUrl, 'http://192.168.45.10:3000'],
+      token: rotated.token,
+    });
+    assert.ok(links.appLink.startsWith('agycontrol://connect?p='));
+    assert.ok(links.webLink.includes('#agy_sync='));
+
+    const parsedApp = parseGatewaySyncInput(links.appLink);
+    assert.equal(parsedApp?.token, rotated.token);
+    assert.equal(parsedApp?.url, gw.baseUrl);
+    assert.ok(parsedApp?.urls.includes('http://192.168.45.10:3000'));
+
+    const parsedWeb = parseGatewaySyncInput(links.webLink);
+    assert.equal(parsedWeb?.token, rotated.token);
+    assert.equal(parsedWeb?.url, gw.baseUrl);
+
+    const parsedJson = parseGatewaySyncInput(
+      JSON.stringify({ host: '127.0.0.1', port: gw.port, token: rotated.token }),
+    );
+    assert.equal(parsedJson?.token, rotated.token);
+    assert.equal(parsedJson?.url, gw.baseUrl);
+  } finally {
+    await gw.close();
+    if (prevDisableMonitor === undefined) delete process.env.AGY_DISABLE_RUNTIME_MONITOR;
+    else process.env.AGY_DISABLE_RUNTIME_MONITOR = prevDisableMonitor;
+    if (prevCliBin === undefined) delete process.env.AGY_CLI_BIN;
+    else process.env.AGY_CLI_BIN = prevCliBin;
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

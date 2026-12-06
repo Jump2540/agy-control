@@ -3,6 +3,7 @@ export type HapticKind = 'light' | 'medium' | 'success' | 'error';
 interface AgyAndroidFeedbackBridge {
   haptic?: (kind: string) => void;
   getNetworkState?: () => string;
+  consumePendingDeepLink?: () => string;
 }
 
 function getAndroidBridge(): AgyAndroidFeedbackBridge | undefined {
@@ -34,6 +35,15 @@ export function triggerHaptic(kind: HapticKind = 'light'): void {
     }
   } catch {
     // Ignore vibration/haptic restrictions
+  }
+}
+
+export function consumeAndroidDeepLink(): string | null {
+  try {
+    const raw = getAndroidBridge()?.consumePendingDeepLink?.();
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
   }
 }
 

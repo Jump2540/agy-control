@@ -308,6 +308,10 @@ export class AgyControlEngine {
   private readonly bus = new EventEmitter();
   private recentEvents: AgyEvent[] = [];
   private gatewayProxyDisabled = false;
+  private hostMonitorTimer: NodeJS.Timeout | null = null;
+  private lastObservedSessionKey: string | null = null;
+  private lastObservedLanKey: string | null = null;
+  private hostSweepInFlight = false;
 
   constructor(options?: {
     api?: AntigravityApiClient;
@@ -426,7 +430,14 @@ export class AgyControlEngine {
     if (!targetId) return [];
     const idx = this.recentEvents.findIndex((ev) => ev.id === targetId);
     if (idx === -1) return [];
-    return this.recentEvents.slice(idx + 1);
+    const now = Date.now();
+    return this.recentEvents.slice(idx + 1).filter((ev) => {
+      if (ev.type !== 'gateway.token_rotated') return true;
+      const exp = ev.payload?.previousTokenExpiresAt;
+      if (typeof exp !== 'string') return false;
+      const expMs = Date.parse(exp);
+      return Number.isFinite(expMs) && now < expMs;
+    });
   }
 
   async getPaths(extraWorkspaceDirs: string[] = []): Promise<AntigravityPaths> {
@@ -459,9 +470,11 @@ export class AgyControlEngine {
       this.recentEvents.splice(0, this.recentEvents.length - 40);
     }
     this.bus.emit('event', event);
-    const resolvedPaths = paths ?? (await this.getPaths());
-    // Fire webhook notifications asynchronously without blocking caller
-    void dispatchEventToWebhooks(resolvedPaths, event).catch(() => undefined);
+    if (type !== 'gateway.token_rotated') {
+      const resolvedPaths = paths ?? (await this.getPaths());
+      // Never forward rotated gateway tokens to third-party webhooks
+      void dispatchEventToWebhooks(resolvedPaths, event).catch(() => undefined);
+    }
     return event;
   }
 
@@ -1701,24 +1714,65 @@ export class AgyControlEngine {
   }) {
     const paths = await this.getPaths();
     const updated = await updateGatewayNetworkConfig(paths, input);
+    const externalPort = updated.externalPort ?? 967;
+    const externalUrl = this.formatExternalUrl(updated.externalHost, externalPort);
+    const lanOrigins = this.getLanIpv4Addresses().map(
+      (ip) => `http://${ip}:${updated.port}`,
+    );
+    await this.emitEvent(
+      'gateway.network_updated',
+      'gateway',
+      '게이트웨이 접속 경로가 업데이트되었습니다.',
+      {
+        host: updated.host,
+        port: updated.port,
+        externalPort,
+        externalHost: updated.externalHost ?? null,
+        externalUrl,
+        lanOrigins,
+      },
+      paths,
+    );
     return {
       host: updated.host,
       port: updated.port,
-      externalPort: updated.externalPort ?? 967,
+      externalPort,
       externalHost: updated.externalHost ?? null,
-      externalUrl: this.formatExternalUrl(
-        updated.externalHost,
-        updated.externalPort ?? 967,
-      ),
+      externalUrl,
     };
   }
 
-  async rotateGatewayToken(): Promise<{ token: string; tokenPreview: string }> {
+  async rotateGatewayToken(): Promise<{
+    token: string;
+    tokenPreview: string;
+    previousTokenExpiresAt?: string;
+  }> {
     const paths = await this.getPaths();
     const gw = await rotateGatewayToken(paths);
+    const externalUrl = this.formatExternalUrl(
+      gw.externalHost,
+      gw.externalPort ?? 967,
+    );
+    const lanOrigins = this.getLanIpv4Addresses().map(
+      (ip) => `http://${ip}:${gw.port}`,
+    );
+    await this.emitEvent(
+      'gateway.token_rotated',
+      'gateway',
+      '게이트웨이 인증 토큰이 재발급되어 실시간 동기화되었습니다.',
+      {
+        token: gw.token,
+        tokenPreview: maskToken(gw.token),
+        previousTokenExpiresAt: gw.previousTokenExpiresAt,
+        externalUrl,
+        lanOrigins,
+      },
+      paths,
+    );
     return {
       token: gw.token,
       tokenPreview: maskToken(gw.token),
+      previousTokenExpiresAt: gw.previousTokenExpiresAt,
     };
   }
 
@@ -2656,14 +2710,92 @@ export class AgyControlEngine {
     return this.workerLifecycle.removeWorker(workerId);
   }
 
+  /**
+   * Proactively monitors host LAN network interfaces and IDE/CLI session state
+   * so mobile/web clients receive seamless updates when IP or Google auth changes.
+   */
+  async reconcileHostSessionAndNetwork(): Promise<void> {
+    if (this.hostSweepInFlight) return;
+    this.hostSweepInFlight = true;
+    try {
+      const paths = await this.getPaths();
+      const gw = await getOrCreateGatewayConfig(paths);
+      const lanAddresses = this.getLanIpv4Addresses();
+      const lanKey = lanAddresses.join(',');
+      if (this.lastObservedLanKey !== null && lanKey !== this.lastObservedLanKey) {
+        const externalUrl = this.formatExternalUrl(
+          gw.externalHost,
+          gw.externalPort ?? 967,
+        );
+        await this.emitEvent(
+          'gateway.network_updated',
+          'host-monitor',
+          '호스트 LAN IP 변경 감지 — 접속 경로를 자동 갱신했습니다.',
+          {
+            port: gw.port,
+            externalUrl,
+            lanOrigins: lanAddresses.map((ip) => `http://${ip}:${gw.port}`),
+          },
+          paths,
+        ).catch(() => undefined);
+      }
+      this.lastObservedLanKey = lanKey;
+
+      if (this.api.isConfigured()) {
+        const session = await this.accountManager
+          .inspectLiveSession(paths)
+          .catch(() => null);
+        if (session) {
+          const nextKey = `${session.lsConnected}::${session.email ?? ''}::${session.hasValidAuth}::${session.expiredDetected}`;
+          if (
+            this.lastObservedSessionKey !== null &&
+            nextKey !== this.lastObservedSessionKey
+          ) {
+            await this.accountManager
+              .syncActiveAccountMetadata(paths, { refreshUsage: false })
+              .catch(() => undefined);
+            await this.emitEvent(
+              'account.auth_state',
+              'host-monitor',
+              session.email
+                ? `활성 세션 상태 변경 감지 (${session.email})`
+                : '활성 세션 인증 상태가 변경되었습니다.',
+              {
+                email: session.email,
+                hasValidAuth: session.hasValidAuth,
+                expiredDetected: session.expiredDetected,
+                lsConnected: session.lsConnected,
+              },
+              paths,
+            ).catch(() => undefined);
+          }
+          this.lastObservedSessionKey = nextKey;
+        }
+      }
+    } finally {
+      this.hostSweepInFlight = false;
+    }
+  }
+
   startRuntimeHealthMonitor(intervalMs?: number): void {
     this.runtimeBroker.startHealthMonitor(intervalMs);
     if (process.env.AGY_WORKER_ROLE !== 'worker') {
       this.workerLifecycle.startMonitor(intervalMs ?? 25_000);
     }
+    if (!this.hostMonitorTimer) {
+      const sweepMs = intervalMs ?? 15_000;
+      this.hostMonitorTimer = setInterval(() => {
+        void this.reconcileHostSessionAndNetwork().catch(() => undefined);
+      }, sweepMs);
+      this.hostMonitorTimer.unref();
+    }
   }
 
   async shutdownRuntimes(): Promise<void> {
+    if (this.hostMonitorTimer) {
+      clearInterval(this.hostMonitorTimer);
+      this.hostMonitorTimer = null;
+    }
     this.workerLifecycle.stopMonitor();
     this.selfOAuthLogin.stop();
     await this.runtimeBroker.shutdown();

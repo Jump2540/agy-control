@@ -39,6 +39,8 @@ const EVENT_COLORS: Record<AgyEventType, number> = {
   'worker.stopped': 0x64748b,
   'worker.reauth_required': 0xef4444,
   'worker.removed': 0xf59e0b,
+  'gateway.token_rotated': 0x10b981,
+  'gateway.network_updated': 0x0ea5e9,
   'test.ping': 0x22c55e,
 };
 

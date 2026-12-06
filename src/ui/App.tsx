@@ -3,6 +3,7 @@ import {
   Activity,
   Bot,
   CheckCircle2,
+  ClipboardPaste,
   Download,
   FolderGit2,
   KeyRound,
@@ -57,6 +58,7 @@ import {
   formatBytes,
   formatRelativeTime,
   getAllAccountsQuota,
+  parseGatewaySyncInput,
   probeGatewayEndpoints,
   readCachedBootstrap,
   readSavedEndpoints,
@@ -65,6 +67,7 @@ import {
   writeCachedBootstrap,
 } from './api.js';
 import {
+  consumeAndroidDeepLink,
   readNativeNetworkState,
   spawnTapRipple,
   triggerHaptic,
@@ -196,7 +199,7 @@ function McpAppShell() {
   );
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'AGY Control', version: '1.4.3' },
+    appInfo: { name: 'AGY Control', version: '1.4.4' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -336,7 +339,15 @@ function StandaloneAppShell() {
   }, []);
 
   const persistWorkingEndpoints = useCallback(
-    (primaryUrl: string, latency?: number, lanOrigins?: string[]) => {
+    (
+      primaryUrl: string,
+      latency?: number,
+      lanOrigins?: string[],
+      externalUrl?: string | null,
+    ) => {
+      if (externalUrl && externalUrl !== primaryUrl) {
+        recordSavedEndpoint(externalUrl, { label: '외부 접속 주소' });
+      }
       if (lanOrigins && lanOrigins.length > 0) {
         for (const lanUrl of lanOrigins.slice(0, 5)) {
           if (lanUrl !== primaryUrl) {
@@ -349,6 +360,100 @@ function StandaloneAppShell() {
     },
     [],
   );
+
+  const applySyncPacket = useCallback(
+    async (rawInput: string, autoConnect = true): Promise<boolean> => {
+      const parsed = parseGatewaySyncInput(rawInput);
+      if (!parsed) return false;
+      const nextUrls = parsed.urls;
+      const nextToken = parsed.token ?? inputToken.trim();
+      for (const u of nextUrls) {
+        recordSavedEndpoint(u, { label: '동기화 링크' });
+      }
+      if (nextUrls.length > 0) {
+        setSavedEndpoints(readSavedEndpoints());
+        setInputUrl(nextUrls[0]);
+      }
+      if (parsed.token) {
+        setInputToken(parsed.token);
+      }
+      if (!autoConnect || !nextToken || nextUrls.length === 0) {
+        setProbeBadge({
+          ok: true,
+          message: '동기화 정보를 입력란에 자동 채웠습니다.',
+        });
+        triggerHaptic('success');
+        return true;
+      }
+
+      try {
+        setConnecting(true);
+        setAuthError(null);
+        const results = await probeGatewayEndpoints(nextUrls, nextToken, 4_000);
+        const winner = results.find((r) => r.ok);
+        if (!winner) {
+          throw new Error(
+            results[0]?.error || '동기화 링크의 서버에 연결할 수 없습니다.',
+          );
+        }
+        if (rememberToken) {
+          window.localStorage.setItem(STORAGE_URL_KEY, winner.url);
+          window.localStorage.setItem(STORAGE_TOKEN_KEY, nextToken);
+        }
+        persistWorkingEndpoints(
+          winner.url,
+          winner.latencyMs,
+          winner.lanOrigins,
+          winner.externalUrl,
+        );
+        setLatencyMs(winner.latencyMs);
+        setLastSyncedAt(new Date().toISOString());
+        setCreds({ baseUrl: winner.url, token: nextToken });
+        showToast('success', `원클릭 동기화 연결 완료 (${winner.latencyMs}ms)`);
+        return true;
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : String(err));
+        triggerHaptic('error');
+        return true;
+      } finally {
+        setConnecting(false);
+      }
+    },
+    [inputToken, rememberToken, persistWorkingEndpoints, showToast],
+  );
+
+  // Auto-apply URL fragment (`#agy_sync=...`) and Android deep-link intents (`agycontrol://connect?...`)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (window.location.hash.includes('agy_sync=')) {
+      const hashRaw = window.location.hash;
+      try {
+        window.history.replaceState(
+          null,
+          '',
+          window.location.pathname + window.location.search,
+        );
+      } catch {
+        // Ignore history restrictions
+      }
+      void applySyncPacket(hashRaw, true);
+    }
+
+    const pendingUri = consumeAndroidDeepLink();
+    if (pendingUri) {
+      void applySyncPacket(pendingUri, true);
+    }
+
+    const onDeepLink = (e: Event) => {
+      const uri = (e as CustomEvent<{ uri?: string }>).detail?.uri;
+      if (uri) {
+        void applySyncPacket(uri, true);
+      }
+    };
+    window.addEventListener('agy:deep-link', onDeepLink as EventListener);
+    return () =>
+      window.removeEventListener('agy:deep-link', onDeepLink as EventListener);
+  }, [applySyncPacket]);
 
   const bridge: AgyUiBridge | null = useMemo(() => {
     if (!creds.token) return null;
@@ -493,6 +598,57 @@ function StandaloneAppShell() {
               const ev = JSON.parse(dataLines.join('\n')) as AgyEvent;
               if (ev.id && ev.type) {
                 lastEventIdRef.current = ev.id;
+                if (ev.type === 'gateway.token_rotated') {
+                  const nextTok =
+                    typeof ev.payload?.token === 'string'
+                      ? ev.payload.token.trim()
+                      : '';
+                  const nextExt =
+                    typeof ev.payload?.externalUrl === 'string'
+                      ? ev.payload.externalUrl
+                      : null;
+                  const nextLans = Array.isArray(ev.payload?.lanOrigins)
+                    ? ev.payload.lanOrigins.filter(
+                        (u): u is string => typeof u === 'string',
+                      )
+                    : undefined;
+                  persistWorkingEndpoints(
+                    creds.baseUrl,
+                    undefined,
+                    nextLans,
+                    nextExt,
+                  );
+                  if (nextTok && nextTok !== creds.token) {
+                    if (window.localStorage.getItem(STORAGE_TOKEN_KEY)) {
+                      window.localStorage.setItem(STORAGE_TOKEN_KEY, nextTok);
+                    }
+                    setInputToken(nextTok);
+                    setCreds((cur) => ({ ...cur, token: nextTok }));
+                    showToast(
+                      'success',
+                      '새 게이트웨이 토큰이 자동으로 동기화되었습니다.',
+                    );
+                  }
+                  continue;
+                }
+                if (ev.type === 'gateway.network_updated') {
+                  const nextExt =
+                    typeof ev.payload?.externalUrl === 'string'
+                      ? ev.payload.externalUrl
+                      : null;
+                  const nextLans = Array.isArray(ev.payload?.lanOrigins)
+                    ? ev.payload.lanOrigins.filter(
+                        (u): u is string => typeof u === 'string',
+                      )
+                    : undefined;
+                  persistWorkingEndpoints(
+                    creds.baseUrl,
+                    undefined,
+                    nextLans,
+                    nextExt,
+                  );
+                  continue;
+                }
                 setLastSseEvent(ev);
                 if (
                   ev.type === 'account.switched' ||
@@ -534,7 +690,12 @@ function StandaloneAppShell() {
                 if (disposed || sseConnectedRef.current) return;
                 const winner = probes.find((p) => p.ok);
                 if (winner) {
-                  persistWorkingEndpoints(winner.url, winner.latencyMs, winner.lanOrigins);
+                  persistWorkingEndpoints(
+                    winner.url,
+                    winner.latencyMs,
+                    winner.lanOrigins,
+                    winner.externalUrl,
+                  );
                   if (window.localStorage.getItem(STORAGE_TOKEN_KEY)) {
                     window.localStorage.setItem(STORAGE_URL_KEY, winner.url);
                   }
@@ -649,7 +810,12 @@ function StandaloneAppShell() {
         triggerHaptic('error');
         return;
       }
-      persistWorkingEndpoints(cleanUrl, probe.latencyMs, probe.lanOrigins);
+      persistWorkingEndpoints(
+        cleanUrl,
+        probe.latencyMs,
+        probe.lanOrigins,
+        probe.externalUrl,
+      );
       setProbeBadge({
         ok: true,
         message: `${probe.latencyMs}ms 응답 확인${probe.lsConnected ? ' · LS 연결됨' : ''}`,
@@ -657,6 +823,21 @@ function StandaloneAppShell() {
       triggerHaptic('success');
     } finally {
       setTestingProbe(false);
+    }
+  }
+
+  async function handlePasteSyncClipboard() {
+    try {
+      const text = await navigator.clipboard.readText();
+      const handled = await applySyncPacket(text, true);
+      if (!handled) {
+        showToast('error', '클립보드에서 동기화 링크나 토큰 정보를 찾지 못했습니다.');
+      }
+    } catch {
+      showToast(
+        'info',
+        '클립보드 접근이 제한된 경우 URL 또는 토큰 입력칸에 직접 붙여넣으세요.',
+      );
     }
   }
 
@@ -685,7 +866,12 @@ function StandaloneAppShell() {
         return;
       }
       setInputUrl(best.url);
-      persistWorkingEndpoints(best.url, best.latencyMs, best.lanOrigins);
+      persistWorkingEndpoints(
+        best.url,
+        best.latencyMs,
+        best.lanOrigins,
+        best.externalUrl,
+      );
       setProbeBadge({
         ok: true,
         message: `최적 경로 선택: ${best.url} (${best.latencyMs}ms)`,
@@ -719,7 +905,12 @@ function StandaloneAppShell() {
       } else {
         window.localStorage.removeItem(STORAGE_TOKEN_KEY);
       }
-      persistWorkingEndpoints(cleanUrl, probe.latencyMs, probe.lanOrigins);
+      persistWorkingEndpoints(
+        cleanUrl,
+        probe.latencyMs,
+        probe.lanOrigins,
+        probe.externalUrl,
+      );
       setLatencyMs(probe.latencyMs);
       setLastSyncedAt(new Date().toISOString());
       setCreds({ baseUrl: cleanUrl, token: cleanToken });
@@ -767,10 +958,25 @@ function StandaloneAppShell() {
               className="input mono"
               value={inputUrl}
               onChange={(e) => setInputUrl(e.target.value)}
-              placeholder="http://<공인IP>:967 또는 http://192.168.45.113:3000"
+              onPaste={(e) => {
+                const pasted = e.clipboardData?.getData('text');
+                if (pasted && parseGatewaySyncInput(pasted)) {
+                  e.preventDefault();
+                  void applySyncPacket(pasted, true);
+                }
+              }}
+              placeholder="http://<공인IP>:967 또는 동기화 링크 붙여넣기"
               required
             />
             <div className="row" style={{ marginTop: 6, gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void handlePasteSyncClipboard()}
+              >
+                <ClipboardPaste size={11} />
+                동기화 링크 붙여넣기
+              </button>
               <button
                 type="button"
                 className="btn btn-sm"
@@ -851,7 +1057,14 @@ function StandaloneAppShell() {
               type="password"
               value={inputToken}
               onChange={(e) => setInputToken(e.target.value)}
-              placeholder="agy_..."
+              onPaste={(e) => {
+                const pasted = e.clipboardData?.getData('text');
+                if (pasted && parseGatewaySyncInput(pasted)) {
+                  e.preventDefault();
+                  void applySyncPacket(pasted, true);
+                }
+              }}
+              placeholder="agy_... 또는 동기화 링크"
               required
             />
             <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
@@ -926,7 +1139,12 @@ function StandaloneAppShell() {
             if (!probe.ok) {
               throw new Error(probe.error || '선택한 주소에 연결할 수 없습니다.');
             }
-            persistWorkingEndpoints(nextUrl, probe.latencyMs, probe.lanOrigins);
+            persistWorkingEndpoints(
+              nextUrl,
+              probe.latencyMs,
+              probe.lanOrigins,
+              probe.externalUrl,
+            );
             if (window.localStorage.getItem(STORAGE_TOKEN_KEY)) {
               window.localStorage.setItem(STORAGE_URL_KEY, nextUrl);
             }
@@ -943,6 +1161,21 @@ function StandaloneAppShell() {
               creds.token,
               2_800,
             ),
+          onBackgroundSyncHealth: async () => {
+            const probe = await checkGatewayAuth(creds.baseUrl, creds.token, 5_000);
+            if (probe.ok) {
+              persistWorkingEndpoints(
+                creds.baseUrl,
+                probe.latencyMs,
+                probe.lanOrigins,
+                probe.externalUrl,
+              );
+              setLatencyMs(probe.latencyMs);
+              setLastSyncedAt(new Date().toISOString());
+            } else if (probe.status === 401) {
+              disconnect('Bearer 토큰이 만료되었거나 변경되었습니다. 다시 입력해 주세요.');
+            }
+          },
         }}
         onDisconnect={() => disconnect()}
         toast={toast}
@@ -1008,6 +1241,7 @@ function DashboardWorkspace({
     savedEndpoints: SavedEndpointRecord[];
     onSwitchEndpoint: (nextUrl: string) => Promise<void>;
     onProbeEndpoints: () => Promise<EndpointProbeResult[]>;
+    onBackgroundSyncHealth?: () => Promise<void>;
   };
   onDisconnect?: () => void;
   toast: ToastState | null;
@@ -1506,6 +1740,29 @@ function DashboardWorkspace({
     loadOverview,
     loadQuotaHeader,
     loadConversations,
+    loadAccounts,
+    loadAllAccountsQuota,
+  ]);
+
+  // Proactive periodic foreground sync for endpoints, token state, quota & active session
+  const onBackgroundSyncHealth = connectionTelemetry?.onBackgroundSyncHealth;
+  useEffect(() => {
+    if (!standalone) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      void onBackgroundSyncHealth?.();
+      void loadQuotaHeader(false);
+      void loadAccounts(false);
+      if (activeTab === 'usage') {
+        void loadAllAccountsQuota(false);
+      }
+    }, 40_000);
+    return () => window.clearInterval(timer);
+  }, [
+    standalone,
+    activeTab,
+    onBackgroundSyncHealth,
+    loadQuotaHeader,
     loadAccounts,
     loadAllAccountsQuota,
   ]);

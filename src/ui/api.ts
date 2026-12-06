@@ -168,6 +168,7 @@ export interface GatewayAuthCheckResult {
   lsConnected?: boolean;
   sseClients?: number;
   lanOrigins?: string[];
+  externalUrl?: string | null;
   error?: string;
 }
 
@@ -321,6 +322,7 @@ export async function checkGatewayAuth(
       let lsConnected: boolean | undefined;
       let sseClients: number | undefined;
       let lanOrigins: string[] | undefined;
+      let externalUrl: string | null | undefined;
       if (usedAuthCheck) {
         try {
           const info = (await res.json()) as {
@@ -328,6 +330,7 @@ export async function checkGatewayAuth(
             lsConnected?: boolean;
             sseClients?: number;
             lanOrigins?: string[];
+            externalUrl?: string | null;
           };
           version = typeof info.version === 'string' ? info.version : undefined;
           lsConnected =
@@ -335,6 +338,12 @@ export async function checkGatewayAuth(
           sseClients =
             typeof info.sseClients === 'number' ? info.sseClients : undefined;
           lanOrigins = Array.isArray(info.lanOrigins) ? info.lanOrigins : undefined;
+          externalUrl =
+            typeof info.externalUrl === 'string'
+              ? info.externalUrl
+              : info.externalUrl === null
+                ? null
+                : undefined;
         } catch {
           // Ignore malformed optional body
         }
@@ -347,6 +356,7 @@ export async function checkGatewayAuth(
         lsConnected,
         sseClients,
         lanOrigins,
+        externalUrl,
       };
     }
     return {
@@ -864,4 +874,207 @@ export async function getAllAccountsQuota(
   return callTool<AllAccountsQuotaSummary>(app, 'app_get_all_accounts_quota', {
     refresh,
   });
+}
+
+function encodeBase64UrlUtf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function decodeBase64UrlUtf8(b64u: string): string {
+  const normalized = b64u.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  const bin = atob(normalized + '='.repeat(padLen));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+export interface ParsedGatewaySyncPayload {
+  url?: string;
+  urls: string[];
+  token?: string;
+}
+
+export function buildGatewayPairingLinks(input: {
+  primaryUrl: string;
+  endpoints?: string[];
+  token: string;
+}): { appLink: string; webLink: string } {
+  const cleanPrimary = input.primaryUrl.trim().replace(/\/+$/, '');
+  const cleanEndpoints = Array.from(
+    new Set(
+      [cleanPrimary, ...(input.endpoints ?? [])]
+        .map((u) => u.trim().replace(/\/+$/, ''))
+        .filter((u) => u.startsWith('http://') || u.startsWith('https://')),
+    ),
+  ).slice(0, 6);
+  const packed = encodeBase64UrlUtf8(
+    JSON.stringify({
+      u: cleanPrimary,
+      e: cleanEndpoints,
+      t: input.token.trim(),
+    }),
+  );
+  return {
+    appLink: `agycontrol://connect?p=${packed}`,
+    webLink: `${cleanPrimary}/#agy_sync=${packed}`,
+  };
+}
+
+function decodeCompactSyncToken(packed: string): ParsedGatewaySyncPayload | null {
+  try {
+    const obj = JSON.parse(decodeBase64UrlUtf8(packed.trim())) as {
+      u?: unknown;
+      url?: unknown;
+      baseUrl?: unknown;
+      e?: unknown;
+      urls?: unknown;
+      t?: unknown;
+      token?: unknown;
+    };
+    const token =
+      typeof obj.t === 'string'
+        ? obj.t.trim()
+        : typeof obj.token === 'string'
+          ? obj.token.trim()
+          : undefined;
+    const rawPrimary =
+      typeof obj.u === 'string'
+        ? obj.u
+        : typeof obj.url === 'string'
+          ? obj.url
+          : typeof obj.baseUrl === 'string'
+            ? obj.baseUrl
+            : undefined;
+    const extraList = Array.isArray(obj.e)
+      ? obj.e
+      : Array.isArray(obj.urls)
+        ? obj.urls
+        : [];
+    const urls = Array.from(
+      new Set(
+        [rawPrimary, ...extraList]
+          .filter((v): v is string => typeof v === 'string')
+          .map((v) => v.trim().replace(/\/+$/, ''))
+          .filter((v) => v.startsWith('http://') || v.startsWith('https://')),
+      ),
+    );
+    if (!token && urls.length === 0) return null;
+    return { url: urls[0], urls, token };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parses `agycontrol://connect?...`, `#agy_sync=...` URLs, `gateway.json` JSON snippets,
+ * or raw pasted URL + `agy_...` token combinations cleanly.
+ */
+export function parseGatewaySyncInput(raw: string): ParsedGatewaySyncPayload | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // 1. Direct base64url packet prefixed or hash-fragmented
+  const hashIdx = trimmed.indexOf('#agy_sync=');
+  if (hashIdx !== -1) {
+    const decoded = decodeCompactSyncToken(
+      trimmed.slice(hashIdx + '#agy_sync='.length).split('&')[0],
+    );
+    if (decoded) return decoded;
+  }
+  if (trimmed.startsWith('agy_sync=')) {
+    const decoded = decodeCompactSyncToken(trimmed.slice('agy_sync='.length).split('&')[0]);
+    if (decoded) return decoded;
+  }
+
+  // 2. Custom deep-link scheme `agycontrol://connect?...` or `pair?...`
+  if (/^agycontrol:\/\//i.test(trimmed)) {
+    try {
+      const normalized = trimmed.replace(/^agycontrol:\/\//i, 'https://');
+      const u = new URL(normalized);
+      const p = u.searchParams.get('p');
+      if (p) {
+        const decoded = decodeCompactSyncToken(p);
+        if (decoded) return decoded;
+      }
+      const urlParam = u.searchParams.get('url') || u.searchParams.get('u');
+      const tokenParam = u.searchParams.get('token') || u.searchParams.get('t');
+      const extra = (u.searchParams.get('urls') || u.searchParams.get('e') || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.startsWith('http://') || s.startsWith('https://'));
+      const urls = Array.from(
+        new Set(
+          [urlParam, ...extra]
+            .filter((v): v is string => Boolean(v))
+            .map((v) => v.trim().replace(/\/+$/, '')),
+        ),
+      );
+      if (urls.length > 0 || tokenParam) {
+        return { url: urls[0], urls, token: tokenParam?.trim() || undefined };
+      }
+    } catch {
+      // Fall through to generic extractors
+    }
+  }
+
+  // 3. JSON / gateway.json snippet
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const obj = JSON.parse(trimmed) as Record<string, unknown>;
+      const token =
+        typeof obj.token === 'string'
+          ? obj.token.trim()
+          : typeof obj.t === 'string'
+            ? obj.t.trim()
+            : undefined;
+      const candidates: string[] = [];
+      for (const k of ['externalUrl', 'baseUrl', 'url', 'u']) {
+        const val = obj[k];
+        if (typeof val === 'string' && val.startsWith('http')) {
+          candidates.push(val.trim().replace(/\/+$/, ''));
+        }
+      }
+      if (typeof obj.host === 'string' && typeof obj.port === 'number') {
+        const h = obj.host === '0.0.0.0' || obj.host === '::' ? '127.0.0.1' : obj.host;
+        candidates.push(`http://${h}:${obj.port}`);
+      }
+      if (typeof obj.externalHost === 'string' && obj.externalHost) {
+        const ep = typeof obj.externalPort === 'number' ? obj.externalPort : 967;
+        candidates.push(`http://${obj.externalHost}:${ep}`);
+      }
+      if (Array.isArray(obj.lanOrigins)) {
+        for (const item of obj.lanOrigins) {
+          if (typeof item === 'string' && item.startsWith('http')) {
+            candidates.push(item.trim().replace(/\/+$/, ''));
+          }
+        }
+      }
+      const urls = Array.from(new Set(candidates));
+      if (urls.length > 0 || token) {
+        return { url: urls[0], urls, token };
+      }
+    } catch {
+      // Fall through
+    }
+  }
+
+  // 4. Plain multi-line / space-separated URL + `agy_...` token
+  const urlMatches = trimmed.match(/https?:\/\/[^\s"'`<>]+/gi) ?? [];
+  const tokenMatch = trimmed.match(/\bagy_[a-f0-9]{16,}\b/i);
+  if (urlMatches.length > 0 && tokenMatch) {
+    const urls = Array.from(
+      new Set(urlMatches.map((u) => u.replace(/\/+$/, ''))),
+    );
+    return { url: urls[0], urls, token: tokenMatch[0] };
+  }
+
+  return null;
 }

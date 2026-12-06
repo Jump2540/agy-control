@@ -87,7 +87,69 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
   const isWorkerRole = process.env.AGY_WORKER_ROLE === 'worker';
   const host = isWorkerRole ? '127.0.0.1' : (options.host ?? config.host);
   const port = options.port ?? config.port;
-  const expectedToken = options.token ?? config.token;
+  let activeToken = options.token ?? config.token;
+  let graceToken: string | null =
+    options.token || !config.previousToken ? null : config.previousToken;
+  let graceExpiresAtMs =
+    !options.token && config.previousTokenExpiresAt
+      ? Date.parse(config.previousTokenExpiresAt)
+      : 0;
+  let cachedExternalUrl: string | null = config.externalHost
+    ? `http://${config.externalHost}:${config.externalPort ?? 967}`
+    : null;
+  let lastDiskTokenReloadAt = 0;
+
+  const unsubscribeTokenSync = engine.onEvent((ev) => {
+    if (ev.type === 'gateway.token_rotated' && !options.token) {
+      const nextTok = typeof ev.payload?.token === 'string' ? ev.payload.token : '';
+      if (nextTok && nextTok !== activeToken) {
+        graceToken = activeToken;
+        const expIso = ev.payload?.previousTokenExpiresAt;
+        graceExpiresAtMs =
+          typeof expIso === 'string'
+            ? Date.parse(expIso)
+            : Date.now() + 180_000;
+        activeToken = nextTok;
+      }
+    } else if (ev.type === 'gateway.network_updated') {
+      const nextExt = ev.payload?.externalUrl;
+      cachedExternalUrl = typeof nextExt === 'string' && nextExt ? nextExt : null;
+    }
+  });
+
+  const refreshTokenFromDiskThrottled = async (): Promise<void> => {
+    if (options.token) return;
+    const now = Date.now();
+    if (now - lastDiskTokenReloadAt < 2_000) return;
+    lastDiskTokenReloadAt = now;
+    try {
+      const latest = await getOrCreateGatewayConfig(await engine.getPaths());
+      activeToken = latest.token;
+      graceToken = latest.previousToken ?? null;
+      graceExpiresAtMs = latest.previousTokenExpiresAt
+        ? Date.parse(latest.previousTokenExpiresAt)
+        : 0;
+      cachedExternalUrl = latest.externalHost
+        ? `http://${latest.externalHost}:${latest.externalPort ?? 967}`
+        : null;
+    } catch {
+      // Ignore transient read error
+    }
+  };
+
+  const isTokenAuthorized = (supplied: string): boolean => {
+    if (!supplied) return false;
+    if (timingSafeCompare(supplied, activeToken)) return true;
+    if (
+      graceToken &&
+      Number.isFinite(graceExpiresAtMs) &&
+      Date.now() < graceExpiresAtMs &&
+      timingSafeCompare(supplied, graceToken)
+    ) {
+      return true;
+    }
+    return false;
+  };
   const corsOrigin = options.corsOrigin ?? config.corsOrigin;
 
   const app = express();
@@ -221,7 +283,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
   const AUTH_WINDOW_MS = 60_000;
   const AUTH_MAX_FAILS = 20;
 
-  const requireAuth: express.RequestHandler = (req, res, next) => {
+  const requireAuth: express.RequestHandler = async (req, res, next) => {
     const clientIp = req.socket.remoteAddress || req.ip || 'unknown';
     const now = Date.now();
     const record = authFailures.get(clientIp);
@@ -241,7 +303,13 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
       typeof req.query.token === 'string' ? req.query.token.trim() : '';
     const supplied = bearer || queryToken;
 
-    if (!supplied || !timingSafeCompare(supplied, expectedToken)) {
+    let authorized = isTokenAuthorized(supplied);
+    if (!authorized && supplied && !options.token) {
+      await refreshTokenFromDiskThrottled();
+      authorized = isTokenAuthorized(supplied);
+    }
+
+    if (!authorized) {
       if (authFailures.size > 1000) authFailures.clear();
       const current =
         record && now < record.resetAt
@@ -1297,6 +1365,14 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
   );
 
   app.post(
+    '/api/v1/integrations/gateway/rotate-token',
+    requireCoordinator,
+    wrap(async (_req, res) => {
+      res.json(await engine.rotateGatewayToken());
+    }),
+  );
+
+  app.post(
     '/api/v1/integrations/webhooks',
     wrap(async (req, res) => {
       const webhooks = await engine.saveWebhook(req.body);
@@ -1341,6 +1417,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
       lsConnected: engine.api.isConfigured(),
       sseClients: activeSseClients,
       lanOrigins: collectLanOrigins(actualListenPort),
+      externalUrl: cachedExternalUrl,
       timestamp: new Date().toISOString(),
     });
   });
@@ -1478,8 +1555,9 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     host,
     port: actualPort,
     baseUrl,
-    token: expectedToken,
+    token: activeToken,
     close: async () => {
+      unsubscribeTokenSync();
       await Promise.allSettled([
         engine.shutdownRuntimes(),
         engine.shutdownAccounts(),

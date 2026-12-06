@@ -58,6 +58,7 @@ public class MainActivity extends AppCompatActivity {
     private ConnectivityManager.NetworkCallback networkCallback = null;
     private volatile boolean lastNetworkAvailable = true;
     private volatile String lastNetworkTransport = "unknown";
+    private volatile String pendingDeepLinkUri = null;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -117,12 +118,25 @@ public class MainActivity extends AppCompatActivity {
                     WebResourceRequest request
             ) {
                 Uri uri = request.getUrl();
+                String scheme = uri.getScheme();
+                if ("agycontrol".equalsIgnoreCase(scheme)) {
+                    handleDeepLinkUri(uri.toString());
+                    return true;
+                }
                 String host = uri.getHost();
                 if ("appassets.androidplatform.net".equalsIgnoreCase(host)) {
                     return false;
                 }
                 openExternalBrowser(uri.toString());
                 return true;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                if (pendingDeepLinkUri != null) {
+                    emitDeepLinkEvent(pendingDeepLinkUri);
+                }
             }
         });
 
@@ -145,8 +159,42 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
+        captureDeepLinkFromIntent(getIntent());
         registerNetworkMonitor();
         webView.loadUrl(APP_INDEX_URL);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureDeepLinkFromIntent(intent);
+    }
+
+    private void captureDeepLinkFromIntent(Intent intent) {
+        if (intent == null) return;
+        Uri data = intent.getData();
+        if (data != null && "agycontrol".equalsIgnoreCase(data.getScheme())) {
+            handleDeepLinkUri(data.toString());
+        }
+    }
+
+    private void handleDeepLinkUri(String uri) {
+        if (uri == null || uri.isEmpty()) return;
+        pendingDeepLinkUri = uri;
+        emitDeepLinkEvent(uri);
+    }
+
+    private void emitDeepLinkEvent(String uri) {
+        final String quoted = JSONObject.quote(uri);
+        runOnUiThread(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('agy:deep-link', { detail: { uri: " + quoted + " } }));",
+                        null
+                );
+            }
+        });
     }
 
     @Override
@@ -393,6 +441,13 @@ public class MainActivity extends AppCompatActivity {
                     webView.performHapticFeedback(feedbackType);
                 }
             });
+        }
+
+        @JavascriptInterface
+        public String consumePendingDeepLink() {
+            String uri = pendingDeepLinkUri;
+            pendingDeepLinkUri = null;
+            return uri != null ? uri : "";
         }
 
         @JavascriptInterface

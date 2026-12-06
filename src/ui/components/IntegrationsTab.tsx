@@ -7,6 +7,8 @@ import {
   EyeOff,
   Globe,
   KeyRound,
+  Link2,
+  Loader2,
   Plus,
   RefreshCw,
   Send,
@@ -25,6 +27,7 @@ import type {
 } from '../../shared/types.js';
 import {
   type AppOrBridge,
+  buildGatewayPairingLinks,
   callTool,
   formatBytes,
   formatRelativeTime,
@@ -66,6 +69,8 @@ export function IntegrationsTab({
   onToast: (kind: 'info' | 'success' | 'error', msg: string) => void;
 }) {
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
+  const [rotatingToken, setRotatingToken] = useState(false);
+  const [copyingPairing, setCopyingPairing] = useState<'app' | 'web' | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [extHostInput, setExtHostInput] = useState<string | null>(null);
   const [savingNet, setSavingNet] = useState(false);
@@ -123,16 +128,56 @@ export function IntegrationsTab({
   }
 
   async function handleRotateToken() {
+    if (rotatingToken) return;
     try {
+      setRotatingToken(true);
       const res = await callTool<{ token: string }>(
         app,
         'app_rotate_gateway_token',
       );
       setRevealedToken(res.token);
-      onToast('success', '게이트웨이 토큰을 재발급했습니다. (게이트웨이 재시작 필요)');
+      onToast(
+        'success',
+        '게이트웨이 토큰을 재발급하고 연결된 기기에 자동 동기화했습니다 (기존 토큰 3분 유지).',
+      );
       onReload();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setRotatingToken(false);
+    }
+  }
+
+  async function handleCopyPairingLink(mode: 'app' | 'web') {
+    if (!gw || copyingPairing) return;
+    try {
+      setCopyingPairing(mode);
+      let tok = revealedToken;
+      if (!tok) {
+        const res = await callTool<{ token: string }>(
+          app,
+          'app_reveal_gateway_token',
+        );
+        tok = res.token;
+        setRevealedToken(tok);
+      }
+      const lanUrls = (gw.lanAddresses ?? []).map(
+        (ip) => `http://${ip}:${gw.port}`,
+      );
+      const primary = gw.externalUrl || lanUrls[0] || gw.baseUrl;
+      const links = buildGatewayPairingLinks({
+        primaryUrl: primary,
+        endpoints: [gw.externalUrl ?? '', ...lanUrls, gw.baseUrl].filter(Boolean),
+        token: tok,
+      });
+      await copyText(
+        `pair-${mode}`,
+        mode === 'app' ? links.appLink : links.webLink,
+      );
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setCopyingPairing(null);
     }
   }
 
@@ -516,10 +561,49 @@ const unsubscribe = agy.subscribeEvents((ev) => {
                     복사
                   </button>
                 )}
-                <button className="btn btn-sm" onClick={handleRotateToken}>
-                  재발급
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={rotatingToken}
+                  onClick={handleRotateToken}
+                >
+                  {rotatingToken && <Loader2 size={12} className="spin" />}
+                  {rotatingToken ? '동기화 중...' : '재발급'}
                 </button>
               </div>
+            </div>
+
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={Boolean(copyingPairing)}
+                onClick={() => void handleCopyPairingLink('app')}
+              >
+                {copyingPairing === 'app' ? (
+                  <Loader2 size={12} className="spin" />
+                ) : copiedKey === 'pair-app' ? (
+                  <Check size={12} />
+                ) : (
+                  <Link2 size={12} />
+                )}
+                {copiedKey === 'pair-app' ? '앱 링크 복사됨' : '모바일 1탭 동기화 링크'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={Boolean(copyingPairing)}
+                onClick={() => void handleCopyPairingLink('web')}
+              >
+                {copyingPairing === 'web' ? (
+                  <Loader2 size={12} className="spin" />
+                ) : copiedKey === 'pair-web' ? (
+                  <Check size={12} />
+                ) : (
+                  <Link2 size={12} />
+                )}
+                {copiedKey === 'pair-web' ? '웹 링크 복사됨' : '웹 자동 연결 URL'}
+              </button>
             </div>
 
             <CopyField
