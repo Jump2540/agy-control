@@ -430,7 +430,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void applySystemBarsTheme(boolean isLight) {
-        final int bgColor = isLight ? 0xFFF7F7F7 : 0xFF0A0A0A;
+        final int bgColor = isLight ? 0xFFF5F5F5 : 0xFF0D0D0D;
         if (rootContainer != null) {
             rootContainer.setBackgroundColor(bgColor);
         }
