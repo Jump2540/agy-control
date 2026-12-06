@@ -66,7 +66,7 @@ export function createAgyControlServer(options?: {
   const server = new McpServer(
     {
       name: 'agy-control',
-      version: '1.3.0',
+      version: '1.3.1',
     },
     {
       capabilities: {
