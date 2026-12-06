@@ -31,6 +31,7 @@ import {
   ThumbsDown,
   ThumbsUp,
   Wrench,
+  X,
 } from 'lucide-react';
 import type {
   ChatTurn,
@@ -715,7 +716,7 @@ export function ConversationChatView({
 
   return (
     <div className="chat-shell">
-      <header className="chatgpt-topbar">
+      <header className={`chatgpt-topbar ${viewMenuOpen ? 'menu-open' : ''}`}>
         <div className="topbar-left">
           {onToggleSidebar && (
             <button
@@ -796,11 +797,31 @@ export function ConversationChatView({
               title="대화 보기·아웃라인·저장 메뉴"
             >
               <SlidersHorizontal size={13} />
-              <span className="chat-tool-label">보기</span>
+              <span className="v6-view-label">보기</span>
             </button>
             {viewMenuOpen && (
-              <div className="v6-pop" role="menu" aria-label="세션 보기 설정">
-                <div className="v6-pop-label">표시 및 흐름 옵션</div>
+              <>
+                <div
+                  className="v6-pop-backdrop"
+                  aria-hidden="true"
+                  onClick={() => setViewMenuOpen(false)}
+                />
+                <div className="v6-pop" role="menu" aria-label="세션 보기 설정">
+                  <div className="v6-sheet-head">
+                    <div className="v6-sheet-handle" aria-hidden="true" />
+                    <div className="v6-sheet-title-row">
+                      <span>보기 · 아웃라인 · 내보내기</span>
+                      <button
+                        type="button"
+                        className="v6-sheet-close"
+                        onClick={() => setViewMenuOpen(false)}
+                        aria-label="메뉴 닫기"
+                      >
+                        <X size={16} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="v6-pop-label">표시 및 흐름 옵션</div>
                 <button
                   type="button"
                   role="menuitemcheckbox"
@@ -913,6 +934,7 @@ export function ConversationChatView({
                   <Download size={13} aria-hidden="true" />
                 </button>
               </div>
+              </>
             )}
           </div>
           <button

@@ -375,6 +375,10 @@ textarea {
   z-index: 30;
 }
 
+.chatgpt-topbar.menu-open {
+  z-index: 100;
+}
+
 .topbar-left {
   display: flex;
   align-items: center;
@@ -5191,5 +5195,250 @@ textarea {
 @media (max-width: 440px) {
   .v6-toolbar-meta {
     display: none;
+  }
+}
+
+/* ================================================================
+   Mobile-First Touch & Ergonomics Polish (v1.4.9)
+   ================================================================ */
+
+.v6-view-label {
+  display: inline;
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.v6-pop-backdrop,
+.v6-sheet-head {
+  display: none;
+}
+
+@keyframes v6-sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (max-width: 600px) {
+  .v6-session-menu > .btn-sm {
+    min-height: 36px;
+    padding: 0 10px;
+  }
+
+  .v6-pop-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.56);
+    backdrop-filter: blur(2px);
+    z-index: 250;
+  }
+
+  .v6-pop {
+    position: fixed;
+    top: auto;
+    left: 10px;
+    right: 10px;
+    bottom: calc(10px + var(--safe-bottom));
+    width: auto;
+    max-height: 76dvh;
+    border-radius: 18px;
+    padding: 10px 12px calc(12px + var(--safe-bottom));
+    box-shadow: 0 20px 52px rgba(0, 0, 0, 0.48);
+    animation: v6-sheet-up 220ms var(--ease-spring) both;
+    z-index: 260;
+  }
+
+  .v6-sheet-head {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 8px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid var(--chat-line);
+  }
+
+  .v6-sheet-handle {
+    width: 36px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--chat-line);
+    margin: 2px auto 0;
+  }
+
+  .v6-sheet-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--fg-primary);
+    padding: 0 2px;
+  }
+
+  .v6-sheet-close {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 1px solid var(--chat-line);
+    background: var(--chat-surface);
+    color: var(--fg-primary);
+    display: inline-grid;
+    place-items: center;
+    cursor: pointer;
+  }
+
+  .v6-pop-label {
+    font-size: 11.5px;
+    padding: 7px 6px 4px;
+  }
+
+  .v6-pop-item {
+    min-height: 44px;
+    padding: 9px 10px;
+    font-size: 13.5px;
+    border-radius: 10px;
+  }
+
+  .v6-pop-mini-btn {
+    min-height: 42px;
+    font-size: 13px;
+    border-radius: 10px;
+  }
+
+  .v6-pop-outline {
+    max-height: 220px;
+  }
+
+  .v6-pop-outline-item {
+    min-height: 40px;
+    padding: 7px 10px;
+    font-size: 13px;
+    border-radius: 9px;
+  }
+
+  .chat-messages {
+    padding: 14px 12px 20px;
+    gap: 18px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .chat-bubble.user {
+    max-width: 90%;
+    padding: 10px 14px;
+    font-size: 14.5px;
+  }
+
+  .chat-actions {
+    gap: 4px;
+    margin-top: 12px;
+  }
+
+  .chat-actions button {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+  }
+
+  .v6-run-btn {
+    min-height: 40px;
+    padding: 7px 8px;
+    font-size: 13px;
+  }
+
+  .v6-tool-fold-btn {
+    min-height: 38px;
+    padding: 6px 8px;
+    font-size: 12.5px;
+  }
+
+  .v6-follow {
+    gap: 8px;
+  }
+
+  .v6-follow-btn {
+    min-height: 38px;
+    padding: 7px 13px;
+    font-size: 13px;
+    touch-action: manipulation;
+  }
+
+  .v6-check-follow-btn {
+    min-height: 34px;
+    padding: 4px 11px;
+    font-size: 12px;
+  }
+
+  .chat-checkrow {
+    min-height: 38px;
+    padding: 4px 0;
+    align-items: center;
+  }
+
+  .chat-checkrow input[type='checkbox'] {
+    width: 18px;
+    height: 18px;
+    margin-top: 0;
+  }
+
+  .chat-code-btn {
+    min-height: 32px;
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+
+  .chat-scroll-bottom-wrap {
+    bottom: 10px;
+    right: 12px;
+  }
+
+  .chat-scroll-bottom-btn {
+    min-height: 38px;
+    padding: 7px 13px;
+    font-size: 12.5px;
+  }
+
+  .live-task-dock {
+    padding: 0 10px 4px;
+  }
+
+  .live-task-card {
+    border-radius: 12px;
+  }
+
+  .live-task-header {
+    min-height: 40px;
+    padding: 8px 12px;
+  }
+
+  .chatgpt-composer-dock {
+    padding: 6px 10px calc(10px + var(--safe-bottom));
+  }
+
+  .chatgpt-pill-box {
+    border-radius: 22px;
+    padding: 8px 10px 8px 14px;
+  }
+
+  .chatgpt-pill-textarea {
+    font-size: 16px;
+    max-height: 112px;
+  }
+
+  .v6-composer-select {
+    min-height: 34px;
+    font-size: 12.5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+  }
+
+  .chatgpt-send-circle {
+    width: 38px;
+    height: 38px;
   }
 }

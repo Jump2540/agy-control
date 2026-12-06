@@ -54,7 +54,9 @@ export function LiveTaskCard({
   liveTask: ConversationLiveTask;
   isRunning?: boolean;
 }) {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth > 640 : true,
+  );
   const steps = liveTask.steps ?? [];
   const hasSteps = steps.length > 0;
   const doneCount = steps.filter(
