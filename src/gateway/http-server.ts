@@ -324,6 +324,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     if (record) {
       authFailures.delete(clientIp);
     }
+    res.setHeader('Cache-Control', 'no-store');
     next();
   };
 

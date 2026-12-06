@@ -1709,11 +1709,42 @@ test('Durable conversation message queue supports enqueue, reorder, edit, pause/
       { headers: { Authorization: `Bearer ${token}` } },
     );
     assert.equal(txRes.status, 200);
+    assert.equal(txRes.headers.get('cache-control'), 'no-store');
     const txJson = (await txRes.json()) as {
       messageQueue?: { items: Array<{ id: string; message: string }> };
     };
     assert.equal(txJson.messageQueue?.items.length, 1);
     assert.equal(txJson.messageQueue?.items[0].message, '첫 번째 후속 작업');
+
+    // 4b. Brain activity watcher detects disk transcript update and pushes live SSE conversation.updated
+    await engine.startBrainActivityWatcher();
+    const seenUpdated = new Promise<boolean>((resolve) => {
+      const unsub = engine.onEvent((ev) => {
+        if (
+          ev.type === 'conversation.updated' &&
+          ev.payload?.conversationId === cid &&
+          ev.source === 'brain-watcher'
+        ) {
+          unsub();
+          resolve(true);
+        }
+      });
+      setTimeout(() => {
+        unsub();
+        resolve(false);
+      }, 2500);
+    });
+    await fs.appendFile(
+      path.join(txDir, 'transcript.jsonl'),
+      `${JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: new Date().toISOString(),
+        content: 'IDE 변경 자동 감지 완료',
+      })}\n`,
+      'utf8',
+    );
+    assert.equal(await seenUpdated, true);
 
     // 5. Delete remaining item
     const delRes = await fetch(

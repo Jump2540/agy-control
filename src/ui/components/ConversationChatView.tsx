@@ -102,6 +102,31 @@ const VIEW_PREFS_STORAGE_KEY = 'agy_chat_view_prefs_v6';
 const TRANSCRIPT_CACHE_PREFIX = 'agy_tx_cache_v1:';
 const MEMORY_TRANSCRIPT_CACHE = new Map<string, ConversationTranscriptResult>();
 
+function computeTranscriptSignature(res: ConversationTranscriptResult): string {
+  const lastTurn = res.turns[res.turns.length - 1];
+  const lastMediaCount = lastTurn?.media?.length ?? 0;
+  const lastToolCount = lastTurn?.toolCalls?.length ?? 0;
+  const qItems = res.messageQueue?.items ?? [];
+  const qSig = qItems.map((i) => `${i.id}:${i.status}:${i.updatedAt}`).join(',');
+  return [
+    res.conversationId,
+    res.runState,
+    res.title,
+    res.summary,
+    res.totalSteps,
+    res.turns.length,
+    lastTurn?.stepIndex ?? -1,
+    lastTurn?.text?.length ?? 0,
+    lastTurn?.thinking?.length ?? 0,
+    lastToolCount,
+    lastMediaCount,
+    res.artifactFiles?.length ?? 0,
+    res.mediaFiles?.length ?? 0,
+    res.liveTask ? `${res.liveTask.focus ?? ''}:${res.liveTask.steps.map((s) => s.status).join(',')}` : '',
+    `${Boolean(res.messageQueue?.paused)}:${qSig}`,
+  ].join('|');
+}
+
 function readCachedTranscript(
   conversationId: string,
 ): ConversationTranscriptResult | null {
@@ -429,6 +454,7 @@ export function ConversationChatView({
   conversationId,
   initialTitle,
   lsConnected,
+  sseConnected = true,
   lastSseEvent,
   onBack,
   onToggleSidebar,
@@ -440,6 +466,7 @@ export function ConversationChatView({
   conversationId: string;
   initialTitle?: string;
   lsConnected: boolean;
+  sseConnected?: boolean;
   lastSseEvent?: AgyEvent | null;
   onBack: () => void;
   onToggleSidebar?: () => void;
@@ -520,6 +547,7 @@ export function ConversationChatView({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const viewMenuRef = useRef<HTMLDivElement | null>(null);
   const fetchSeqRef = useRef(0);
+  const lastTranscriptSigRef = useRef('');
 
   const updatePref = useCallback(
     <K extends keyof ChatViewPrefs>(key: K, value: ChatViewPrefs[K]) => {
@@ -549,11 +577,17 @@ export function ConversationChatView({
           { conversationId, limit: targetLimit },
         );
         if (mySeq !== fetchSeqRef.current) return;
-        setTranscript(res);
-        if (res.messageQueue) {
+        const nextSig = computeTranscriptSignature(res);
+        if (nextSig !== lastTranscriptSigRef.current) {
+          lastTranscriptSigRef.current = nextSig;
+          setTranscript(res);
+          if (res.messageQueue) {
+            setQueueState(res.messageQueue);
+          }
+          writeCachedTranscript(res);
+        } else if (res.messageQueue) {
           setQueueState(res.messageQueue);
         }
-        writeCachedTranscript(res);
       } catch (err) {
         if (!silent && mySeq === fetchSeqRef.current) {
           onToast('error', err instanceof Error ? err.message : String(err));
@@ -571,6 +605,9 @@ export function ConversationChatView({
     const cached = readCachedTranscript(conversationId);
     const initialLim = getInitialTurnLimit();
     setTurnLimit(initialLim);
+    lastTranscriptSigRef.current = cached
+      ? computeTranscriptSignature(cached)
+      : '';
     setTranscript(cached);
     setLoading(!cached);
     setCrossProjectPrompt(null);
@@ -655,16 +692,43 @@ export function ConversationChatView({
   }, [turnCount]);
 
   useEffect(() => {
-    const isRunning = transcript?.runState === 'RUN_STATE_RUNNING';
-    const inFastWindow = Date.now() < pollUntil;
-    if (!isRunning && !inFastWindow) return;
+    const syncNow = () => {
+      if (document.visibilityState === 'hidden') return;
+      void loadTranscript(true);
+    };
+    window.addEventListener('agy:sync', syncNow);
+    document.addEventListener('visibilitychange', syncNow);
+    window.addEventListener('focus', syncNow);
+    return () => {
+      window.removeEventListener('agy:sync', syncNow);
+      document.removeEventListener('visibilitychange', syncNow);
+      window.removeEventListener('focus', syncNow);
+    };
+  }, [loadTranscript]);
 
-    const intervalMs = inFastWindow ? 900 : 1350;
+  useEffect(() => {
+    const isRunning = transcript?.runState === 'RUN_STATE_RUNNING';
+    const hasPendingQueue = Boolean(
+      queueState &&
+        !queueState.paused &&
+        queueState.items.some((it) => it.status === 'queued' || it.status === 'sending'),
+    );
+    const inFastWindow = Date.now() < pollUntil;
+    const intervalMs = inFastWindow
+      ? 950
+      : isRunning || hasPendingQueue
+        ? 1_350
+        : !sseConnected
+          ? 2_600
+          : 4_000;
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
       void loadTranscript(true);
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [transcript?.runState, pollUntil, loadTranscript]);
+  }, [transcript?.runState, queueState, sseConnected, pollUntil, loadTranscript]);
 
   useEffect(() => {
     const el = textareaRef.current;

@@ -39,6 +39,7 @@ export function ConversationsTab({
   canMessage,
   canUpdateContext,
   selectedChat,
+  sseConnected,
   lastSseEvent,
   onSelectChat,
   onToggleSidebar,
@@ -53,6 +54,7 @@ export function ConversationsTab({
   canMessage: boolean;
   canUpdateContext: boolean;
   selectedChat?: { id: string; title?: string } | null;
+  sseConnected?: boolean;
   lastSseEvent?: AgyEvent | null;
   onSelectChat?: (chat: { id: string; title?: string } | null) => void;
   onToggleSidebar?: () => void;
@@ -210,6 +212,7 @@ export function ConversationsTab({
         conversationId={activeChat.id}
         initialTitle={activeChat.title}
         lsConnected={Boolean(data?.lsConnected)}
+        sseConnected={sseConnected}
         lastSseEvent={lastSseEvent}
         onBack={() => {
           setActiveChat(null);

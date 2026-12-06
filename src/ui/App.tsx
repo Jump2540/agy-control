@@ -1370,6 +1370,8 @@ function DashboardWorkspace({
   const [loadingTab, setLoadingTab] = useState<Record<string, boolean>>({});
   const bootstrappedRef = useRef(false);
   const accountsSyncedAtRef = useRef(0);
+  const tabSyncedAtRef = useRef<Record<string, number>>({});
+  const lastUpdateCheckAtRef = useRef(0);
 
   // GitHub Auto-Update State
   const appMeta = useMemo(() => getInstalledAppVersion(), []);
@@ -1490,18 +1492,26 @@ function DashboardWorkspace({
   // Auto-check GitHub Releases silently on launch
   useEffect(() => {
     if (!standalone || !getAutoUpdateEnabled()) return;
+    lastUpdateCheckAtRef.current = Date.now();
     void handleCheckUpdate(getConfiguredGithubRepo(), true);
   }, [standalone, handleCheckUpdate]);
 
-  const loadOverview = useCallback(async () => {
-    setLoadingTab((p) => ({ ...p, overview: true }));
+  const loadOverview = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) {
+      setLoadingTab((p) => ({ ...p, overview: true }));
+    }
     try {
       const res = await callTool<SystemOverview>(bridge, 'get_system_overview');
       setOverview(res);
+      tabSyncedAtRef.current.overview = Date.now();
     } catch (err) {
-      showToast('error', err instanceof Error ? err.message : String(err));
+      if (!opts?.silent) {
+        showToast('error', err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setLoadingTab((p) => ({ ...p, overview: false }));
+      if (!opts?.silent) {
+        setLoadingTab((p) => ({ ...p, overview: false }));
+      }
     }
   }, [bridge, showToast]);
 
@@ -1571,8 +1581,10 @@ function DashboardWorkspace({
   );
 
   const loadConversations = useCallback(
-    async (includeArchived = false) => {
-      setLoadingTab((p) => ({ ...p, conversations: true }));
+    async (includeArchived = false, opts?: { silent?: boolean }) => {
+      if (!opts?.silent) {
+        setLoadingTab((p) => ({ ...p, conversations: true }));
+      }
       try {
         const res = await callTool<ConversationListResult>(
           bridge,
@@ -1580,72 +1592,105 @@ function DashboardWorkspace({
           { pageSize: 100, includeArchived },
         );
         setConversationsData(res);
+        tabSyncedAtRef.current.conversations = Date.now();
       } catch (err) {
-        showToast('error', err instanceof Error ? err.message : String(err));
+        if (!opts?.silent) {
+          showToast('error', err instanceof Error ? err.message : String(err));
+        }
       } finally {
-        setLoadingTab((p) => ({ ...p, conversations: false }));
+        if (!opts?.silent) {
+          setLoadingTab((p) => ({ ...p, conversations: false }));
+        }
       }
     },
     [bridge, showToast],
   );
 
-  const loadCustomizations = useCallback(async () => {
-    setLoadingTab((p) => ({ ...p, customizations: true }));
+  const loadCustomizations = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) {
+      setLoadingTab((p) => ({ ...p, customizations: true }));
+    }
     try {
       const res = await callTool<CustomizationsInventory>(
         bridge,
         'list_customizations',
       );
       setCustomizationsData(res);
+      tabSyncedAtRef.current.customizations = Date.now();
     } catch (err) {
-      showToast('error', err instanceof Error ? err.message : String(err));
+      if (!opts?.silent) {
+        showToast('error', err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setLoadingTab((p) => ({ ...p, customizations: false }));
+      if (!opts?.silent) {
+        setLoadingTab((p) => ({ ...p, customizations: false }));
+      }
     }
   }, [bridge, showToast]);
 
-  const loadOrchestration = useCallback(async () => {
-    setLoadingTab((p) => ({ ...p, orchestration: true }));
+  const loadOrchestration = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) {
+      setLoadingTab((p) => ({ ...p, orchestration: true }));
+    }
     try {
       const res = await callTool<OrchestrationData>(
         bridge,
         'get_orchestration_data',
       );
       setOrchestrationData(res);
+      tabSyncedAtRef.current.orchestration = Date.now();
     } catch (err) {
-      showToast('error', err instanceof Error ? err.message : String(err));
+      if (!opts?.silent) {
+        showToast('error', err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setLoadingTab((p) => ({ ...p, orchestration: false }));
+      if (!opts?.silent) {
+        setLoadingTab((p) => ({ ...p, orchestration: false }));
+      }
     }
   }, [bridge, showToast]);
 
-  const loadProjects = useCallback(async () => {
-    setLoadingTab((p) => ({ ...p, projects: true }));
+  const loadProjects = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) {
+      setLoadingTab((p) => ({ ...p, projects: true }));
+    }
     try {
       const res = await callTool<ProjectsAndSettingsData>(
         bridge,
         'get_projects_and_settings',
       );
       setProjectsData(res);
+      tabSyncedAtRef.current.projects = Date.now();
     } catch (err) {
-      showToast('error', err instanceof Error ? err.message : String(err));
+      if (!opts?.silent) {
+        showToast('error', err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setLoadingTab((p) => ({ ...p, projects: false }));
+      if (!opts?.silent) {
+        setLoadingTab((p) => ({ ...p, projects: false }));
+      }
     }
   }, [bridge, showToast]);
 
-  const loadIntegrations = useCallback(async () => {
-    setLoadingTab((p) => ({ ...p, integrations: true }));
+  const loadIntegrations = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) {
+      setLoadingTab((p) => ({ ...p, integrations: true }));
+    }
     try {
       const res = await callTool<IntegrationsData>(
         bridge,
         'app_get_integrations',
       );
       setIntegrationsData(res);
+      tabSyncedAtRef.current.integrations = Date.now();
     } catch (err) {
-      showToast('error', err instanceof Error ? err.message : String(err));
+      if (!opts?.silent) {
+        showToast('error', err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setLoadingTab((p) => ({ ...p, integrations: false }));
+      if (!opts?.silent) {
+        setLoadingTab((p) => ({ ...p, integrations: false }));
+      }
     }
   }, [bridge, showToast]);
 
@@ -1794,82 +1839,153 @@ function DashboardWorkspace({
 
   // Silent foreground / SSE reconnect sync
   useEffect(() => {
-    const onSync = () => {
-      void loadOverview();
+    const syncActiveTab = (silent = true) => {
+      void loadOverview({ silent });
       void loadQuotaHeader(false);
-      void loadConversations(false);
+      void loadConversations(false, { silent });
       if (activeTab === 'accounts') {
         void loadAccounts(false);
       } else if (activeTab === 'usage') {
+        void loadUsage(usageRange, false);
         void loadAllAccountsQuota(false);
+      } else if (activeTab === 'customizations') {
+        void loadCustomizations({ silent });
+      } else if (activeTab === 'orchestration') {
+        void loadOrchestration({ silent });
+      } else if (activeTab === 'projects') {
+        void loadProjects({ silent });
+      } else if (activeTab === 'integrations') {
+        void loadIntegrations({ silent });
+      }
+      if (
+        standalone &&
+        getAutoUpdateEnabled() &&
+        Date.now() - lastUpdateCheckAtRef.current > 10 * 60_000
+      ) {
+        lastUpdateCheckAtRef.current = Date.now();
+        void handleCheckUpdate(getConfiguredGithubRepo(), true);
       }
     };
+    const onSync = () => syncActiveTab(true);
     window.addEventListener('agy:sync', onSync);
     return () => window.removeEventListener('agy:sync', onSync);
   }, [
+    standalone,
     activeTab,
+    usageRange,
     loadOverview,
     loadQuotaHeader,
     loadConversations,
     loadAccounts,
+    loadUsage,
     loadAllAccountsQuota,
+    loadCustomizations,
+    loadOrchestration,
+    loadProjects,
+    loadIntegrations,
+    handleCheckUpdate,
   ]);
 
-  // Proactive periodic foreground sync for endpoints, token state, quota & active session
+  // Proactive periodic foreground sync for endpoints, conversations, overview & active tab
   const onBackgroundSyncHealth = connectionTelemetry?.onBackgroundSyncHealth;
   useEffect(() => {
     if (!standalone) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       void onBackgroundSyncHealth?.();
+      void loadOverview({ silent: true });
+      void loadConversations(false, { silent: true });
       void loadQuotaHeader(false);
-      void loadAccounts(false);
-      if (activeTab === 'usage') {
+      if (activeTab === 'accounts') {
+        void loadAccounts(false);
+      } else if (activeTab === 'usage') {
         void loadAllAccountsQuota(false);
+      } else if (activeTab === 'customizations') {
+        void loadCustomizations({ silent: true });
+      } else if (activeTab === 'orchestration') {
+        void loadOrchestration({ silent: true });
+      } else if (activeTab === 'projects') {
+        void loadProjects({ silent: true });
+      } else if (activeTab === 'integrations') {
+        void loadIntegrations({ silent: true });
       }
-    }, 40_000);
+    }, 20_000);
     return () => window.clearInterval(timer);
   }, [
     standalone,
     activeTab,
     onBackgroundSyncHealth,
+    loadOverview,
+    loadConversations,
     loadQuotaHeader,
     loadAccounts,
     loadAllAccountsQuota,
+    loadCustomizations,
+    loadOrchestration,
+    loadProjects,
+    loadIntegrations,
   ]);
 
-  // Debounced SSE event reaction to prevent connection bursts
+  // Debounced SSE event reaction across all entity domains
   useEffect(() => {
     if (!lastSseEvent) return;
     const timer = window.setTimeout(() => {
-      if (lastSseEvent.type.startsWith('conversation.')) {
-        void loadOverview();
-        void loadConversations(false);
-      } else if (lastSseEvent.type === 'usage.snapshot' && usageData) {
+      const t = lastSseEvent.type;
+      if (t.startsWith('conversation.') || t === 'batch.dispatched') {
+        void loadOverview({ silent: true });
+        void loadConversations(false, { silent: true });
+      } else if (
+        t.startsWith('skill.') ||
+        t.startsWith('rule.') ||
+        t.startsWith('hook.') ||
+        t.startsWith('mcp.') ||
+        t.startsWith('plugin.')
+      ) {
+        void loadOverview({ silent: true });
+        if (customizationsData || activeTab === 'customizations') {
+          void loadCustomizations({ silent: true });
+        }
+      } else if (t.startsWith('automation.') || t.startsWith('template.')) {
+        void loadOverview({ silent: true });
+        if (orchestrationData || activeTab === 'orchestration') {
+          void loadOrchestration({ silent: true });
+        }
+      } else if (t === 'usage.snapshot' && (usageData || activeTab === 'usage')) {
         void loadUsage(usageRange, false);
         void loadAllAccountsQuota(false);
-      } else if (lastSseEvent.type.startsWith('account.')) {
+      } else if (
+        t.startsWith('account.') ||
+        t.startsWith('runtime.') ||
+        t.startsWith('worker.')
+      ) {
         void loadAccounts(false);
         void loadAllAccountsQuota(false);
         if (
-          lastSseEvent.type === 'account.switched' ||
-          lastSseEvent.type === 'account.logout' ||
-          lastSseEvent.type === 'account.quota_updated'
+          t === 'account.switched' ||
+          t === 'account.logout' ||
+          t === 'account.quota_updated' ||
+          t.startsWith('worker.') ||
+          t.startsWith('runtime.')
         ) {
-          void loadOverview();
-          void loadConversations(false);
+          void loadOverview({ silent: true });
+          void loadConversations(false, { silent: true });
           void loadQuotaHeader(false);
           if (usageData) void loadUsage(usageRange, false);
         }
       }
-    }, 140);
+    }, 120);
     return () => window.clearTimeout(timer);
   }, [
     lastSseEvent,
+    activeTab,
     usageData,
     usageRange,
+    customizationsData,
+    orchestrationData,
     loadOverview,
     loadConversations,
+    loadCustomizations,
+    loadOrchestration,
     loadQuotaHeader,
     loadAllAccountsQuota,
     loadUsage,
@@ -1888,37 +2004,62 @@ function DashboardWorkspace({
       return;
     }
     const timer = window.setInterval(() => {
-      void loadConversations(false);
-    }, 3500);
+      void loadConversations(false, { silent: true });
+    }, 3000);
     return () => window.clearInterval(timer);
   }, [hasRunningConv, activeTab, selectedChat, loadConversations]);
 
   useEffect(() => {
-    if (activeTab === 'conversations' && !conversationsData) {
-      void loadConversations(false);
+    const now = Date.now();
+    const isTabStale = (tab: string, maxAgeMs = 8_000) =>
+      now - (tabSyncedAtRef.current[tab] ?? 0) > maxAgeMs;
+
+    if (activeTab === 'overview') {
+      if (isTabStale('overview', 10_000)) {
+        tabSyncedAtRef.current.overview = now;
+        void loadOverview({ silent: Boolean(overview) });
+      }
+    } else if (activeTab === 'conversations') {
+      if (!conversationsData || isTabStale('conversations', 6_000)) {
+        tabSyncedAtRef.current.conversations = now;
+        void loadConversations(false, { silent: Boolean(conversationsData) });
+      }
     } else if (activeTab === 'accounts') {
-      const isStale = Date.now() - accountsSyncedAtRef.current > 20_000;
+      const isStale = now - accountsSyncedAtRef.current > 15_000;
       if (!accountsData) {
-        accountsSyncedAtRef.current = Date.now();
+        accountsSyncedAtRef.current = now;
         void loadAccounts(false);
       } else if (isStale) {
-        accountsSyncedAtRef.current = Date.now();
+        accountsSyncedAtRef.current = now;
         void loadAccounts(true);
       }
-    } else if (activeTab === 'customizations' && !customizationsData) {
-      void loadCustomizations();
-    } else if (activeTab === 'orchestration' && !orchestrationData) {
-      void loadOrchestration();
-    } else if (activeTab === 'projects' && !projectsData) {
-      void loadProjects();
-    } else if (activeTab === 'integrations' && !integrationsData) {
-      void loadIntegrations();
+    } else if (activeTab === 'customizations') {
+      if (!customizationsData || isTabStale('customizations')) {
+        tabSyncedAtRef.current.customizations = now;
+        void loadCustomizations({ silent: Boolean(customizationsData) });
+      }
+    } else if (activeTab === 'orchestration') {
+      if (!orchestrationData || isTabStale('orchestration')) {
+        tabSyncedAtRef.current.orchestration = now;
+        void loadOrchestration({ silent: Boolean(orchestrationData) });
+      }
+    } else if (activeTab === 'projects') {
+      if (!projectsData || isTabStale('projects')) {
+        tabSyncedAtRef.current.projects = now;
+        void loadProjects({ silent: Boolean(projectsData) });
+      }
+    } else if (activeTab === 'integrations') {
+      if (!integrationsData || isTabStale('integrations')) {
+        tabSyncedAtRef.current.integrations = now;
+        void loadIntegrations({ silent: Boolean(integrationsData) });
+      }
     } else if (activeTab === 'usage') {
       if (!usageData) void loadUsage(usageRange, false);
       if (!allAccountsQuota) void loadAllAccountsQuota(false);
     }
   }, [
     activeTab,
+    overview,
     accountsData,
     conversationsData,
     customizationsData,
@@ -1928,6 +2069,7 @@ function DashboardWorkspace({
     usageData,
     allAccountsQuota,
     usageRange,
+    loadOverview,
     loadConversations,
     loadCustomizations,
     loadOrchestration,
@@ -2444,6 +2586,7 @@ function DashboardWorkspace({
                 canMessage={canMessage}
                 canUpdateContext={canUpdateContext}
                 selectedChat={selectedChat}
+                sseConnected={sseConnected}
                 lastSseEvent={lastSseEvent}
                 onSelectChat={setSelectedChat}
                 onToggleSidebar={() => {

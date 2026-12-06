@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { watch as fsWatch, type FSWatcher } from 'node:fs';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -320,8 +321,11 @@ export class AgyControlEngine {
   private gatewayProxyDisabled = false;
   private hostMonitorTimer: NodeJS.Timeout | null = null;
   private queueDrainTimer: NodeJS.Timeout | null = null;
+  private brainWatcher: FSWatcher | null = null;
+  private readonly brainWatchDebounce = new Map<string, NodeJS.Timeout>();
   private lastObservedSessionKey: string | null = null;
   private lastObservedLanKey: string | null = null;
+  private lastObservedConvSig: string | null = null;
   private hostSweepInFlight = false;
   private queueSweepInFlight = false;
   private readonly queueDispatchInFlight = new Set<string>();
@@ -3242,9 +3246,94 @@ export class AgyControlEngine {
           }
           this.lastObservedSessionKey = nextKey;
         }
+
+        const convList = await listConversations(this.api, paths, {
+          pageSize: 15,
+        }).catch(() => null);
+        if (convList?.lsConnected && Array.isArray(convList.conversations)) {
+          const nextConvSig = convList.conversations
+            .map((c) => `${c.id}:${c.runState}:${c.updateTime}`)
+            .join('|');
+          if (
+            this.lastObservedConvSig !== null &&
+            nextConvSig !== this.lastObservedConvSig
+          ) {
+            const changed = convList.conversations.find(
+              (c) =>
+                !this.lastObservedConvSig!.includes(
+                  `${c.id}:${c.runState}:${c.updateTime}`,
+                ),
+            );
+            await this.emitEvent(
+              'conversation.updated',
+              'host-monitor',
+              changed
+                ? `대화 상태 변경 감지: ${changed.title || changed.id.slice(0, 8)}`
+                : '대화 목록 변경 감지',
+              changed ? { conversationId: changed.id } : {},
+              paths,
+            ).catch(() => undefined);
+          }
+          this.lastObservedConvSig = nextConvSig;
+        }
       }
     } finally {
       this.hostSweepInFlight = false;
+    }
+  }
+
+  /**
+   * Watches ~/.gemini/antigravity/brain for external IDE or subagent writes
+   * (transcript.jsonl, task.md, artifacts, images) and pushes live SSE updates.
+   */
+  async startBrainActivityWatcher(): Promise<void> {
+    if (this.brainWatcher) return;
+    const paths = await this.getPaths();
+    const brainDir = path.join(paths.appDataDir, 'brain');
+    if (!(await pathExists(brainDir))) return;
+
+    try {
+      const watcher = fsWatch(
+        brainDir,
+        { recursive: true },
+        (_eventType, rawName) => {
+          const rel = typeof rawName === 'string' ? rawName : '';
+          if (!rel || /\.tmp\b/i.test(rel)) return;
+          const parts = rel.split(/[\\/]/).filter(Boolean);
+          const cid = parts[0]?.trim();
+          if (!cid || !/^[a-zA-Z0-9._-]+$/.test(cid)) return;
+          const leaf = parts[parts.length - 1]?.toLowerCase() ?? '';
+          const relevant =
+            leaf === 'transcript.jsonl' ||
+            leaf === 'transcript_full.jsonl' ||
+            leaf === 'task.md' ||
+            /\.(?:html?|md|png|jpe?g|webp|gif|svg|avif|bmp)$/i.test(leaf);
+          if (!relevant) return;
+
+          const existing = this.brainWatchDebounce.get(cid);
+          if (existing) clearTimeout(existing);
+          const timer = setTimeout(() => {
+            this.brainWatchDebounce.delete(cid);
+            void this.emitEvent(
+              'conversation.updated',
+              'brain-watcher',
+              `대화 실시간 변경 감지: ${cid.slice(0, 8)}`,
+              { conversationId: cid, file: rel.replace(/\\/g, '/') },
+              paths,
+            ).catch(() => undefined);
+            void this.drainConversationQueue(cid).catch(() => undefined);
+          }, 260);
+          timer.unref?.();
+          this.brainWatchDebounce.set(cid, timer);
+        },
+      );
+      watcher.on('error', () => {
+        // Ignore transient OS watch errors cleanly
+      });
+      watcher.unref?.();
+      this.brainWatcher = watcher;
+    } catch {
+      // Platforms without recursive fs.watch gracefully rely on sweep + client polling
     }
   }
 
@@ -3253,8 +3342,9 @@ export class AgyControlEngine {
     if (process.env.AGY_WORKER_ROLE !== 'worker') {
       this.workerLifecycle.startMonitor(intervalMs ?? 25_000);
     }
+    void this.startBrainActivityWatcher().catch(() => undefined);
     if (!this.hostMonitorTimer) {
-      const sweepMs = intervalMs ?? 15_000;
+      const sweepMs = intervalMs ?? 10_000;
       this.hostMonitorTimer = setInterval(() => {
         void this.reconcileHostSessionAndNetwork().catch(() => undefined);
       }, sweepMs);
@@ -3263,6 +3353,14 @@ export class AgyControlEngine {
   }
 
   async shutdownRuntimes(): Promise<void> {
+    if (this.brainWatcher) {
+      this.brainWatcher.close();
+      this.brainWatcher = null;
+    }
+    for (const t of this.brainWatchDebounce.values()) {
+      clearTimeout(t);
+    }
+    this.brainWatchDebounce.clear();
     if (this.queueDrainTimer) {
       clearInterval(this.queueDrainTimer);
       this.queueDrainTimer = null;

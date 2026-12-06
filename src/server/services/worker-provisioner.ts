@@ -575,7 +575,7 @@ export async function createWorkerProvisioningArtifacts(
       ? `$trStart = New-ScheduledTaskTrigger -AtStartup\n$triggers = @($trStart)`
       : `$triggers = @()`;
 
-    scriptPreview = `# AGY Control v1.5.5 — Windows 독립 사용자 Worker 프로비저닝 스크립트
+    scriptPreview = `# AGY Control v1.5.6 — Windows 독립 사용자 Worker 프로비저닝 스크립트
 # 1. OAuth 토큰·키링 복제 없음 / OS 평문 비밀번호 디스크 저장 없음 (Task Scheduler LSA 직접 암호화)
 # 2. C:\\ProgramData\\AGYControl 하위 전용 ACL 격리 (호스트 사용자 홈 디렉터리 접근 차단 유지)
 # 3. Worker Gateway는 오직 127.0.0.1:${input.port} 루프백으로만 바인딩됩니다.
@@ -876,7 +876,7 @@ echo "DONE: WSL2 Worker started on 127.0.0.1:${input.port}"
 `;
     const wslShPath = path.join(dir, 'setup-wsl.sh');
     await fs.writeFile(wslShPath, wslSh, 'utf8');
-    scriptPreview = `# AGY Control v1.5.5 — WSL2 Worker 통합 설정 스크립트 (${distro})
+    scriptPreview = `# AGY Control v1.5.6 — WSL2 Worker 통합 설정 스크립트 (${distro})
 $ErrorActionPreference = 'Stop'
 ${wslNeedsFeature ? 'wsl.exe --install --no-distribution\n# [주의] VirtualMachinePlatform 활성화 후 PC 재부팅 1회가 필요합니다.' : '# VirtualMachinePlatform 활성화됨'}
 wsl.exe --install -d ${distro}
