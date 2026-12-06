@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -13,8 +13,10 @@ import {
   FileCode2,
   FileText,
   Info,
+  LayoutGrid,
   LayoutPanelLeft,
   Lightbulb,
+  Table2,
   Terminal,
   Workflow,
   X,
@@ -29,6 +31,7 @@ import {
   type MetricCardItem,
   type ProgressBarItem,
   type SourceLinkItem,
+  type SpecListItem,
   type TableAlign,
   type TimelineStepItem,
   detectTerminalExitStatus,
@@ -39,6 +42,11 @@ import {
   parseMarkdownBlocks,
   tokenizeCodeLines,
 } from '../lib/chat-markdown.js';
+import {
+  type AppOrBridge,
+  type FilePreviewPayload,
+  callTool,
+} from '../api.js';
 import { triggerHaptic } from '../feedback.js';
 
 type ToastFn = (kind: 'info' | 'success' | 'error', msg: string) => void;
@@ -331,6 +339,34 @@ function parseStandalonePercentCell(plain: string): number | null {
   return Math.max(0, Math.min(100, val));
 }
 
+function renderTableCellContent(
+  cell: InlineNode[],
+  onToast?: ToastFn,
+): React.ReactNode {
+  const plain = inlineNodesToPlainText(cell);
+  const statusTone = detectTableCellStatusTone(plain);
+  if (statusTone) {
+    return (
+      <span className={`chat-badge ${statusTone}`}>
+        <span className="chat-badge-dot" aria-hidden="true" />
+        {plain.trim()}
+      </span>
+    );
+  }
+  const pctVal = parseStandalonePercentCell(plain);
+  if (pctVal !== null) {
+    return (
+      <span className="chat-table-pct-wrap">
+        <span>{plain.trim()}</span>
+        <span className="chat-mini-meter" aria-hidden="true">
+          <i style={{ width: `${pctVal}%` }} />
+        </span>
+      </span>
+    );
+  }
+  return <InlineRenderer nodes={cell} onToast={onToast} />;
+}
+
 function DataTableCard({
   headers,
   alignments,
@@ -344,6 +380,9 @@ function DataTableCard({
 }) {
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [sortDesc, setSortDesc] = useState(false);
+  const [mobileMode, setMobileMode] = useState<'cards' | 'table'>(
+    headers.length >= 3 ? 'cards' : 'table',
+  );
 
   const sortedRows = useMemo(() => {
     if (sortCol === null) return rows;
@@ -375,8 +414,37 @@ function DataTableCard({
     }
   }
 
+  const statusColIdx = useMemo(() => {
+    if (rows.length === 0) return -1;
+    for (let c = 1; c < headers.length; c += 1) {
+      const hits = rows.filter((r) =>
+        detectTableCellStatusTone(inlineNodesToPlainText(r[c] ?? [])),
+      ).length;
+      if (hits > 0 && hits >= Math.ceil(rows.length * 0.5)) return c;
+    }
+    return -1;
+  }, [headers.length, rows]);
+
   return (
-    <div className="chat-card chat-table-card">
+    <div className={`chat-card chat-table-card mobile-mode-${mobileMode}`}>
+      {headers.length >= 3 && (
+        <div className="chat-table-mobile-bar">
+          <span className="chat-muted-small mono">{rows.length}행 · {headers.length}열</span>
+          <button
+            type="button"
+            className="chat-code-btn"
+            onClick={() => {
+              triggerHaptic('light');
+              setMobileMode((m) => (m === 'cards' ? 'table' : 'cards'));
+            }}
+          >
+            {mobileMode === 'cards' ? <Table2 size={12} /> : <LayoutGrid size={12} />}
+            <span>{mobileMode === 'cards' ? '표 보기' : '카드 보기'}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Desktop / Full Horizontal Table View */}
       <div className="chat-scrolltable">
         <table className="chat-table">
           <thead>
@@ -411,9 +479,6 @@ function DataTableCard({
               <tr key={rIdx}>
                 {row.map((cell, cIdx) => {
                   const plain = inlineNodesToPlainText(cell);
-                  const statusTone = detectTableCellStatusTone(plain);
-                  const pctVal =
-                    statusTone === null ? parseStandalonePercentCell(plain) : null;
                   const numeric =
                     alignments[cIdx] === 'right' || isNumericCellText(plain);
                   return (
@@ -421,21 +486,7 @@ function DataTableCard({
                       key={cIdx}
                       className={`align-${alignments[cIdx] ?? 'left'} ${numeric ? 'number' : ''}`}
                     >
-                      {statusTone ? (
-                        <span className={`chat-badge ${statusTone}`}>
-                          <span className="chat-badge-dot" aria-hidden="true" />
-                          {plain.trim()}
-                        </span>
-                      ) : pctVal !== null ? (
-                        <span className="chat-table-pct-wrap">
-                          <span>{plain.trim()}</span>
-                          <span className="chat-mini-meter" aria-hidden="true">
-                            <i style={{ width: `${pctVal}%` }} />
-                          </span>
-                        </span>
-                      ) : (
-                        <InlineRenderer nodes={cell} onToast={onToast} />
-                      )}
+                      {renderTableCellContent(cell, onToast)}
                     </td>
                   );
                 })}
@@ -444,6 +495,46 @@ function DataTableCard({
           </tbody>
         </table>
       </div>
+
+      {/* Narrow Mobile Clean Row Cards (zero 2-char column wrapping) */}
+      {headers.length >= 3 && (
+        <div className="chat-mobile-rows">
+          {sortedRows.map((row, rIdx) => (
+            <div key={rIdx} className="chat-mobile-row">
+              <div className="chat-mobile-row-head">
+                <strong className="chat-mobile-row-title">
+                  <InlineRenderer nodes={row[0] ?? []} onToast={onToast} />
+                </strong>
+                {statusColIdx > 0 && row[statusColIdx] && (
+                  <span className="chat-mobile-row-status">
+                    {renderTableCellContent(row[statusColIdx], onToast)}
+                  </span>
+                )}
+              </div>
+              <div className="chat-mobile-row-meta">
+                {row.map((cell, cIdx) => {
+                  if (cIdx === 0 || cIdx === statusColIdx) return null;
+                  const plain = inlineNodesToPlainText(cell);
+                  if (!plain.trim()) return null;
+                  const colLabel = inlineNodesToPlainText(headers[cIdx] ?? []);
+                  const stacked = plain.trim().length > 24;
+                  return (
+                    <div
+                      key={cIdx}
+                      className={`chat-mobile-kv ${stacked ? 'is-stacked' : ''}`}
+                    >
+                      <span className="chat-mobile-k">{colLabel}</span>
+                      <span className="chat-mobile-v">
+                        {renderTableCellContent(cell, onToast)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -1110,15 +1201,217 @@ function DocumentDraftCard({
   );
 }
 
+function SpecListCard({
+  items,
+  onToast,
+}: {
+  items: SpecListItem[];
+  onToast?: ToastFn;
+}) {
+  const hasNested = items.some((it) => it.subItems && it.subItems.length > 0);
+
+  if (hasNested) {
+    return (
+      <div className="chat-spec-groups">
+        {items.map((item, idx) => (
+          <div key={idx} className="chat-card chat-spec-group">
+            {item.title.length > 0 && (
+              <div className="chat-spec-group-head">
+                <InlineRenderer nodes={item.title} onToast={onToast} />
+              </div>
+            )}
+            {item.description.length > 0 && (
+              <div className="chat-spec-desc">
+                <InlineRenderer nodes={item.description} onToast={onToast} />
+              </div>
+            )}
+            {item.subItems && item.subItems.length > 0 && (
+              <div className="chat-spec-subgrid">
+                {item.subItems.map((sub, sIdx) => (
+                  <div key={sIdx} className="chat-spec-subcard">
+                    {sub.title.length > 0 && (
+                      <div className="chat-spec-title">
+                        <InlineRenderer nodes={sub.title} onToast={onToast} />
+                      </div>
+                    )}
+                    {sub.description.length > 0 && (
+                      <div className="chat-spec-desc">
+                        <InlineRenderer nodes={sub.description} onToast={onToast} />
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div className="chat-card chat-spec-card">
+      {items.map((item, idx) => (
+        <div key={idx} className="chat-spec-row">
+          {item.title.length > 0 && (
+            <div className="chat-spec-title">
+              <InlineRenderer nodes={item.title} onToast={onToast} />
+            </div>
+          )}
+          {item.description.length > 0 && (
+            <div className="chat-spec-desc">
+              <InlineRenderer nodes={item.description} onToast={onToast} />
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function buildInjectedWidgetHtml(
+  rawHtml: string,
+  widgetId: string,
+  isLight: boolean,
+): string {
+  const tokensCss = isLight
+    ? `:root { --background:#ffffff; --content:#f9f9f9; --card:#f5f6f7; --sidebar:#f6f6f6; --card-border:#dedfe0; --border:#e4e5e7; --foreground:#141517; --muted-foreground:#5d6066; --placeholder:#888c92; --code-foreground:#1f2328; --primary:#10a37f; --primary-foreground:#ffffff; --secondary:#eceeef; --secondary-foreground:#141517; --accent:#e8eaed; --link:#3568a1; --success:#267b50; --warning:#946c24; --error:#b84141; --chart-1:#3568a1; --chart-2:#267b50; --chart-3:#946c24; --chart-4:#b84141; --chart-5:#7c3aed; --chart-6:#0ea5e9; }`
+    : `:root { --background:#171819; --content:#1e2022; --card:#252729; --sidebar:#111213; --card-border:#343638; --border:#2b2d30; --foreground:#ededee; --muted-foreground:#a0a2a5; --placeholder:#777a7e; --code-foreground:#e5e5e7; --primary:#10a37f; --primary-foreground:#ffffff; --secondary:#292b2d; --secondary-foreground:#ededee; --accent:#2b2d30; --link:#91b3e4; --success:#7dc9a3; --warning:#e0bd7d; --error:#e68b8b; --chart-1:#91b3e4; --chart-2:#7dc9a3; --chart-3:#e0bd7d; --chart-4:#e68b8b; --chart-5:#a78bfa; --chart-6:#38bdf8; }`;
+
+  const injectBlock = `<style>${tokensCss} html,body{font-family:-apple-system,BlinkMacSystemFont,'Pretendard','Segoe UI',sans-serif;font-size:14px;}</style>`;
+  const resizeScript = `<script>(function(){var id=${JSON.stringify(widgetId)};function post(){try{var h=Math.ceil(Math.max(document.documentElement.scrollHeight,document.body?document.body.scrollHeight:0));window.parent.postMessage({type:'agy-widget-height',widgetId:id,height:h},'*');}catch(e){}}window.addEventListener('load',post);window.addEventListener('resize',post);if(typeof ResizeObserver!=='undefined'){new ResizeObserver(post).observe(document.documentElement);}setTimeout(post,120);setTimeout(post,500);})();</script>`;
+
+  let out = rawHtml;
+  if (/<\/head>/i.test(out)) {
+    out = out.replace(/<\/head>/i, `${injectBlock}</head>`);
+  } else {
+    out = `${injectBlock}${out}`;
+  }
+  if (/<\/body>/i.test(out)) {
+    out = out.replace(/<\/body>/i, `${resizeScript}</body>`);
+  } else {
+    out = `${out}${resizeScript}`;
+  }
+  return out;
+}
+
 function WidgetEmbedCard({
   title,
   path,
+  app,
   onToast,
 }: {
   title: string;
   path: string;
+  app?: AppOrBridge;
   onToast?: ToastFn;
 }) {
+  const widgetId = useId();
+  const [htmlSource, setHtmlSource] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [frameHeight, setFrameHeight] = useState(290);
+  const [collapsed, setCollapsed] = useState(false);
+
+  const isHtml = /\.(?:html|htm)$/i.test(path);
+
+  useEffect(() => {
+    if (!app || !isHtml) return;
+    let cancelled = false;
+    setLoading(true);
+    setLoadError(null);
+    void callTool<FilePreviewPayload>(app, 'app_read_file_preview', {
+      filePath: path,
+    })
+      .then((res) => {
+        if (!cancelled && typeof res?.content === 'string') {
+          setHtmlSource(res.content);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [app, isHtml, path]);
+
+  useEffect(() => {
+    function onMsg(ev: MessageEvent) {
+      const data = ev.data as {
+        type?: string;
+        widgetId?: string;
+        height?: number;
+      } | null;
+      if (
+        data?.type === 'agy-widget-height' &&
+        data.widgetId === widgetId &&
+        typeof data.height === 'number' &&
+        Number.isFinite(data.height)
+      ) {
+        setFrameHeight(Math.max(76, Math.min(460, Math.ceil(data.height + 8))));
+      }
+    }
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [widgetId]);
+
+  const isLight =
+    typeof document !== 'undefined' &&
+    document.documentElement.dataset.theme === 'light';
+
+  const themedSrcDoc = useMemo(
+    () => (htmlSource ? buildInjectedWidgetHtml(htmlSource, widgetId, isLight) : null),
+    [htmlSource, widgetId, isLight],
+  );
+
+  if (themedSrcDoc && !collapsed) {
+    return (
+      <div className="chat-widget-card">
+        <div className="chat-codehead">
+          <div className="chat-codehead-left">
+            <LayoutPanelLeft size={13} aria-hidden="true" />
+            <span className="chat-code-lang">{title}</span>
+            <span className="chat-badge ok">라이브 위젯</span>
+          </div>
+          <div className="chat-codehead-right">
+            <button
+              type="button"
+              className="chat-code-btn"
+              onClick={() => setCollapsed(true)}
+              title="위젯 접기"
+            >
+              <EyeOff size={12} />
+              <span>접기</span>
+            </button>
+            <button
+              type="button"
+              className="chat-code-btn"
+              title={`경로 복사: ${path}`}
+              onClick={() =>
+                void copyTextSafely(path, '위젯 파일 경로를 복사했습니다.', onToast)
+              }
+            >
+              <Copy size={12} />
+            </button>
+          </div>
+        </div>
+        <iframe
+          className="chat-widget-iframe"
+          title={title}
+          sandbox="allow-scripts"
+          srcDoc={themedSrcDoc}
+          style={{ height: `${frameHeight}px` }}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="chat-card chat-file-card">
       <div className="chat-file-icon" aria-hidden="true">
@@ -1127,20 +1420,36 @@ function WidgetEmbedCard({
       <div className="chat-file-text">
         <div className="chat-filename">{title}</div>
         <div className="chat-muted-small">
-          인라인 HTML 위젯 아티팩트 · 경로 복사 후 PC 브라우저에서 열 수 있습니다
+          {loading
+            ? '인라인 위젯을 불러오는 중…'
+            : loadError
+              ? '위젯 아티팩트 · 경로 복사 가능'
+              : '인라인 HTML 위젯 아티팩트'}
         </div>
       </div>
-      <button
-        type="button"
-        className="chat-code-btn"
-        title={`경로 복사: ${path}`}
-        onClick={() =>
-          void copyTextSafely(path, '위젯 파일 경로를 복사했습니다.', onToast)
-        }
-      >
-        <Copy size={13} />
-        <span>경로</span>
-      </button>
+      <div className="chat-codehead-right">
+        {themedSrcDoc && collapsed && (
+          <button
+            type="button"
+            className="chat-code-btn"
+            onClick={() => setCollapsed(false)}
+          >
+            <Eye size={13} />
+            <span>펼치기</span>
+          </button>
+        )}
+        <button
+          type="button"
+          className="chat-code-btn"
+          title={`경로 복사: ${path}`}
+          onClick={() =>
+            void copyTextSafely(path, '위젯 파일 경로를 복사했습니다.', onToast)
+          }
+        >
+          <Copy size={13} />
+          <span>경로</span>
+        </button>
+      </div>
     </div>
   );
 }
@@ -1174,10 +1483,12 @@ function FollowUpButtons({
 
 function BlockList({
   blocks,
+  app,
   onToast,
   onFollowUp,
 }: {
   blocks: MarkdownBlock[];
+  app?: AppOrBridge;
   onToast?: ToastFn;
   onFollowUp?: (prompt: string) => void;
 }) {
@@ -1266,7 +1577,12 @@ function BlockList({
           case 'blockquote':
             return (
               <blockquote key={idx} className="chat-quote">
-                <BlockList blocks={block.blocks} onToast={onToast} />
+                <BlockList
+                  blocks={block.blocks}
+                  app={app}
+                  onToast={onToast}
+                  onFollowUp={onFollowUp}
+                />
               </blockquote>
             );
 
@@ -1294,6 +1610,15 @@ function BlockList({
 
           case 'sources':
             return <SourceListCard key={idx} items={block.items} />;
+
+          case 'spec_list':
+            return (
+              <SpecListCard
+                key={idx}
+                items={block.items}
+                onToast={onToast}
+              />
+            );
 
           case 'metrics':
             return <MetricsGridCard key={idx} items={block.items} />;
@@ -1356,6 +1681,7 @@ function BlockList({
                 key={idx}
                 title={block.title}
                 path={block.path}
+                app={app}
                 onToast={onToast}
               />
             );
@@ -1410,10 +1736,12 @@ function BlockList({
 
 export function MarkdownResponse({
   text,
+  app,
   onToast,
   onFollowUp,
 }: {
   text: string;
+  app?: AppOrBridge;
   onToast?: ToastFn;
   onFollowUp?: (prompt: string) => void;
 }) {
@@ -1422,6 +1750,7 @@ export function MarkdownResponse({
     <div className="chat-answer-body">
       <BlockList
         blocks={blocks}
+        app={app}
         onToast={onToast}
         onFollowUp={onFollowUp}
       />

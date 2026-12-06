@@ -614,6 +614,7 @@ export function ConversationChatView({
                   ) : (
                     <MarkdownResponse
                       text={turn.text}
+                      app={app}
                       onToast={onToast}
                       onFollowUp={(prompt) => {
                         setDraft(prompt);

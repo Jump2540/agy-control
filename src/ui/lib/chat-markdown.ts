@@ -63,6 +63,12 @@ export interface FileArtifactItem {
   path?: string;
 }
 
+export interface SpecListItem {
+  title: InlineNode[];
+  description: InlineNode[];
+  subItems?: SpecListItem[];
+}
+
 export type MarkdownBlock =
   | { type: 'heading'; level: 1 | 2 | 3 | 4; children: InlineNode[] }
   | { type: 'paragraph'; children: InlineNode[] }
@@ -105,6 +111,7 @@ export type MarkdownBlock =
       items: ChartDataPoint[];
     }
   | { type: 'file'; items: FileArtifactItem[] }
+  | { type: 'spec_list'; items: SpecListItem[] }
   | { type: 'doc'; title: string; body: string }
   | { type: 'followups'; items: string[] }
   | { type: 'widget'; title: string; path: string }
@@ -704,6 +711,16 @@ function findClosingSingleMarker(
   return -1;
 }
 
+function looksLikeLocalFilesystemPath(val: string): boolean {
+  const t = val.trim();
+  if (!t || t.includes(' ')) return /^[A-Za-z]:[/\\]/.test(t);
+  return (
+    /^[A-Za-z]:[/\\]/.test(t) ||
+    /^~[/\\]/.test(t) ||
+    (/^\/[A-Za-z0-9._-]+/.test(t) && !t.startsWith('//'))
+  );
+}
+
 function tryPromoteSourceList(items: ListItemAst[]): SourceLinkItem[] | null {
   if (items.length < 2) return null;
   const sources: SourceLinkItem[] = [];
@@ -717,33 +734,213 @@ function tryPromoteSourceList(items: ListItemAst[]): SourceLinkItem[] | null {
     );
     if (meaningful.length === 0) return null;
 
+    // Pattern A: Starts directly with [Title](https://...)
     const first = meaningful[0];
-    if (first.type !== 'link') return null;
-    const classified = classifyHref(first.href);
-    if (!classified || classified.kind !== 'external') return null;
+    if (first.type === 'link') {
+      const classified = classifyHref(first.href);
+      if (!classified || classified.kind !== 'external') return null;
 
-    let subtitle: string | undefined;
-    if (meaningful.length > 1) {
-      const restText = meaningful
-        .slice(1)
-        .map((n) => inlineNodesToPlainText([n]))
-        .join('')
-        .replace(/^[\s\-–—:·|]+/, '')
-        .trim();
-      if (restText.length > 90) return null;
-      if (restText) subtitle = restText;
+      let subtitle: string | undefined;
+      if (meaningful.length > 1) {
+        const restText = meaningful
+          .slice(1)
+          .map((n) => inlineNodesToPlainText([n]))
+          .join('')
+          .replace(/^[\s\-–—:·|]+/, '')
+          .trim();
+        if (restText.length > 90) return null;
+        if (restText) subtitle = restText;
+      }
+
+      const title = inlineNodesToPlainText(first.label).trim() || classified.domain;
+      sources.push({
+        title,
+        href: classified.href,
+        domain: classified.domain,
+        subtitle,
+      });
+      continue;
     }
 
-    const title = inlineNodesToPlainText(first.label).trim() || classified.domain;
-    sources.push({
-      title,
-      href: classified.href,
-      domain: classified.domain,
-      subtitle,
-    });
+    // Pattern B: "**Label**: https://..."
+    const linkIdx = meaningful.findIndex((n) => n.type === 'link');
+    if (linkIdx > 0 && meaningful.every((n, idx) => idx === linkIdx || idx < linkIdx)) {
+      const linkNode = meaningful[linkIdx];
+      if (linkNode.type !== 'link') return null;
+      const classified = classifyHref(linkNode.href);
+      if (!classified || classified.kind !== 'external') return null;
+      const prefixLabel = inlineNodesToPlainText(meaningful.slice(0, linkIdx))
+        .replace(/[\s:\-–—·]+$/, '')
+        .trim();
+      if (!prefixLabel || prefixLabel.length > 60) return null;
+      sources.push({
+        title: prefixLabel,
+        href: classified.href,
+        domain: classified.domain,
+      });
+      continue;
+    }
+
+    return null;
   }
 
   return sources;
+}
+
+function tryPromoteResourceFileList(items: ListItemAst[]): FileArtifactItem[] | null {
+  if (items.length < 2) return null;
+  const resources: FileArtifactItem[] = [];
+  let sawLocalOrFile = false;
+
+  for (const item of items) {
+    if (item.checked !== undefined || (item.subBlocks && item.subBlocks.length > 0)) {
+      return null;
+    }
+    const meaningful = item.children.filter(
+      (n) => !(n.type === 'text' && !n.text.trim()),
+    );
+    if (meaningful.length < 2) return null;
+
+    const last = meaningful[meaningful.length - 1];
+    const prefix = inlineNodesToPlainText(meaningful.slice(0, -1))
+      .replace(/[\s:\-–—·]+$/, '')
+      .trim();
+    if (!prefix || prefix.length > 70) return null;
+
+    if (last.type === 'link') {
+      const classified = classifyHref(last.href);
+      if (!classified || classified.kind !== 'external') return null;
+      resources.push({
+        name: prefix,
+        meta: classified.href,
+        href: classified.href,
+      });
+      continue;
+    }
+
+    if (last.type === 'file') {
+      sawLocalOrFile = true;
+      resources.push({
+        name: prefix,
+        meta: last.lineRange ? `${last.path}#${last.lineRange}` : last.path,
+        path: last.path,
+      });
+      continue;
+    }
+
+    if (last.type === 'code' && looksLikeLocalFilesystemPath(last.code)) {
+      sawLocalOrFile = true;
+      resources.push({
+        name: prefix,
+        meta: last.code.trim(),
+        path: last.code.trim(),
+      });
+      continue;
+    }
+
+    return null;
+  }
+
+  return sawLocalOrFile ? resources : null;
+}
+
+function splitSpecListItem(item: ListItemAst): SpecListItem | null {
+  if (item.checked !== undefined) return null;
+  const meaningful = item.children;
+  if (meaningful.length === 0) return null;
+
+  const first = meaningful[0];
+  if (first.type !== 'strong') return null;
+
+  const titleNodes: InlineNode[] = [first];
+  const restNodes = meaningful.slice(1);
+  let descNodes: InlineNode[] = [];
+
+  if (restNodes.length > 0) {
+    // Check if title includes short parenthetical metadata before ':' e.g., **Label** (`foo`): desc
+    const colonIdx = restNodes.findIndex(
+      (n) => n.type === 'text' && /^[^:\n]{0,60}:\s*/.test(n.text),
+    );
+    if (colonIdx !== -1 && colonIdx <= 6) {
+      const targetText = restNodes[colonIdx];
+      if (targetText.type === 'text') {
+        const m = targetText.text.match(/^([^:\n]{0,60}):\s*([\s\S]*)$/);
+        if (m) {
+          for (let k = 0; k < colonIdx; k += 1) {
+            titleNodes.push(restNodes[k]);
+          }
+          if (m[1].trim()) {
+            titleNodes.push({ type: 'text', text: m[1].trimEnd() });
+          }
+          const remainder = m[2].trimStart();
+          if (remainder) {
+            descNodes.push({ type: 'text', text: remainder });
+          }
+          descNodes.push(...restNodes.slice(colonIdx + 1));
+        }
+      }
+    } else if (
+      restNodes[0].type === 'text' &&
+      /^\s*(?:[:—–-]\s+|\s+)/.test(restNodes[0].text)
+    ) {
+      const cleaned = restNodes[0].text.replace(/^\s*[:—–-]?\s+/, '');
+      if (cleaned) descNodes.push({ type: 'text', text: cleaned });
+      descNodes.push(...restNodes.slice(1));
+    } else {
+      descNodes = restNodes;
+    }
+  }
+
+  let subItems: SpecListItem[] | undefined;
+  if (item.subBlocks && item.subBlocks.length > 0) {
+    const collected: SpecListItem[] = [];
+    for (const sb of item.subBlocks) {
+      if (sb.type === 'spec_list') {
+        collected.push(...sb.items);
+      } else if (sb.type === 'list' && !sb.ordered) {
+        for (const subLi of sb.items) {
+          const parsedSub = splitSpecListItem(subLi);
+          collected.push(
+            parsedSub ?? {
+              title: [],
+              description: subLi.children,
+            },
+          );
+        }
+      }
+    }
+    if (collected.length > 0) subItems = collected;
+  }
+
+  return {
+    title: titleNodes,
+    description: descNodes,
+    ...(subItems ? { subItems } : {}),
+  };
+}
+
+function tryPromoteSpecList(items: ListItemAst[]): SpecListItem[] | null {
+  if (items.length < 2) return null;
+  if (items.some((it) => it.checked !== undefined)) return null;
+
+  const parsed: SpecListItem[] = [];
+  let boldLeadCount = 0;
+
+  for (const item of items) {
+    const split = splitSpecListItem(item);
+    if (split) {
+      boldLeadCount += 1;
+      parsed.push(split);
+    } else {
+      parsed.push({ title: [], description: item.children });
+    }
+  }
+
+  if (boldLeadCount < 2 || boldLeadCount / items.length < 0.6) {
+    return null;
+  }
+
+  return parsed;
 }
 
 export function inlineNodesToPlainText(nodes: InlineNode[]): string {
@@ -1152,21 +1349,32 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
       continue;
     }
 
-    // Inline Antigravity widget tag <agent-embed src="file:///...">
-    const embedMatch = line.match(
-      /^\s*<agent-embed\b[^>]*\bsrc=["']([^"']+)["'][^>]*>\s*(?:<\/agent-embed>)?\s*$/i,
-    );
-    if (embedMatch) {
-      const target = classifyHref(embedMatch[1]);
-      if (target?.kind === 'file') {
-        const baseName = target.path.split(/[\\/]/).pop() || 'widget.html';
-        blocks.push({
-          type: 'widget',
-          title: baseName,
-          path: target.path,
-        });
-        i += 1;
-        continue;
+    // Inline Antigravity widget tag <agent-embed src="file:///..."> (single or multi-line)
+    if (/^\s*<agent-embed\b/i.test(line)) {
+      let combinedEmbed = line;
+      let lookIdx = i;
+      while (
+        lookIdx + 1 < lines.length &&
+        lookIdx - i < 6 &&
+        !combinedEmbed.includes('</agent-embed>') &&
+        !/\/>\s*$/.test(combinedEmbed)
+      ) {
+        lookIdx += 1;
+        combinedEmbed += ` ${lines[lookIdx].trim()}`;
+      }
+      const embedMatch = combinedEmbed.match(/\bsrc=["']([^"']+)["']/i);
+      if (embedMatch) {
+        const target = classifyHref(embedMatch[1]);
+        if (target?.kind === 'file') {
+          const baseName = target.path.split(/[\\/]/).pop() || 'widget.html';
+          blocks.push({
+            type: 'widget',
+            title: baseName,
+            path: target.path,
+          });
+          i = lookIdx + 1;
+          continue;
+        }
       }
     }
 
@@ -1379,7 +1587,8 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
       const rootOrdered = firstList.ordered;
       const rootStart = firstList.orderStart;
       const baseIndent = firstList.indent;
-      const items: ListItemAst[] = [];
+      const itemGroups: ListItemAst[][] = [[]];
+      let startNewGroupOnNextItem = false;
 
       while (i < lines.length) {
         const curMatch = matchListLine(lines[i]);
@@ -1388,6 +1597,14 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
           curMatch.indent <= baseIndent + 1 &&
           curMatch.ordered === rootOrdered
         ) {
+          if (
+            startNewGroupOnNextItem &&
+            itemGroups[itemGroups.length - 1].length > 0
+          ) {
+            itemGroups.push([]);
+          }
+          startNewGroupOnNextItem = false;
+
           const item: ListItemAst = {
             ...(curMatch.checked !== undefined
               ? { checked: curMatch.checked }
@@ -1406,6 +1623,9 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
                 i + 1 < lines.length &&
                 (matchListLine(lines[i + 1]) || /^\s{2,}/.test(lines[i + 1]))
               ) {
+                if (subLines.length === 0 && matchListLine(lines[i + 1])) {
+                  startNewGroupOnNextItem = true;
+                }
                 i += 1;
                 if (subLines.length > 0) subLines.push('');
                 continue;
@@ -1439,18 +1659,39 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
           if (subLines.length > 0) {
             item.subBlocks = parseMarkdownBlocks(subLines.join('\n'));
           }
-          items.push(item);
+          itemGroups[itemGroups.length - 1].push(item);
           continue;
         }
         break;
       }
 
+      const items = itemGroups.flat();
       if (!rootOrdered) {
-        const sources = tryPromoteSourceList(items);
-        if (sources) {
-          blocks.push({ type: 'sources', items: sources });
-          continue;
+        const promoteGroup = (grp: ListItemAst[]): MarkdownBlock => {
+          const sources = tryPromoteSourceList(grp);
+          if (sources) return { type: 'sources', items: sources };
+          const resourceFiles = tryPromoteResourceFileList(grp);
+          if (resourceFiles) return { type: 'file', items: resourceFiles };
+          const specItems = tryPromoteSpecList(grp);
+          if (specItems) return { type: 'spec_list', items: specItems };
+          return { type: 'list', ordered: false, start: rootStart, items: grp };
+        };
+
+        if (itemGroups.length > 1) {
+          const promotedGroups = itemGroups
+            .filter((g) => g.length > 0)
+            .map(promoteGroup);
+          const allSameBasicKind = promotedGroups.every(
+            (b) => b.type === promotedGroups[0].type,
+          );
+          if (!allSameBasicKind) {
+            blocks.push(...promotedGroups);
+            continue;
+          }
         }
+
+        blocks.push(promoteGroup(items));
+        continue;
       }
 
       blocks.push({
@@ -1469,7 +1710,7 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
       const next = lines[i];
       if (
         !next.trim() ||
-        /^\s{0,3}(?:```|~~~|>|<details(\s+open)?>)/i.test(next) ||
+        /^\s{0,3}(?:```|~~~|>|<details(\s+open)?>|<agent-embed\b)/i.test(next) ||
         next.trim().startsWith('$$') ||
         next.trim().startsWith('\\[') ||
         matchHeading(next) ||

@@ -257,3 +257,35 @@ test('parseMarkdownBlocks parses rich result-report blocks (metrics, progress, t
   const termLines = tokenizeCodeLines(blocks[9].code, 'terminal');
   assert.equal(termLines[1].tokens[0].kind, 'str');
 });
+
+test('parseMarkdownBlocks handles multiline agent-embed, spec_list card promotion, and mixed path/URL resource cards', () => {
+  const md = [
+    '<agent-embed',
+    'src="file:///C:/Users/maste/.gemini/antigravity/brain/cid/widget.html"></agent-embed>',
+    '',
+    '- **구조화된 위젯**: 응답 카드 구성',
+    '  - **KPI 카드 (`metrics`)**: 2~3열 대형 수치',
+    '  - **진행률 (`progress`)**: 막대 비교 표시',
+    '- **자동 업그레이드**: 표 상태 배지 지원',
+    '',
+    '- **로컬 배포**: `C:/Users/maste/.gemini/config/plugins/agy-control`',
+    '- **GitHub 릴리스**: https://github.com/Jump2540/agy-control/releases/tag/v1.4.6',
+  ].join('\n');
+
+  const blocks = parseMarkdownBlocks(md);
+  assert.equal(blocks[0].type, 'widget');
+  assert.equal(blocks[0].title, 'widget.html');
+  assert.equal(blocks[0].path, 'C:/Users/maste/.gemini/antigravity/brain/cid/widget.html');
+
+  assert.equal(blocks[1].type, 'spec_list');
+  assert.equal(blocks[1].items.length, 2);
+  assert.equal(blocks[1].items[0].subItems?.length, 2);
+
+  assert.equal(blocks[2].type, 'file');
+  assert.equal(blocks[2].items.length, 2);
+  assert.equal(blocks[2].items[0].path, 'C:/Users/maste/.gemini/config/plugins/agy-control');
+  assert.equal(
+    blocks[2].items[1].href,
+    'https://github.com/Jump2540/agy-control/releases/tag/v1.4.6',
+  );
+});
