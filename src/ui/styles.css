@@ -8224,81 +8224,6 @@ body {
   border-color: var(--pill-cta-bg);
 }
 
-/* 3. TECO Native Mobile Bottom Navigation Bar (hidden on desktop) */
-.teco-bnav {
-  display: none;
-}
-
-@media (max-width: 860px) {
-  .teco-bnav {
-    display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 2px;
-    padding: 5px 6px calc(6px + var(--safe-bottom));
-    min-height: calc(64px + var(--safe-bottom));
-    flex-shrink: 0;
-    background: var(--bg-secondary);
-    border-top: 1px solid var(--border-primary);
-    z-index: 95;
-  }
-
-  .teco-bnav-item {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 3px;
-    padding: 4px 2px;
-    border-radius: 10px;
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--fg-tertiary);
-    cursor: pointer;
-    min-width: 0;
-    transition:
-      background var(--dur-fast) ease,
-      color var(--dur-fast) ease,
-      border-color var(--dur-fast) ease,
-      transform var(--dur-fast) var(--ease-spring);
-  }
-
-  .teco-bnav-item:active {
-    transform: scale(0.94);
-  }
-
-  .teco-bnav-item.active {
-    background: var(--bg-surface);
-    border-color: var(--border-primary);
-    color: var(--fg-primary);
-  }
-
-  .teco-bnav-pill {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 26px;
-    height: 22px;
-  }
-
-  .teco-bnav-dot {
-    position: absolute;
-    top: -1px;
-    right: -1px;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--pill-cta-bg);
-  }
-
-  .teco-bnav-lbl {
-    font-size: 11px;
-    font-weight: 650;
-    line-height: 1.05;
-    white-space: nowrap;
-  }
-}
-
 /* 4. TECO Cockpit Home Layout (.chatgpt-home-shell) */
 .chatgpt-home-center {
   padding: 12px 14px 12px;
@@ -8698,10 +8623,10 @@ body {
   background: var(--bg-primary);
 }
 
-/* 7. Mobile Topbar & Home Composer Spacing above .teco-bnav */
+/* 7. Mobile Topbar & Home Composer Spacing */
 @media (max-width: 860px) {
   .chatgpt-home-shell .chatgpt-composer-dock {
-    padding: 7px 12px 8px;
+    padding: 8px 12px calc(10px + var(--safe-bottom));
     background: var(--bg-primary);
     border-top: 1px solid var(--border-secondary);
   }
@@ -8718,10 +8643,6 @@ body {
 }
 
 @media (max-width: 375px) {
-  .teco-bnav-lbl {
-    font-size: 10.5px;
-  }
-
   .teco-legend-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     row-gap: 4px;

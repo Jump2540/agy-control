@@ -3319,58 +3319,6 @@ function DashboardWorkspace({
           )}
           </TabErrorBoundary>
         </div>
-
-        {/* TECO Native Mobile Bottom Navigation Bar (hidden on desktop and inside chat room) */}
-        {!isChatRoomOpen && (
-          <nav className="teco-bnav" aria-label="하단 내비게이션">
-            {(
-              [
-                { id: 'overview', label: '홈', icon: BrandGlyph },
-                {
-                  id: 'conversations',
-                  label: '대화',
-                  icon: MessageSquare,
-                  dot: (counts?.conversationsRunning ?? 0) > 0,
-                },
-                { id: 'usage', label: '잔여량', icon: Gauge },
-                { id: 'accounts', label: '계정', icon: Users },
-                { id: 'customizations', label: '스킬', icon: Wrench },
-                {
-                  id: 'integrations',
-                  label: '설정',
-                  icon: SlidersHorizontal,
-                  dot: Boolean(updateResult?.updateAvailable),
-                },
-              ] as Array<{
-                id: TabId;
-                label: string;
-                icon: React.ComponentType<{ size?: number }>;
-                dot?: boolean;
-              }>
-            ).map((item) => {
-              const Icon = item.icon;
-              const isActive =
-                activeTab === item.id ||
-                (item.id === 'customizations' && activeTab === 'orchestration') ||
-                (item.id === 'integrations' && activeTab === 'projects');
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`teco-bnav-item ${isActive ? 'active' : ''}`}
-                  onClick={() => navigateToTab(item.id)}
-                  aria-current={isActive ? 'page' : undefined}
-                >
-                  <span className="teco-bnav-pill">
-                    <Icon size={18} />
-                    {item.dot && <span className="teco-bnav-dot" aria-hidden="true" />}
-                  </span>
-                  <span className="teco-bnav-lbl">{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-        )}
       </div>
 
       {/* Non-Blocking TECO Command Boot Splash (standalone launch reveal) */}
