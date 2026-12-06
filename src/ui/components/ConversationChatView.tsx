@@ -155,10 +155,16 @@ function loadChatViewPrefs(): ChatViewPrefs {
   }
 }
 
+interface MergedStepNote {
+  stepIndex: number;
+  text: string;
+}
+
 interface DisplayChatTurn {
   turn: ChatTurn;
   mergedThinking: string[];
   mergedToolCalls: Array<{ name: string; args?: unknown }>;
+  mergedNotes: MergedStepNote[];
   mergedStepIndices: number[];
   hasError: boolean;
 }
@@ -188,6 +194,12 @@ function detectTurnError(
   );
 }
 
+function isStandaloneFullReportTurn(turn: ChatTurn): boolean {
+  const txt = (turn.text || '').trim();
+  const hasNoTools = !turn.toolCalls || turn.toolCalls.length === 0;
+  return hasNoTools && txt.length > 520;
+}
+
 function buildDisplayTurns(
   turns: ChatTurn[],
   options: { showTools: boolean; adaptiveGrouping: boolean },
@@ -201,6 +213,7 @@ function buildDisplayTurns(
           turn: t,
           mergedThinking: t.thinking ? [t.thinking] : [],
           mergedToolCalls: toolCalls,
+          mergedNotes: [],
           mergedStepIndices: [t.stepIndex],
           hasError: detectTurnError(t.text, toolCalls),
         };
@@ -208,70 +221,91 @@ function buildDisplayTurns(
   }
 
   const result: DisplayChatTurn[] = [];
-  let pendingThinking: string[] = [];
-  let pendingTools: Array<{ name: string; args?: unknown }> = [];
-  let pendingSteps: number[] = [];
-  let lastToolTurn: ChatTurn | null = null;
+  let assistantStreak: ChatTurn[] = [];
 
-  const flushPendingStandalone = () => {
-    if (!lastToolTurn) return;
-    if (options.showTools && (pendingTools.length > 0 || pendingThinking.length > 0)) {
+  const flushAssistantStreak = () => {
+    if (assistantStreak.length === 0) return;
+
+    // Partition streak into groups, splitting only on explicit standalone long text-only replies
+    let group: ChatTurn[] = [];
+    const emitGroup = (items: ChatTurn[]) => {
+      if (items.length === 0) return;
+      let primaryIdx = items.length - 1;
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        if (items[i].text?.trim()) {
+          primaryIdx = i;
+          break;
+        }
+      }
+      const primaryTurn = items[primaryIdx];
+      const mergedThinking: string[] = [];
+      const mergedToolCalls: Array<{ name: string; args?: unknown }> = [];
+      const mergedNotes: MergedStepNote[] = [];
+      const mergedStepIndices: number[] = [];
+      let anyError = false;
+
+      for (let i = 0; i < items.length; i += 1) {
+        const st = items[i];
+        mergedStepIndices.push(st.stepIndex);
+        if (st.thinking?.trim()) mergedThinking.push(st.thinking.trim());
+        const tcs = st.toolCalls ?? [];
+        if (tcs.length > 0) mergedToolCalls.push(...tcs);
+        if (detectTurnError(st.text, tcs)) anyError = true;
+        if (i !== primaryIdx && st.text?.trim()) {
+          mergedNotes.push({ stepIndex: st.stepIndex, text: st.text.trim() });
+        }
+      }
+
+      if (
+        !options.showTools &&
+        !primaryTurn.text?.trim() &&
+        mergedNotes.length === 0
+      ) {
+        return;
+      }
+
       result.push({
-        turn: lastToolTurn,
-        mergedThinking: pendingThinking,
-        mergedToolCalls: pendingTools,
-        mergedStepIndices: pendingSteps,
-        hasError: detectTurnError(lastToolTurn.text, pendingTools),
+        turn: primaryTurn,
+        mergedThinking,
+        mergedToolCalls,
+        mergedNotes,
+        mergedStepIndices,
+        hasError: anyError,
       });
+    };
+
+    for (let i = 0; i < assistantStreak.length; i += 1) {
+      const cur = assistantStreak[i];
+      group.push(cur);
+      if (i < assistantStreak.length - 1 && isStandaloneFullReportTurn(cur)) {
+        emitGroup(group);
+        group = [];
+      }
     }
-    pendingThinking = [];
-    pendingTools = [];
-    pendingSteps = [];
-    lastToolTurn = null;
+    emitGroup(group);
+    assistantStreak = [];
   };
 
   for (const t of turns) {
     if (t.role === 'user') {
-      flushPendingStandalone();
+      flushAssistantStreak();
       if (t.text?.trim() || (t.toolCalls && t.toolCalls.length > 0)) {
         const toolCalls = t.toolCalls ?? [];
         result.push({
           turn: t,
           mergedThinking: [],
           mergedToolCalls: toolCalls,
+          mergedNotes: [],
           mergedStepIndices: [t.stepIndex],
           hasError: false,
         });
       }
       continue;
     }
-
-    if (t.thinking?.trim()) pendingThinking.push(t.thinking);
-    if (t.toolCalls && t.toolCalls.length > 0) {
-      pendingTools.push(...t.toolCalls);
-    }
-    pendingSteps.push(t.stepIndex);
-    lastToolTurn = t;
-
-    if (t.text?.trim()) {
-      const mergedTools = pendingTools;
-      const mergedThoughts = pendingThinking;
-      const mergedIds = pendingSteps;
-      result.push({
-        turn: t,
-        mergedThinking: mergedThoughts,
-        mergedToolCalls: mergedTools,
-        mergedStepIndices: mergedIds,
-        hasError: detectTurnError(t.text, mergedTools),
-      });
-      pendingThinking = [];
-      pendingTools = [];
-      pendingSteps = [];
-      lastToolTurn = null;
-    }
+    assistantStreak.push(t);
   }
 
-  flushPendingStandalone();
+  flushAssistantStreak();
   return result;
 }
 
@@ -1167,7 +1201,13 @@ export function ConversationChatView({
                 </div>
               )}
             {displayTurns.map((dt, dtIdx) => {
-            const { turn, mergedThinking, mergedToolCalls, hasError } = dt;
+            const {
+              turn,
+              mergedThinking,
+              mergedToolCalls,
+              mergedNotes,
+              hasError,
+            } = dt;
             const isUser = turn.role === 'user';
             const thinkingOpen = Boolean(expandedThinking[turn.stepIndex]);
             const toolsOpen = Boolean(expandedTools[turn.stepIndex]);
@@ -1197,8 +1237,9 @@ export function ConversationChatView({
             }
 
             const hasTools = prefs.showTools && mergedToolCalls.length > 0;
+            const hasFlowActivity = hasTools || mergedNotes.length > 0;
             const combinedThinking = mergedThinking.join('\n\n---\n\n');
-            const runSummary = hasTools
+            const runSummary = hasFlowActivity
               ? summarizeToolRunGroup(mergedToolCalls)
               : null;
 
@@ -1317,10 +1358,13 @@ export function ConversationChatView({
                             {renderRunGroupIcon(runSummary.iconKind)}
                           </span>
                           <span className="v6-run-label">
-                            {runSummary.label}
+                            {hasTools ? runSummary.label : '중간 진행 메모'}
                           </span>
                           <span className="v6-run-meta">
-                            도구 {runSummary.toolCount}회
+                            {mergedNotes.length > 0
+                              ? `${mergedNotes.length}단계${hasTools ? ' · ' : ''}`
+                              : ''}
+                            {hasTools ? `도구 ${runSummary.toolCount}회` : ''}
                             {runSummary.fileCount > 0
                               ? ` · 파일 ${runSummary.fileCount}개`
                               : ''}
@@ -1334,6 +1378,19 @@ export function ConversationChatView({
                         </button>
                         {toolsOpen && (
                           <div className="v6-run-body">
+                            {mergedNotes.map((note) => (
+                              <div
+                                key={`note-${note.stepIndex}`}
+                                className="v6-step-note"
+                              >
+                                <span className="v6-step-note-badge">
+                                  경과
+                                </span>
+                                <span className="v6-step-note-text">
+                                  {note.text}
+                                </span>
+                              </div>
+                            ))}
                             {mergedToolCalls.map((tc, idx) => {
                               const itemSummary = runSummary.items[idx];
                               const itemKey = `${turn.stepIndex}:${idx}`;

@@ -1329,8 +1329,8 @@ function buildInjectedWidgetHtml(
     ? `:root { --background:#ffffff; --content:#f9f9f9; --card:#f5f6f7; --sidebar:#f6f6f6; --card-border:#dedfe0; --border:#e4e5e7; --foreground:#141517; --muted-foreground:#5d6066; --placeholder:#888c92; --code-foreground:#1f2328; --primary:#10a37f; --primary-foreground:#ffffff; --secondary:#eceeef; --secondary-foreground:#141517; --accent:#e8eaed; --link:#3568a1; --success:#267b50; --warning:#946c24; --error:#b84141; --chart-1:#3568a1; --chart-2:#267b50; --chart-3:#946c24; --chart-4:#b84141; --chart-5:#7c3aed; --chart-6:#0ea5e9; }`
     : `:root { --background:#171819; --content:#1e2022; --card:#252729; --sidebar:#111213; --card-border:#343638; --border:#2b2d30; --foreground:#ededee; --muted-foreground:#a0a2a5; --placeholder:#777a7e; --code-foreground:#e5e5e7; --primary:#10a37f; --primary-foreground:#ffffff; --secondary:#292b2d; --secondary-foreground:#ededee; --accent:#2b2d30; --link:#91b3e4; --success:#7dc9a3; --warning:#e0bd7d; --error:#e68b8b; --chart-1:#91b3e4; --chart-2:#7dc9a3; --chart-3:#e0bd7d; --chart-4:#e68b8b; --chart-5:#a78bfa; --chart-6:#38bdf8; }`;
 
-  const injectBlock = `<style>${tokensCss} html,body{font-family:-apple-system,BlinkMacSystemFont,'Pretendard','Segoe UI',sans-serif;font-size:14px;}</style>`;
-  const resizeScript = `<script>(function(){var id=${JSON.stringify(widgetId)};function post(){try{var h=Math.ceil(Math.max(document.documentElement.scrollHeight,document.body?document.body.scrollHeight:0));window.parent.postMessage({type:'agy-widget-height',widgetId:id,height:h},'*');}catch(e){}}window.addEventListener('load',post);window.addEventListener('resize',post);if(typeof ResizeObserver!=='undefined'){new ResizeObserver(post).observe(document.documentElement);}setTimeout(post,120);setTimeout(post,500);})();</script>`;
+  const injectBlock = `<style>${tokensCss} html,body{height:auto !important;min-height:0 !important;overflow-x:hidden;font-family:-apple-system,BlinkMacSystemFont,'Pretendard','Segoe UI',sans-serif;font-size:14px;}</style>`;
+  const resizeScript = `<script>(function(){var id=${JSON.stringify(widgetId)};function measure(){try{if(!document.body)return 0;var els=document.body.children;var maxB=0;for(var i=0;i<els.length;i++){var el=els[i];if(el.tagName==='SCRIPT'||el.tagName==='STYLE')continue;var b=el.getBoundingClientRect().bottom;if(b>maxB)maxB=b;}var h=maxB>0?maxB:document.body.scrollHeight;return Math.ceil(h);}catch(e){return 0;}}function post(){var h=measure();if(h>0)window.parent.postMessage({type:'agy-widget-height',widgetId:id,height:h},'*');}window.addEventListener('load',post);window.addEventListener('resize',post);if(typeof ResizeObserver!=='undefined'&&document.body){new ResizeObserver(post).observe(document.body);}setTimeout(post,80);setTimeout(post,350);})();</script>`;
 
   let out = rawHtml;
   if (/<\/head>/i.test(out)) {
@@ -1361,7 +1361,7 @@ function WidgetEmbedCard({
   const [htmlSource, setHtmlSource] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [frameHeight, setFrameHeight] = useState(290);
+  const [frameHeight, setFrameHeight] = useState(120);
   const [collapsed, setCollapsed] = useState(false);
 
   const isHtml = /\.(?:html|htm)$/i.test(path);
@@ -1405,7 +1405,7 @@ function WidgetEmbedCard({
         typeof data.height === 'number' &&
         Number.isFinite(data.height)
       ) {
-        setFrameHeight(Math.max(76, Math.min(460, Math.ceil(data.height + 8))));
+        setFrameHeight(Math.max(60, Math.min(460, Math.ceil(data.height + 6))));
       }
     }
     window.addEventListener('message', onMsg);

@@ -5585,3 +5585,30 @@ textarea {
   background: var(--chat-hover);
   color: var(--fg-primary);
 }
+
+.v6-step-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--chat-surface);
+  color: var(--fg-secondary);
+  font-size: 12px;
+  line-height: 1.48;
+  margin-bottom: 2px;
+}
+
+.v6-step-note-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--chat-line);
+  font-size: 10.5px;
+  color: var(--fg-tertiary);
+}
+
+.v6-step-note-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

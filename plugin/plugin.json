@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agy-control",
   "displayName": "AGY Control",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Unified Antigravity control center for conversations, skills, rules, plugins, hooks, MCP servers, automations, and projects.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

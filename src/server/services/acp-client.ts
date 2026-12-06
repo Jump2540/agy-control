@@ -339,7 +339,7 @@ export class AcpClientService {
         {
           protocolVersion: 1,
           clientCapabilities: { auth: { terminal: true }, terminal: true },
-          clientInfo: { name: 'agy-control-account-manager', version: '1.5.0' },
+          clientInfo: { name: 'agy-control-account-manager', version: '1.5.1' },
         },
         options?.timeoutMs ?? 15_000,
       );
