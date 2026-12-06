@@ -82,7 +82,13 @@ import {
   openExternalReleasePage,
   startNativeApkUpdate,
 } from './updater.js';
-import { AccountAvatar, Modal, Toast, ToastState } from './components/UiPrimitives.js';
+import {
+  AccountAvatar,
+  BrandGlyph,
+  Modal,
+  Toast,
+  ToastState,
+} from './components/UiPrimitives.js';
 import { ImageLightbox } from './components/ImageLightbox.js';
 import { OverviewTab } from './components/OverviewTab.js';
 import { AccountsTab } from './components/AccountsTab.js';
@@ -948,7 +954,9 @@ function StandaloneAppShell() {
         <form className="standalone-auth-card" onSubmit={handleConnect}>
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <div className="brand-title" style={{ fontSize: 16 }}>
-              <span className="brand-badge">AG</span>
+              <span className="brand-badge" aria-hidden="true">
+                <BrandGlyph size={16} />
+              </span>
               <span>AGY Control 모바일·데스크톱</span>
             </div>
             <button
@@ -2233,7 +2241,9 @@ function DashboardWorkspace({
         <div className="drawer-top">
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <div className="brand-title">
-              <span className="brand-badge">AG</span>
+              <span className="brand-badge" aria-hidden="true">
+                <BrandGlyph size={16} />
+              </span>
               <span>AGY Control</span>
             </div>
             <button

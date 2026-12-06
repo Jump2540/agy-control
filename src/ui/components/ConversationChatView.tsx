@@ -77,6 +77,7 @@ import {
 } from './ImageLightbox.js';
 import { LiveTaskCard } from './LiveTaskCard.js';
 import { FollowUpChipBar, MarkdownResponse } from './MarkdownResponse.js';
+import { BrandGlyph } from './UiPrimitives.js';
 
 type TurnVote = 'like' | 'dislike';
 type ComposerMode = 'agent' | 'plan' | 'ask';
@@ -1882,7 +1883,7 @@ export function ConversationChatView({
                     title={turn.model || 'Antigravity'}
                     aria-hidden="true"
                   >
-                    <Sparkles size={13} />
+                    <BrandGlyph size={14} />
                   </span>
                   <span className="chat-assistant-name">
                     {formatModelLabel(turn.model)}

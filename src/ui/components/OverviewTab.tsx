@@ -31,7 +31,7 @@ import {
 import { formatBytes } from '../api.js';
 import { triggerHaptic } from '../feedback.js';
 import { LiveTaskCard } from './LiveTaskCard.js';
-import { AccountAvatar, CopyField } from './UiPrimitives.js';
+import { AccountAvatar, BrandGlyph, CopyField } from './UiPrimitives.js';
 
 export function OverviewTab({
   overview,
@@ -153,7 +153,7 @@ export function OverviewTab({
     <div className="chatgpt-home-shell">
       <div className="chatgpt-home-center">
         <div className="chatgpt-emblem" aria-hidden="true">
-          <Sparkles size={22} />
+          <BrandGlyph size={24} />
         </div>
 
         <h1 className="chatgpt-greeting-title">무엇을 도와드릴까요?</h1>

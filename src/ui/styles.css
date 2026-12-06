@@ -1,32 +1,32 @@
 :root {
-  /* Classic ChatGPT Mobile Neutral Dark Palette (Crisp Contrast, Zero Wall-of-Text Clutter) */
-  --bg-primary: #212121;
-  --bg-secondary: #171717;
-  --bg-surface: #262626;
-  --bg-tertiary: #2f2f2f;
-  --bg-glass: rgba(23, 23, 23, 0.86);
+  /* Achromatic Monochrome Dark Palette (Editorial Obsidian & Silver-White) */
+  --bg-primary: #121212;
+  --bg-secondary: #0a0a0a;
+  --bg-surface: #191919;
+  --bg-tertiary: #232323;
+  --bg-glass: rgba(12, 12, 12, 0.88);
   --bg-hover: rgba(255, 255, 255, 0.07);
-  --bg-info: rgba(16, 163, 127, 0.14);
-  --bg-success: rgba(16, 163, 127, 0.16);
-  --bg-warning: rgba(245, 158, 11, 0.16);
-  --bg-danger: rgba(239, 68, 68, 0.16);
+  --bg-info: rgba(255, 255, 255, 0.07);
+  --bg-success: rgba(255, 255, 255, 0.12);
+  --bg-warning: rgba(212, 212, 212, 0.08);
+  --bg-danger: rgba(255, 255, 255, 0.1);
   --ring-track: rgba(255, 255, 255, 0.1);
-  --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  --card-shadow: 0 2px 12px rgba(0, 0, 0, 0.2);
+  --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --card-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
 
-  --fg-primary: #ececec;
-  --fg-secondary: #b4b4b4;
-  --fg-tertiary: #8e8e8e;
-  --fg-info: #34d399;
-  --fg-success: #10a37f;
-  --fg-warning: #fbbf24;
-  --fg-danger: #f87171;
+  --fg-primary: #f5f5f5;
+  --fg-secondary: #a3a3a3;
+  --fg-tertiary: #737373;
+  --fg-info: #d4d4d4;
+  --fg-success: #ffffff;
+  --fg-warning: #c4c4c4;
+  --fg-danger: #e5e5e5;
 
-  --border-primary: rgba(255, 255, 255, 0.1);
-  --border-secondary: rgba(255, 255, 255, 0.06);
-  --ring-primary: #10a37f;
+  --border-primary: rgba(255, 255, 255, 0.12);
+  --border-secondary: rgba(255, 255, 255, 0.07);
+  --ring-primary: #e5e5e5;
   --pill-cta-bg: #ffffff;
-  --pill-cta-fg: #0d0d0d;
+  --pill-cta-fg: #0a0a0a;
 
   --font-family: -apple-system, BlinkMacSystemFont, 'Pretendard', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   --font-mono-stack: ui-monospace, 'Cascadia Code', 'JetBrains Mono', Menlo, Consolas, monospace;
@@ -46,59 +46,59 @@
   --dur-base: 240ms;
   --dur-slow: 420ms;
 
-  /* Chat UI Library Gallery Response Tokens (Dark) */
-  --chat-side: #111213;
-  --chat-panel: #1e2022;
-  --chat-surface: #252729;
-  --chat-hover: #2b2d30;
-  --chat-line: #343638;
-  --chat-soft: #292b2d;
-  --chat-green: #7dc9a3;
-  --chat-red: #e68b8b;
-  --chat-blue: #91b3e4;
-  --chat-yellow: #e0bd7d;
+  /* Chat UI Monochrome Tokens (Dark) */
+  --chat-side: #0b0b0b;
+  --chat-panel: #151515;
+  --chat-surface: #1e1e1e;
+  --chat-hover: #272727;
+  --chat-line: #303030;
+  --chat-soft: #222222;
+  --chat-green: #f2f2f2;
+  --chat-red: #a3a3a3;
+  --chat-blue: #d4d4d4;
+  --chat-yellow: #b8b8b8;
 }
 
 :root[data-theme='light'] {
   --bg-primary: #ffffff;
-  --bg-secondary: #f9f9f9;
+  --bg-secondary: #f7f7f7;
   --bg-surface: #ffffff;
-  --bg-tertiary: #f4f4f4;
+  --bg-tertiary: #efefef;
   --bg-glass: rgba(255, 255, 255, 0.88);
   --bg-hover: rgba(0, 0, 0, 0.05);
-  --bg-info: rgba(16, 163, 127, 0.11);
-  --bg-success: rgba(16, 163, 127, 0.12);
-  --bg-warning: rgba(217, 119, 6, 0.11);
-  --bg-danger: rgba(220, 38, 38, 0.1);
-  --ring-track: rgba(0, 0, 0, 0.08);
+  --bg-info: rgba(0, 0, 0, 0.06);
+  --bg-success: rgba(0, 0, 0, 0.1);
+  --bg-warning: rgba(0, 0, 0, 0.05);
+  --bg-danger: rgba(0, 0, 0, 0.09);
+  --ring-track: rgba(0, 0, 0, 0.09);
   --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --card-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
 
   --fg-primary: #0d0d0d;
-  --fg-secondary: #5d5d5d;
-  --fg-tertiary: #8f8f8f;
-  --fg-info: #0d8a6a;
-  --fg-success: #10a37f;
-  --fg-warning: #b45309;
-  --fg-danger: #dc2626;
+  --fg-secondary: #5c5c5c;
+  --fg-tertiary: #8c8c8c;
+  --fg-info: #3f3f3f;
+  --fg-success: #0d0d0d;
+  --fg-warning: #525252;
+  --fg-danger: #1a1a1a;
 
-  --border-primary: rgba(0, 0, 0, 0.1);
-  --border-secondary: rgba(0, 0, 0, 0.06);
-  --ring-primary: #10a37f;
+  --border-primary: rgba(0, 0, 0, 0.11);
+  --border-secondary: rgba(0, 0, 0, 0.07);
+  --ring-primary: #141414;
   --pill-cta-bg: #0d0d0d;
   --pill-cta-fg: #ffffff;
 
-  /* Chat UI Library Gallery Response Tokens (Light) */
-  --chat-side: #f6f6f6;
+  /* Chat UI Monochrome Tokens (Light) */
+  --chat-side: #f5f5f5;
   --chat-panel: #ffffff;
-  --chat-surface: #f3f3f3;
-  --chat-hover: #eaeaea;
-  --chat-line: #dedfe0;
-  --chat-soft: #ededed;
-  --chat-green: #267b50;
-  --chat-red: #b84141;
-  --chat-blue: #3568a1;
-  --chat-yellow: #946c24;
+  --chat-surface: #f1f1f1;
+  --chat-hover: #e5e5e5;
+  --chat-line: #dadada;
+  --chat-soft: #eaeaea;
+  --chat-green: #141414;
+  --chat-red: #666666;
+  --chat-blue: #2e2e2e;
+  --chat-yellow: #555555;
 }
 
 * {
@@ -557,17 +557,17 @@ textarea {
 }
 
 .chatgpt-emblem {
-  width: 48px;
-  height: 48px;
+  width: 52px;
+  height: 52px;
   flex-shrink: 0;
-  border-radius: 50%;
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-primary);
+  border-radius: 15px;
+  background: #000000;
+  border: 1px solid rgba(255, 255, 255, 0.16);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--fg-primary);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+  color: #ffffff;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
 }
 
 .chatgpt-greeting-title {
@@ -650,8 +650,8 @@ textarea {
 }
 
 .chatgpt-pill-box:focus-within {
-  border-color: rgba(16, 163, 127, 0.48);
-  box-shadow: 0 6px 26px rgba(16, 163, 127, 0.16);
+  border-color: var(--ring-primary);
+  box-shadow: 0 6px 26px color-mix(in srgb, var(--fg-primary) 12%, transparent);
 }
 
 .chatgpt-pill-textarea {
@@ -863,7 +863,7 @@ textarea {
 }
 
 .card.clickable:hover {
-  border-color: rgba(16, 185, 129, 0.35);
+  border-color: color-mix(in srgb, var(--fg-primary) 28%, transparent);
   background: var(--bg-tertiary);
   transform: translateY(-1px);
 }
@@ -961,8 +961,9 @@ textarea {
 
 .btn-danger {
   background: var(--bg-danger);
-  border-color: rgba(239, 68, 68, 0.35);
+  border-color: color-mix(in srgb, var(--fg-primary) 34%, transparent);
   color: var(--fg-danger);
+  font-weight: 600;
 }
 
 .btn-ghost {
@@ -1017,25 +1018,27 @@ textarea {
 .pill-info {
   background: var(--bg-info);
   color: var(--fg-info);
-  border-color: rgba(16, 163, 127, 0.28);
+  border-color: color-mix(in srgb, var(--fg-primary) 18%, transparent);
 }
 
 .pill-success {
   background: var(--bg-success);
   color: var(--fg-success);
-  border-color: rgba(16, 163, 127, 0.3);
+  border-color: color-mix(in srgb, var(--fg-primary) 30%, transparent);
+  font-weight: 600;
 }
 
 .pill-warning {
   background: var(--bg-warning);
   color: var(--fg-warning);
-  border-color: rgba(245, 158, 11, 0.3);
+  border: 1px dashed color-mix(in srgb, var(--fg-primary) 34%, transparent);
 }
 
 .pill-danger {
   background: var(--bg-danger);
   color: var(--fg-danger);
-  border-color: rgba(239, 68, 68, 0.3);
+  border-color: color-mix(in srgb, var(--fg-primary) 42%, transparent);
+  font-weight: 600;
 }
 
 .subtabs {
@@ -1098,7 +1101,7 @@ textarea {
 .select:focus,
 .textarea:focus {
   border-color: var(--ring-primary);
-  box-shadow: 0 0 0 2px rgba(16, 163, 127, 0.2);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg-primary) 14%, transparent);
 }
 
 .textarea {
@@ -1204,17 +1207,17 @@ textarea {
 
 .notice.info {
   background: var(--bg-info);
-  border-color: rgba(16, 163, 127, 0.3);
+  border-color: color-mix(in srgb, var(--fg-primary) 22%, transparent);
 }
 
 .notice.warning {
   background: var(--bg-warning);
-  border-color: rgba(245, 158, 11, 0.3);
+  border: 1px dashed color-mix(in srgb, var(--fg-primary) 34%, transparent);
 }
 
 .notice.danger {
   background: var(--bg-danger);
-  border-color: rgba(239, 68, 68, 0.35);
+  border-color: color-mix(in srgb, var(--fg-primary) 42%, transparent);
 }
 
 .progress-track {
@@ -1409,7 +1412,7 @@ textarea {
 
 .usage-bar-total {
   width: 100%;
-  background: rgba(16, 163, 127, 0.34);
+  background: color-mix(in srgb, var(--fg-primary) 24%, transparent);
   display: flex;
   align-items: flex-end;
   border-radius: 4px 4px 0 0;
@@ -1510,7 +1513,8 @@ textarea {
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  background: linear-gradient(135deg, #10a37f, #0d8a6a);
+  background: #000000;
+  border: 1px solid rgba(255, 255, 255, 0.18);
   color: #ffffff;
   font-size: 12px;
   font-weight: 700;
@@ -1577,7 +1581,7 @@ textarea {
 
 .account-profile-active {
   border-color: var(--ring-primary);
-  box-shadow: 0 0 0 1px rgba(16, 163, 127, 0.25);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--fg-primary) 24%, transparent);
 }
 
 .account-meta-grid {
@@ -1879,7 +1883,7 @@ textarea {
 
 .runtime-card-active {
   border-color: var(--ring-primary);
-  box-shadow: inset 0 0 0 1px rgba(16, 163, 127, 0.25);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg-primary) 22%, transparent);
 }
 
 .runtime-steps-grid {
@@ -1941,7 +1945,7 @@ textarea {
 }
 
 .wizard-step-chip.done {
-  border-color: rgba(16, 185, 129, 0.45);
+  border-color: color-mix(in srgb, var(--fg-primary) 35%, transparent);
   color: var(--fg-success);
 }
 
@@ -1970,7 +1974,7 @@ textarea {
 
 .wizard-env-card.selected {
   border-color: var(--ring-primary);
-  box-shadow: inset 0 0 0 1px rgba(16, 163, 127, 0.35);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg-primary) 28%, transparent);
 }
 
 .gate-pill-row {
@@ -2136,7 +2140,7 @@ textarea {
 }
 
 .all-quota-card.is-best:not(.is-active) {
-  border-color: var(--accent-primary, #3b82f6);
+  border-color: color-mix(in srgb, var(--fg-primary) 38%, transparent);
 }
 
 .all-quota-meters {
@@ -2410,10 +2414,10 @@ textarea {
 @keyframes agy-pulse-ring {
   0%,
   100% {
-    box-shadow: 0 0 0 0 rgba(16, 163, 127, 0.5);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--fg-primary) 42%, transparent);
   }
   70% {
-    box-shadow: 0 0 0 6px rgba(16, 163, 127, 0);
+    box-shadow: 0 0 0 6px transparent;
   }
 }
 
@@ -2581,7 +2585,7 @@ textarea {
 .info-disclosure-btn:hover,
 .info-disclosure-btn.open {
   color: var(--fg-primary);
-  border-color: rgba(16, 185, 129, 0.35);
+  border-color: color-mix(in srgb, var(--fg-primary) 28%, transparent);
 }
 
 .info-disclosure-body {
@@ -2717,7 +2721,7 @@ textarea {
   padding: 4px 10px;
   border-radius: 999px;
   background: var(--bg-info);
-  border: 1px solid rgba(16, 185, 129, 0.24);
+  border: 1px solid color-mix(in srgb, var(--fg-primary) 20%, transparent);
   color: var(--fg-info);
   font-size: 11.5px;
   font-weight: 600;
@@ -2815,7 +2819,7 @@ textarea {
 
 .home-action-tile:hover {
   background: var(--bg-tertiary);
-  border-color: rgba(16, 185, 129, 0.34);
+  border-color: color-mix(in srgb, var(--fg-primary) 28%, transparent);
   transform: translateY(-2px);
 }
 
@@ -2833,23 +2837,23 @@ textarea {
 }
 
 .home-action-icon.emerald {
-  background: rgba(16, 185, 129, 0.14);
+  background: var(--bg-success);
   color: var(--fg-success);
 }
 
 .home-action-icon.sky {
-  background: rgba(56, 189, 248, 0.14);
-  color: #38bdf8;
+  background: var(--bg-info);
+  color: var(--fg-info);
 }
 
 .home-action-icon.amber {
-  background: rgba(245, 158, 11, 0.14);
+  background: var(--bg-warning);
   color: var(--fg-warning);
 }
 
 .home-action-icon.violet {
-  background: rgba(167, 139, 250, 0.15);
-  color: #a78bfa;
+  background: var(--bg-info);
+  color: var(--fg-primary);
 }
 
 /* KPI Icon Badges & Quota Ring Cards */
@@ -2942,7 +2946,7 @@ textarea {
 }
 
 .conv-card:hover {
-  border-color: rgba(16, 185, 129, 0.3);
+  border-color: color-mix(in srgb, var(--fg-primary) 28%, transparent);
 }
 
 .conv-card-main {
@@ -2964,7 +2968,7 @@ textarea {
 
 .conv-status-dot.running {
   background: var(--fg-success);
-  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg-primary) 20%, transparent);
   animation: live-task-pulse 1.3s ease-in-out infinite;
 }
 
@@ -3074,7 +3078,7 @@ textarea {
 
 .copy-field.copied {
   border-color: var(--fg-success);
-  background: rgba(16, 163, 127, 0.08);
+  background: var(--bg-info);
   transition: background 180ms ease, border-color 180ms ease;
 }
 
@@ -3133,16 +3137,16 @@ textarea {
 }
 
 .connection-pill.online {
-  border-color: rgba(16, 163, 127, 0.35);
+  border-color: color-mix(in srgb, var(--fg-primary) 28%, transparent);
 }
 
 .connection-pill.reconnecting {
-  border-color: rgba(245, 158, 11, 0.45);
+  border: 1px dashed color-mix(in srgb, var(--fg-primary) 36%, transparent);
   color: var(--fg-warning);
 }
 
 .connection-pill.offline {
-  border-color: rgba(239, 68, 68, 0.45);
+  border-color: color-mix(in srgb, var(--fg-primary) 42%, transparent);
   color: var(--fg-danger);
 }
 
@@ -3155,7 +3159,7 @@ textarea {
 
 .conn-dot.online {
   background: var(--fg-success);
-  box-shadow: 0 0 0 0 rgba(16, 163, 127, 0.55);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--fg-primary) 45%, transparent);
 }
 
 .conn-dot.reconnecting {
@@ -3164,7 +3168,8 @@ textarea {
 }
 
 .conn-dot.offline {
-  background: var(--fg-danger);
+  background: transparent;
+  border: 1.5px solid var(--fg-danger);
 }
 
 .conn-degraded-bar {
@@ -3174,14 +3179,14 @@ textarea {
   gap: 8px;
   padding: 6px 14px;
   font-size: 11.5px;
-  background: rgba(245, 158, 11, 0.12);
-  border-bottom: 1px solid rgba(245, 158, 11, 0.25);
+  background: var(--bg-warning);
+  border-bottom: 1px dashed color-mix(in srgb, var(--fg-primary) 28%, transparent);
   color: var(--fg-primary);
 }
 
 .conn-degraded-bar.offline {
-  background: rgba(239, 68, 68, 0.12);
-  border-bottom-color: rgba(239, 68, 68, 0.28);
+  background: var(--bg-danger);
+  border-bottom: 1px solid color-mix(in srgb, var(--fg-primary) 32%, transparent);
 }
 
 .endpoint-row {
@@ -3196,8 +3201,8 @@ textarea {
 }
 
 .endpoint-row.active {
-  border-color: rgba(16, 163, 127, 0.45);
-  background: rgba(16, 163, 127, 0.06);
+  border-color: color-mix(in srgb, var(--fg-primary) 38%, transparent);
+  background: var(--bg-info);
 }
 
 /* ================================================================
@@ -3426,20 +3431,20 @@ textarea {
 
 .chat-badge.ok {
   color: var(--chat-green);
-  background: rgba(125, 201, 163, 0.14);
-  border-color: rgba(125, 201, 163, 0.34);
+  background: color-mix(in srgb, var(--chat-green) 14%, transparent);
+  border-color: color-mix(in srgb, var(--chat-green) 34%, transparent);
 }
 
 .chat-badge.warn {
   color: var(--chat-yellow);
-  background: rgba(224, 189, 125, 0.14);
-  border-color: rgba(224, 189, 125, 0.34);
+  background: color-mix(in srgb, var(--chat-yellow) 14%, transparent);
+  border: 1px dashed color-mix(in srgb, var(--chat-yellow) 36%, transparent);
 }
 
 .chat-badge.err {
   color: var(--chat-red);
-  background: rgba(230, 139, 139, 0.14);
-  border-color: rgba(230, 139, 139, 0.34);
+  background: color-mix(in srgb, var(--chat-red) 14%, transparent);
+  border-color: color-mix(in srgb, var(--chat-red) 42%, transparent);
 }
 
 /* Gallery Card Primitive */
@@ -3560,11 +3565,11 @@ textarea {
 }
 
 .chat-code-line.diff-add {
-  background: rgba(125, 201, 163, 0.12);
+  background: color-mix(in srgb, var(--chat-green) 12%, transparent);
 }
 
 .chat-code-line.diff-del {
-  background: rgba(230, 139, 139, 0.12);
+  background: color-mix(in srgb, var(--chat-red) 12%, transparent);
   color: var(--chat-red);
 }
 
@@ -3722,11 +3727,11 @@ textarea {
 }
 
 .chat-notification.kind-important {
-  border-left-color: #a78bfa;
+  border-left-color: var(--fg-primary);
 }
 
 .chat-notification.kind-important .chat-notification-icon {
-  color: #a78bfa;
+  color: var(--fg-primary);
 }
 
 .chat-notification.kind-warning {
@@ -6036,7 +6041,7 @@ textarea {
   width: 26px;
   height: 26px;
   border-radius: 999px;
-  background: rgba(16, 18, 22, 0.72);
+  background: rgba(12, 12, 12, 0.76);
   color: #fff;
   display: grid;
   place-items: center;
@@ -6141,13 +6146,13 @@ textarea {
   position: fixed;
   inset: 0;
   z-index: 950;
-  background: rgba(10, 12, 16, 0.94);
+  background: rgba(10, 10, 10, 0.94);
   backdrop-filter: blur(8px);
   display: flex;
   flex-direction: column;
   padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  color: #f4f5f7;
+  color: #f5f5f5;
 }
 
 .v6-lightbox-header {
@@ -6157,7 +6162,7 @@ textarea {
   gap: 10px;
   padding: 10px 14px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(14, 16, 20, 0.72);
+  background: rgba(14, 14, 14, 0.76);
   min-height: 54px;
 }
 
@@ -6180,7 +6185,7 @@ textarea {
   align-items: center;
   gap: 8px;
   font-size: 11px;
-  color: rgba(244, 245, 247, 0.68);
+  color: rgba(245, 245, 245, 0.68);
   margin-top: 2px;
 }
 
@@ -6201,7 +6206,7 @@ textarea {
   border-radius: 9px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(255, 255, 255, 0.08);
-  color: #f4f5f7;
+  color: #f5f5f5;
   font-size: 11.5px;
   cursor: pointer;
 }
@@ -6264,7 +6269,7 @@ textarea {
   height: 40px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(16, 18, 22, 0.72);
+  background: rgba(14, 14, 14, 0.76);
   color: #fff;
   display: grid;
   place-items: center;
@@ -6284,7 +6289,7 @@ textarea {
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  color: rgba(244, 245, 247, 0.85);
+  color: rgba(245, 245, 245, 0.85);
   font-size: 13px;
   text-align: center;
   padding: 20px;
@@ -6293,9 +6298,9 @@ textarea {
 .v6-lightbox-footer {
   padding: 8px 14px;
   border-top: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(14, 16, 20, 0.72);
+  background: rgba(14, 14, 14, 0.76);
   font-size: 11px;
-  color: rgba(244, 245, 247, 0.65);
+  color: rgba(245, 245, 245, 0.65);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -6374,11 +6379,11 @@ textarea {
 }
 
 .v6-queue-dot.is-paused {
-  background: var(--fg-warning, #e0bd7d);
+  background: var(--fg-warning, #c4c4c4);
 }
 
 .v6-queue-dot.is-err {
-  background: var(--fg-danger, #e68b8b);
+  background: var(--fg-danger, #e5e5e5);
 }
 
 @keyframes v6-pulse {
@@ -6427,7 +6432,7 @@ textarea {
 }
 
 .v6-queue-head-btn.is-danger:hover {
-  color: var(--fg-danger, #e68b8b);
+  color: var(--fg-danger, #e5e5e5);
 }
 
 .v6-queue-list {
@@ -6454,7 +6459,7 @@ textarea {
 }
 
 .v6-queue-item.is-failed {
-  background: color-mix(in srgb, var(--fg-danger, #e68b8b) 9%, transparent);
+  background: color-mix(in srgb, var(--fg-danger, #e5e5e5) 9%, transparent);
 }
 
 .v6-queue-idx {

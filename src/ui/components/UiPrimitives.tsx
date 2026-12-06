@@ -1,6 +1,28 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, ChevronDown, Copy, Info, X } from 'lucide-react';
+import { AGY_CONTROL_ARCH_PATH_32 } from '../../shared/brand.js';
 import { triggerHaptic } from '../feedback.js';
+
+export function BrandGlyph({
+  size = 16,
+  className,
+}: {
+  size?: number;
+  className?: string;
+}) {
+  return (
+    <svg
+      viewBox="0 0 32 32"
+      width={size}
+      height={size}
+      fill="currentColor"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d={AGY_CONTROL_ARCH_PATH_32} />
+    </svg>
+  );
+}
 
 export interface ToastState {
   id: number;
@@ -174,12 +196,12 @@ export function QuotaRing({
 }
 
 const AVATAR_GRADIENTS = [
-  'linear-gradient(135deg, #10b981, #059669)',
-  'linear-gradient(135deg, #38bdf8, #0284c7)',
-  'linear-gradient(135deg, #a78bfa, #7c3aed)',
-  'linear-gradient(135deg, #f59e0b, #d97706)',
-  'linear-gradient(135deg, #34d399, #0ea5e9)',
-  'linear-gradient(135deg, #f472b6, #db2777)',
+  'linear-gradient(135deg, #272727, #0f0f0f)',
+  'linear-gradient(135deg, #3f3f3f, #1c1c1c)',
+  'linear-gradient(135deg, #525252, #262626)',
+  'linear-gradient(135deg, #303030, #141414)',
+  'linear-gradient(135deg, #474747, #1f1f1f)',
+  'linear-gradient(135deg, #5a5a5a, #2c2c2c)',
 ];
 
 function computeInitials(name: string): string {
