@@ -154,7 +154,19 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
 
   const app = express();
   app.set('trust proxy', false);
-  app.use(express.json({ limit: '2mb' }));
+  const stdJsonParser = express.json({ limit: '2mb' });
+  const uploadJsonParser = express.json({ limit: '15mb' });
+  app.use((req, res, next) => {
+    if (
+      (req.path.endsWith('/attachments') &&
+        req.path.startsWith('/api/v1/conversations/')) ||
+      req.path === '/api/v1/tools/app_upload_conversation_image'
+    ) {
+      uploadJsonParser(req, res, next);
+      return;
+    }
+    stdJsonParser(req, res, next);
+  });
 
   // Security & CORS middleware for standalone local and port-forwarded access
   app.use((req, res, next) => {
@@ -1283,6 +1295,25 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
         'rest-api',
       );
       res.json(result);
+    }),
+  );
+
+  app.post(
+    '/api/v1/conversations/:id/attachments',
+    wrap(async (req, res) => {
+      const saved = await engine.saveConversationImageAttachment(
+        {
+          conversationId: paramStr(req.params.id),
+          fileName:
+            typeof req.body?.fileName === 'string'
+              ? req.body.fileName
+              : undefined,
+          mimeType: String(req.body?.mimeType ?? ''),
+          dataBase64: String(req.body?.dataBase64 ?? ''),
+        },
+        'rest-api',
+      );
+      res.status(201).json(saved);
     }),
   );
 

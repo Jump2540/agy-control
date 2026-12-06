@@ -45,6 +45,7 @@ import {
   enqueueConversationMessage,
   finishClaimedQueueMessage,
   getConversationMessageQueue,
+  getMessageQueueCounts,
   listActiveQueueConversationIds,
   manageConversationMessageQueue,
 } from '../server/services/message-queue.js';
@@ -141,6 +142,7 @@ import type {
   RuntimeWorkerIdentity,
   SendConversationMessageResult,
   SystemOverview,
+  UploadedConversationImage,
   UsageMetricsData,
   UsageRange,
   WebhookPlatform,
@@ -551,14 +553,24 @@ export class AgyControlEngine {
     options: { fast?: boolean } = {},
   ): Promise<GatewayBootstrapData> {
     if (options.fast) {
-      const [overview, projects, quota, allAccountsQuota, accounts] =
-        await Promise.all([
-          this.localGetOverview(undefined, { fast: true }),
-          this.getProjectsAndSettings(),
-          this.getAccountQuota(false),
-          this.getAllAccountsQuota({ refresh: false }),
-          this.getAccountsSnapshot(false),
-        ]);
+      const paths = await this.getPaths();
+      const [
+        overview,
+        projects,
+        quota,
+        allAccountsQuota,
+        accounts,
+        localSessions,
+        queueCounts,
+      ] = await Promise.all([
+        this.localGetOverview(undefined, { fast: true }),
+        this.getProjectsAndSettings(),
+        this.getAccountQuota(false),
+        this.getAllAccountsQuota({ refresh: false }),
+        this.getAccountsSnapshot(false),
+        listLocalBrainSessions(paths).catch(() => []),
+        getMessageQueueCounts(paths).catch(() => new Map<string, number>()),
+      ]);
 
       return {
         timestamp: new Date().toISOString(),
@@ -569,6 +581,13 @@ export class AgyControlEngine {
         conversations: {
           lsConnected: overview.environment.lsConnected,
           conversations: [],
+          localSessions:
+            queueCounts.size > 0
+              ? localSessions.map((s) => {
+                  const qc = queueCounts.get(s.id);
+                  return qc ? { ...s, queuedCount: qc } : s;
+                })
+              : localSessions,
         },
         accounts,
       };
@@ -641,8 +660,16 @@ export class AgyControlEngine {
     } = {},
   ) {
     const paths = await this.getPaths();
+    const queueCounts = await getMessageQueueCounts(paths);
     if (this.api.isConfigured()) {
-      return listConversations(this.api, paths, options);
+      const live = await listConversations(this.api, paths, options);
+      if (queueCounts.size > 0) {
+        live.conversations = live.conversations.map((c) => {
+          const qc = queueCounts.get(c.id);
+          return qc ? { ...c, queuedCount: qc } : c;
+        });
+      }
+      return live;
     }
     const [fallback, localSessions] = await Promise.all([
       listConversations(this.api, paths, options),
@@ -650,7 +677,89 @@ export class AgyControlEngine {
     ]);
     return {
       ...fallback,
-      localSessions,
+      localSessions:
+        queueCounts.size > 0
+          ? localSessions.map((s) => {
+              const qc = queueCounts.get(s.id);
+              return qc ? { ...s, queuedCount: qc } : s;
+            })
+          : localSessions,
+    };
+  }
+
+  async saveConversationImageAttachment(
+    input: {
+      conversationId: string;
+      fileName?: string;
+      mimeType: string;
+      dataBase64: string;
+    },
+    source = 'mcp',
+  ): Promise<UploadedConversationImage> {
+    const cleanCid = path.basename((input.conversationId || '').trim());
+    if (!cleanCid || !/^[a-zA-Z0-9._-]+$/.test(cleanCid)) {
+      throw new Error('Invalid conversation ID.');
+    }
+
+    const mimeMap: Record<string, string> = {
+      'image/png': 'png',
+      'image/jpeg': 'jpg',
+      'image/jpg': 'jpg',
+      'image/webp': 'webp',
+      'image/gif': 'gif',
+      'image/bmp': 'bmp',
+      'image/avif': 'avif',
+    };
+    const normMime = (input.mimeType || '').split(';')[0].trim().toLowerCase();
+    const ext = mimeMap[normMime];
+    if (!ext) {
+      throw new Error(`Unsupported image MIME type: ${input.mimeType}`);
+    }
+
+    const stripped = (input.dataBase64 || '')
+      .replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '')
+      .replace(/\s+/g, '');
+    if (!stripped) {
+      throw new Error('Empty image payload.');
+    }
+    const buf = Buffer.from(stripped, 'base64');
+    const maxBytes = 10 * 1024 * 1024;
+    if (buf.length === 0 || buf.length > maxBytes) {
+      throw new Error(
+        `Image attachment size must be between 1 B and 10 MB (got ${buf.length} B).`,
+      );
+    }
+
+    const paths = await this.getPaths();
+    const uploadDir = path.join(
+      paths.appDataDir,
+      'brain',
+      cleanCid,
+      '.user_uploaded',
+    );
+    await fs.mkdir(uploadDir, { recursive: true });
+    const rawBase = path
+      .basename(input.fileName || `mobile_${Date.now()}.${ext}`)
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .replace(/\.[^.]+$/, '');
+    const safeName = `${rawBase || 'mobile'}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}.${ext}`;
+    const destPath = path.join(uploadDir, safeName);
+    await fs.writeFile(destPath, buf);
+
+    await this.emitEvent(
+      'conversation.updated',
+      source,
+      `이미지 첨부 업로드: ${safeName}`,
+      { conversationId: cleanCid, filePath: destPath },
+      paths,
+    ).catch(() => undefined);
+
+    return {
+      conversationId: cleanCid,
+      filePath: destPath,
+      fileName: safeName,
+      mimeType: normMime,
+      sizeBytes: buf.length,
     };
   }
 

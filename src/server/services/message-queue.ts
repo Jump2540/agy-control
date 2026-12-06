@@ -133,6 +133,20 @@ export async function listActiveQueueConversationIds(
   return active;
 }
 
+export async function getMessageQueueCounts(
+  paths: AntigravityPaths,
+): Promise<Map<string, number>> {
+  const store = await readStore(paths);
+  const map = new Map<string, number>();
+  for (const [cid, bucket] of Object.entries(store.queues)) {
+    const norm = normalizeQueueBucket(cid, bucket);
+    if (norm.items.length > 0) {
+      map.set(cid, norm.items.length);
+    }
+  }
+  return map;
+}
+
 export async function enqueueConversationMessage(
   paths: AntigravityPaths,
   input: {

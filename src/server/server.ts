@@ -66,7 +66,7 @@ export function createAgyControlServer(options?: {
   const server = new McpServer(
     {
       name: 'agy-control',
-      version: '1.5.6',
+      version: '1.5.7',
     },
     {
       capabilities: {
@@ -585,6 +585,28 @@ export function createAgyControlServer(options?: {
           `Queue updated (${args.action}, ${res.queue.items.length} remaining).`,
           res,
         );
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_upload_conversation_image',
+    {
+      description: 'Upload a base64 image attachment into the conversation .user_uploaded folder',
+      inputSchema: z.object({
+        conversationId: z.string(),
+        fileName: z.string().optional(),
+        mimeType: z.string(),
+        dataBase64: z.string(),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const saved = await engine.saveConversationImageAttachment(args, 'mcp-app');
+        return jsonResult(`Uploaded image ${saved.fileName} (${saved.sizeBytes} bytes)`, saved);
       } catch (err) {
         return errorResult(err);
       }

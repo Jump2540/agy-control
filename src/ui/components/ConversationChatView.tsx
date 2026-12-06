@@ -22,6 +22,7 @@ import {
   FileDiff,
   FileText,
   Image as ImageIcon,
+  ImagePlus,
   ListPlus,
   ListTree,
   Loader2,
@@ -51,9 +52,11 @@ import type {
   MessageQueueManageAction,
   QueuedConversationMessage,
   SendConversationMessageResult,
+  UploadedConversationImage,
 } from '../../shared/types.js';
 import {
   type AppOrBridge,
+  blobToDataUrl,
   callTool,
   formatRelativeTime,
   openFileInAuxPane,
@@ -500,8 +503,15 @@ export function ConversationChatView({
     loadTurnVotes(conversationId),
   );
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [chatQuery, setChatQuery] = useState('');
 
   const [draft, setDraft] = useState('');
+  const [pendingUploads, setPendingUploads] = useState<
+    Array<UploadedConversationImage & { previewUrl: string }>
+  >([]);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [modelTier, setModelTier] = useState('flash');
   const [composerMode, setComposerMode] = useState<ComposerMode>('agent');
   const [sending, setSending] = useState(false);
@@ -545,9 +555,17 @@ export function ConversationChatView({
   const messagesRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const viewMenuRef = useRef<HTMLDivElement | null>(null);
   const fetchSeqRef = useRef(0);
   const lastTranscriptSigRef = useRef('');
+  const isNearBottomRef = useRef(true);
+  const prevLastTurnStepRef = useRef<number | null>(null);
+  const pendingPrependScrollRef = useRef<{
+    prevScrollHeight: number;
+    prevScrollTop: number;
+  } | null>(null);
 
   const updatePref = useCallback(
     <K extends keyof ChatViewPrefs>(key: K, value: ChatViewPrefs[K]) => {
@@ -620,6 +638,18 @@ export function ConversationChatView({
     setVotes(loadTurnVotes(conversationId));
     setQueueState(cached?.messageQueue ?? null);
     setShowScrollBottom(false);
+    setUnreadCount(0);
+    setSearchOpen(false);
+    setChatQuery('');
+    setPendingUploads((prev) => {
+      prev.forEach((u) => {
+        if (u.previewUrl.startsWith('blob:')) URL.revokeObjectURL(u.previewUrl);
+      });
+      return [];
+    });
+    isNearBottomRef.current = true;
+    prevLastTurnStepRef.current = null;
+    pendingPrependScrollRef.current = null;
     // If cached snapshot exists, hydrate silently in background without flash of skeleton!
     void loadTranscript(Boolean(cached), initialLim);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -686,10 +716,37 @@ export function ConversationChatView({
     };
   }, [viewMenuOpen]);
 
-  const turnCount = transcript?.turns.length ?? 0;
+  const turnsList = transcript?.turns ?? [];
+  const turnCount = turnsList.length;
+  const latestTurn = turnsList[turnCount - 1];
+  const lastTurnStep = latestTurn?.stepIndex ?? null;
+  const lastTurnTextLen = latestTurn?.text?.length ?? 0;
+
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [turnCount]);
+    const el = messagesRef.current;
+    if (pendingPrependScrollRef.current && el) {
+      const { prevScrollHeight, prevScrollTop } = pendingPrependScrollRef.current;
+      pendingPrependScrollRef.current = null;
+      const delta = el.scrollHeight - prevScrollHeight;
+      el.scrollTop = Math.max(0, prevScrollTop + delta);
+      return;
+    }
+
+    const prevStep = prevLastTurnStepRef.current;
+    prevLastTurnStepRef.current = lastTurnStep;
+
+    if (prevStep === null || isNearBottomRef.current) {
+      bottomRef.current?.scrollIntoView({
+        behavior: prevStep === null ? 'auto' : 'smooth',
+      });
+      setUnreadCount(0);
+      return;
+    }
+
+    if (lastTurnStep !== null && lastTurnStep > prevStep) {
+      setUnreadCount((c) => c + 1);
+    }
+  }, [turnCount, lastTurnStep, lastTurnTextLen]);
 
   useEffect(() => {
     const syncNow = () => {
@@ -741,7 +798,12 @@ export function ConversationChatView({
     const el = messagesRef.current;
     if (!el) return;
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distFromBottom <= 140;
+    isNearBottomRef.current = nearBottom;
     setShowScrollBottom(distFromBottom > 180);
+    if (nearBottom) {
+      setUnreadCount(0);
+    }
   }
 
   function handleVote(stepIndex: number, nextVote: TurnVote) {
@@ -802,15 +864,95 @@ export function ConversationChatView({
   const queueItems = queueState?.items ?? [];
   const queuePaused = Boolean(queueState?.paused);
 
+  async function handleAttachImageFiles(fileList: FileList | File[] | null) {
+    if (!fileList || fileList.length === 0 || uploadingImage) return;
+    const files = Array.from(fileList).filter((f) =>
+      f.type.startsWith('image/'),
+    );
+    if (files.length === 0) {
+      onToast('error', '이미지 파일(PNG/JPG/WebP/GIF)만 첨부할 수 있습니다.');
+      return;
+    }
+
+    setUploadingImage(true);
+    let added = 0;
+    try {
+      for (const file of files.slice(0, 4)) {
+        if (file.size > 10 * 1024 * 1024) {
+          onToast('error', `${file.name}: 10 MB 이하 이미지만 첨부 가능합니다.`);
+          continue;
+        }
+        const dataUrl = await blobToDataUrl(file);
+        const saved = await callTool<UploadedConversationImage>(
+          app,
+          'app_upload_conversation_image',
+          {
+            conversationId,
+            fileName: file.name || `paste_${Date.now()}.png`,
+            mimeType: file.type || 'image/png',
+            dataBase64: dataUrl,
+          },
+        );
+        const previewUrl = URL.createObjectURL(file);
+        setPendingUploads((prev) => [...prev, { ...saved, previewUrl }]);
+        added += 1;
+      }
+      if (added > 0) {
+        triggerHaptic('success');
+        onToast('success', `이미지 ${added}장을 첨부했습니다.`);
+      }
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setUploadingImage(false);
+    }
+  }
+
+  function removePendingUpload(filePath: string) {
+    setPendingUploads((prev) => {
+      const target = prev.find((u) => u.filePath === filePath);
+      if (target?.previewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(target.previewUrl);
+      }
+      return prev.filter((u) => u.filePath !== filePath);
+    });
+  }
+
+  function composePayloadWithUploads(
+    rawText: string,
+    includeAttachments: boolean,
+  ): { payload: string; displayText: string } {
+    const cleanText = rawText.trim();
+    if (!includeAttachments || pendingUploads.length === 0) {
+      return {
+        payload: buildPrefixedMessage(cleanText, composerMode),
+        displayText: cleanText,
+      };
+    }
+    const attachLines = pendingUploads
+      .map((u) => `- ${u.filePath}`)
+      .join('\n');
+    const attachNote = `[모바일 첨부 이미지 ${pendingUploads.length}건 — read_file로 확인해 주세요]\n${attachLines}`;
+    const body = cleanText ? `${cleanText}\n\n${attachNote}` : attachNote;
+    const displayText = cleanText
+      ? `${cleanText} (이미지 ${pendingUploads.length}장 첨부)`
+      : `이미지 ${pendingUploads.length}장 첨부`;
+    return {
+      payload: buildPrefixedMessage(body, composerMode),
+      displayText,
+    };
+  }
+
   async function enqueueMessage(overridePrompt?: string) {
     const rawInput = overridePrompt !== undefined ? overridePrompt : draft;
     const trimmed = rawInput.trim();
-    if (!trimmed || queueBusy) return;
+    const attachNow = overridePrompt === undefined && pendingUploads.length > 0;
+    if ((!trimmed && !attachNow) || queueBusy) return;
 
-    const messagePayload =
+    const { payload: messagePayload, displayText } =
       overridePrompt !== undefined
-        ? trimmed
-        : buildPrefixedMessage(trimmed, composerMode);
+        ? { payload: trimmed, displayText: trimmed }
+        : composePayloadWithUploads(trimmed, true);
 
     triggerHaptic('light');
     try {
@@ -829,6 +971,12 @@ export function ConversationChatView({
       setQueueExpanded(true);
       if (overridePrompt === undefined) {
         setDraft('');
+        setPendingUploads((prev) => {
+          prev.forEach((u) => {
+            if (u.previewUrl.startsWith('blob:')) URL.revokeObjectURL(u.previewUrl);
+          });
+          return [];
+        });
       }
       onToast(
         'success',
@@ -904,7 +1052,11 @@ export function ConversationChatView({
           ? crossProjectPrompt
           : draft;
     const trimmed = rawInput.trim();
-    if (!trimmed) return;
+    const attachNow =
+      overridePrompt === undefined &&
+      !allowContinueFallback &&
+      pendingUploads.length > 0;
+    if (!trimmed && !attachNow) return;
 
     const shouldAutoQueue =
       !forceImmediate &&
@@ -916,10 +1068,12 @@ export function ConversationChatView({
     }
     if (sending) return;
 
-    const messagePayload =
+    const { payload: messagePayload } =
       overridePrompt !== undefined
-        ? trimmed
-        : buildPrefixedMessage(trimmed, composerMode);
+        ? { payload: trimmed }
+        : allowContinueFallback && crossProjectPrompt
+          ? { payload: trimmed }
+          : composePayloadWithUploads(trimmed, true);
 
     triggerHaptic('medium');
     try {
@@ -951,6 +1105,12 @@ export function ConversationChatView({
       setCrossProjectPrompt(null);
       if (overridePrompt === undefined) {
         setDraft('');
+        setPendingUploads((prev) => {
+          prev.forEach((u) => {
+            if (u.previewUrl.startsWith('blob:')) URL.revokeObjectURL(u.previewUrl);
+          });
+          return [];
+        });
       }
 
       if (res.mode === 'continued_conversation' && res.newConversationId) {
@@ -983,6 +1143,24 @@ export function ConversationChatView({
       }),
     [transcript?.turns, prefs.showTools, prefs.adaptiveGrouping],
   );
+
+  const visibleDisplayTurns = useMemo(() => {
+    const q = chatQuery.trim().toLowerCase();
+    if (!q) return displayTurns;
+    return displayTurns.filter((dt) => {
+      if ((dt.turn.text || '').toLowerCase().includes(q)) return true;
+      if (dt.mergedThinking.some((t) => t.toLowerCase().includes(q))) return true;
+      if (dt.mergedNotes.some((n) => n.text.toLowerCase().includes(q))) return true;
+      return dt.mergedToolCalls.some((tc) => {
+        if (tc.name.toLowerCase().includes(q)) return true;
+        try {
+          return JSON.stringify(tc.args || '').toLowerCase().includes(q);
+        } catch {
+          return false;
+        }
+      });
+    });
+  }, [displayTurns, chatQuery]);
 
   const lastAssistantDisplayIdx = useMemo(() => {
     for (let i = displayTurns.length - 1; i >= 0; i -= 1) {
@@ -1461,6 +1639,27 @@ export function ConversationChatView({
           </div>
           <button
             type="button"
+            className={`icon-btn ${searchOpen ? 'pill-info' : ''}`}
+            onClick={() => {
+              triggerHaptic('light');
+              setSearchOpen((prev) => {
+                const next = !prev;
+                if (next) {
+                  window.setTimeout(() => searchInputRef.current?.focus(), 40);
+                } else {
+                  setChatQuery('');
+                }
+                return next;
+              });
+            }}
+            title="대화 내 검색"
+            aria-label="대화 내 검색"
+            aria-pressed={searchOpen}
+          >
+            <Search size={16} />
+          </button>
+          <button
+            type="button"
             className="icon-btn"
             onClick={() => void loadTranscript(false)}
             disabled={loading}
@@ -1482,6 +1681,43 @@ export function ConversationChatView({
           )}
         </div>
       </header>
+
+      {searchOpen && (
+        <div className="v6-chat-search-bar" role="search" aria-label="대화 내 검색">
+          <Search size={14} className="muted" aria-hidden="true" />
+          <input
+            ref={searchInputRef}
+            type="search"
+            className="v6-chat-search-input"
+            placeholder="메시지 · 코드 · 도구 호출 검색..."
+            value={chatQuery}
+            onChange={(e) => setChatQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setChatQuery('');
+                setSearchOpen(false);
+              }
+            }}
+          />
+          {chatQuery.trim() && (
+            <span className="pill mono" style={{ fontSize: 11 }}>
+              {visibleDisplayTurns.length}/{displayTurns.length}턴
+            </span>
+          )}
+          <button
+            type="button"
+            className="icon-btn icon-btn-xs"
+            title="검색 닫기"
+            aria-label="검색 닫기"
+            onClick={() => {
+              setChatQuery('');
+              setSearchOpen(false);
+            }}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       <div className="chat-messages-stage">
         <div
@@ -1535,6 +1771,13 @@ export function ConversationChatView({
                     type="button"
                     className="v6-load-more-btn"
                     onClick={() => {
+                      const el = messagesRef.current;
+                      if (el) {
+                        pendingPrependScrollRef.current = {
+                          prevScrollHeight: el.scrollHeight,
+                          prevScrollTop: el.scrollTop,
+                        };
+                      }
                       const nextLimit = Math.min(240, turnLimit + 60);
                       setTurnLimit(nextLimit);
                       void loadTranscript(true, nextLimit);
@@ -1546,7 +1789,14 @@ export function ConversationChatView({
                   </button>
                 </div>
               )}
-            {displayTurns.map((dt, dtIdx) => {
+            {visibleDisplayTurns.length === 0 && chatQuery.trim() ? (
+              <div className="chat-card" style={{ maxWidth: 480, margin: '12px auto' }}>
+                <div className="muted" style={{ fontSize: 13 }}>
+                  "{chatQuery.trim()}"에 해당하는 대화 내용이 없습니다.
+                </div>
+              </div>
+            ) : (
+              visibleDisplayTurns.map((dt) => {
             const {
               turn,
               mergedThinking,
@@ -1560,7 +1810,10 @@ export function ConversationChatView({
             const toolsOpen = Boolean(expandedTools[turn.stepIndex]);
             const isRaw = Boolean(rawTurns[turn.stepIndex]);
             const vote = votes[turn.stepIndex];
-            const isLatestAssistant = dtIdx === lastAssistantDisplayIdx;
+            const isLatestAssistant =
+              lastAssistantDisplayIdx >= 0 &&
+              dt === displayTurns[lastAssistantDisplayIdx] &&
+              !chatQuery.trim();
 
             if (isUser) {
               const userLightboxItems: LightboxItem[] = mergedMedia.map((m) => ({
@@ -1970,7 +2223,8 @@ export function ConversationChatView({
                 )}
               </article>
             );
-          })}
+          })
+            )}
           </>
         )}
 
@@ -2009,11 +2263,14 @@ export function ConversationChatView({
               title="맨 아래로 이동"
               onClick={() => {
                 triggerHaptic('light');
+                setUnreadCount(0);
                 bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
               }}
             >
               <ArrowDown size={15} />
-              <span>최신 답변</span>
+              <span>
+                {unreadCount > 0 ? `새 메시지 ${unreadCount}개 · 최신으로` : '최신 답변'}
+              </span>
             </button>
           </div>
         )}
@@ -2235,6 +2492,39 @@ export function ConversationChatView({
           }}
           className="chatgpt-pill-box"
         >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              void handleAttachImageFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+          {pendingUploads.length > 0 && (
+            <div className="v6-staged-uploads" aria-label="첨부된 이미지">
+              {pendingUploads.map((up) => (
+                <div key={up.filePath} className="v6-staged-chip">
+                  <img
+                    src={up.previewUrl}
+                    alt={up.fileName}
+                    className="v6-staged-thumb"
+                  />
+                  <span className="v6-staged-name mono">{up.fileName}</span>
+                  <button
+                    type="button"
+                    className="v6-staged-rm"
+                    aria-label={`${up.fileName} 첨부 취소`}
+                    onClick={() => removePendingUpload(up.filePath)}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           <textarea
             ref={textareaRef}
             rows={1}
@@ -2244,10 +2534,26 @@ export function ConversationChatView({
                 ? 'LS 오프라인 — 입력하면 대기열에 저장됩니다'
                 : isRunning || queueItems.length > 0
                   ? '응답 중에도 다음 메시지를 대기열에 추가할 수 있습니다'
-                  : '무엇이든 물어보세요'
+                  : '무엇이든 물어보세요 (이미지 붙여넣기 가능)'
             }
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onPaste={(e) => {
+              const items = e.clipboardData?.items;
+              if (!items) return;
+              const pastedImages: File[] = [];
+              for (let idx = 0; idx < items.length; idx += 1) {
+                const it = items[idx];
+                if (it.kind === 'file' && it.type.startsWith('image/')) {
+                  const file = it.getAsFile();
+                  if (file) pastedImages.push(file);
+                }
+              }
+              if (pastedImages.length > 0) {
+                e.preventDefault();
+                void handleAttachImageFiles(pastedImages);
+              }
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
@@ -2257,6 +2563,20 @@ export function ConversationChatView({
           />
           <div className="chatgpt-pill-actions">
             <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="v6-attach-img-btn"
+                disabled={uploadingImage}
+                title="사진·스크린샷 첨부"
+                aria-label="이미지 첨부"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                {uploadingImage ? (
+                  <Loader2 size={14} className="spin" />
+                ) : (
+                  <ImagePlus size={15} />
+                )}
+              </button>
               <select
                 className="pill mono v6-composer-select"
                 value={modelTier}
@@ -2293,7 +2613,7 @@ export function ConversationChatView({
                 <button
                   type="button"
                   className="v6-queue-add-pill"
-                  disabled={!draft.trim() || queueBusy}
+                  disabled={(!draft.trim() && pendingUploads.length === 0) || queueBusy || uploadingImage}
                   title="지금 바로 보내지 않고 대기열에 예약"
                   aria-label="대기열에 예약"
                   onClick={() => void enqueueMessage()}
@@ -2309,7 +2629,7 @@ export function ConversationChatView({
                     ? 'is-queue-mode'
                     : ''
                 }`}
-                disabled={!draft.trim() || queueBusy}
+                disabled={(!draft.trim() && pendingUploads.length === 0) || queueBusy || uploadingImage}
                 title={
                   !lsConnected || isRunning || queueItems.length > 0
                     ? '대기열에 추가'

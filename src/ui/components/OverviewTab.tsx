@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowRightLeft,
@@ -20,6 +20,7 @@ import type {
   AccountQuotaData,
   AccountsSystemSnapshot,
   ConversationItem,
+  LocalSessionSummary,
   SystemOverview,
   TabId,
 } from '../../shared/types.js';
@@ -37,6 +38,7 @@ export function OverviewTab({
   quota,
   accounts,
   conversations,
+  localSessions,
   loading,
   canMessage,
   standalone,
@@ -49,6 +51,7 @@ export function OverviewTab({
   quota?: AccountQuotaData | null;
   accounts?: AccountsSystemSnapshot | null;
   conversations?: ConversationItem[];
+  localSessions?: LocalSessionSummary[];
   loading: boolean;
   canMessage: boolean;
   standalone?: boolean;
@@ -71,14 +74,52 @@ export function OverviewTab({
       storage.sidecarDataSizeBytes +
       storage.scratchSizeBytes
     : 0;
+  const mergedConversations = useMemo<ConversationItem[]>(() => {
+    const out: ConversationItem[] = [...(conversations ?? [])];
+    const seen = new Set(out.map((c) => c.id));
+    for (const s of localSessions ?? []) {
+      if (seen.has(s.id)) continue;
+      seen.add(s.id);
+      out.push({
+        id: s.id,
+        title: s.liveTask?.focus || `로컬 세션 ${s.id.slice(0, 8)}`,
+        summary:
+          s.artifactFiles.length > 0
+            ? `아티팩트 ${s.artifactFiles.length}개`
+            : '로컬 대화 기록',
+        runState: s.liveTask?.steps.some((st) => st.status === 'in_progress')
+          ? 'RUN_STATE_RUNNING'
+          : 'RUN_STATE_IDLE',
+        createTime: s.updatedAt,
+        updateTime: s.updatedAt,
+        projectId: '',
+        projectName: null,
+        environmentId: '',
+        parentConversationId: '',
+        rootConversationId: '',
+        tags: [],
+        archived: false,
+        pinned: false,
+        starred: false,
+        conversationGroupId: '',
+        artifactFiles: s.artifactFiles,
+        queuedCount: s.queuedCount,
+        liveTask: s.liveTask ?? undefined,
+        runtimeId: s.runtimeId,
+        accountId: s.accountId,
+      });
+    }
+    return out;
+  }, [conversations, localSessions]);
+
   const activeTaskConv =
-    conversations?.find(
+    mergedConversations.find(
       (c) =>
         c.runState === 'RUN_STATE_RUNNING' &&
         c.liveTask &&
         (c.liveTask.steps.length > 0 || Boolean(c.liveTask.focus)),
     ) ??
-    conversations?.find(
+    mergedConversations.find(
       (c) =>
         c.liveTask &&
         c.liveTask.steps.some(
@@ -237,6 +278,70 @@ export function OverviewTab({
               liveTask={activeTaskConv.liveTask}
               isRunning={activeTaskConv.runState === 'RUN_STATE_RUNNING'}
             />
+          </div>
+        )}
+
+        {/* Quick-Resume Strip for Active / Recent Conversations */}
+        {mergedConversations.length > 0 && (
+          <div className="v6-home-recent">
+            <div className="v6-home-recent-head">
+              <span>최근 · 진행 중 대화</span>
+              <button
+                type="button"
+                className="v6-home-recent-all"
+                onClick={() => onNavigate('conversations')}
+              >
+                전체 보기
+              </button>
+            </div>
+            <div className="v6-home-recent-list">
+              {[...mergedConversations]
+                .filter((c) => !c.archived)
+                .sort((a, b) => {
+                  const aHot =
+                    a.runState === 'RUN_STATE_RUNNING' || (a.queuedCount ?? 0) > 0
+                      ? 1
+                      : 0;
+                  const bHot =
+                    b.runState === 'RUN_STATE_RUNNING' || (b.queuedCount ?? 0) > 0
+                      ? 1
+                      : 0;
+                  if (aHot !== bHot) return bHot - aHot;
+                  return (b.updateTime || '').localeCompare(a.updateTime || '');
+                })
+                .slice(0, 3)
+                .map((conv) => (
+                  <button
+                    key={conv.id}
+                    type="button"
+                    className="v6-home-recent-row"
+                    onClick={() => onOpenConversation?.(conv)}
+                  >
+                    <span
+                      className={`v6-home-recent-dot ${
+                        conv.runState === 'RUN_STATE_RUNNING' ? 'is-running' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span className="v6-home-recent-title">
+                      {conv.title || conv.summary || `${conv.id.slice(0, 10)}…`}
+                    </span>
+                    <span className="v6-home-recent-badges">
+                      {conv.runState === 'RUN_STATE_RUNNING' && (
+                        <span className="pill pill-success">실행 중</span>
+                      )}
+                      {conv.queuedCount && conv.queuedCount > 0 ? (
+                        <span className="pill pill-info">대기 {conv.queuedCount}</span>
+                      ) : null}
+                      {conv.projectName && (
+                        <span className="muted mono" style={{ fontSize: 10.5 }}>
+                          {conv.projectName}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                ))}
+            </div>
           </div>
         )}
 

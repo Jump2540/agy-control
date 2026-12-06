@@ -1789,6 +1789,13 @@ function DashboardWorkspace({
         setQuotaBadge(boot.quota);
         setAllAccountsQuota(boot.allAccountsQuota);
         setAccountsData(boot.accounts);
+        if (
+          boot.conversations &&
+          (boot.conversations.conversations.length > 0 ||
+            (boot.conversations.localSessions?.length ?? 0) > 0)
+        ) {
+          setConversationsData(boot.conversations);
+        }
         accountsSyncedAtRef.current = Date.now();
         if (gatewayUrl) {
           writeCachedBootstrap(gatewayUrl, {
@@ -2557,6 +2564,7 @@ function DashboardWorkspace({
                 quota={quotaBadge}
                 accounts={accountsData}
                 conversations={conversationsData?.conversations}
+                localSessions={conversationsData?.localSessions}
                 loading={Boolean(loadingTab.overview)}
                 canMessage={canMessage}
                 standalone={standalone}
@@ -2617,6 +2625,7 @@ function DashboardWorkspace({
                   canMessage={canMessage}
                   canUpdateContext={canUpdateContext}
                   selectedChat={selectedChat}
+                  sseConnected={sseConnected}
                   lastSseEvent={lastSseEvent}
                   onSelectChat={setSelectedChat}
                   onReload={(inc) => void loadConversations(inc)}

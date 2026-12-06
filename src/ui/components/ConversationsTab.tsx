@@ -308,6 +308,9 @@ export function ConversationsTab({
                     </div>
                   </div>
                   <div className="row" style={{ fontSize: 11, gap: 6, flexWrap: 'wrap' }}>
+                    {s.queuedCount && s.queuedCount > 0 ? (
+                      <span className="pill pill-info">대기열 {s.queuedCount}</span>
+                    ) : null}
                     {s.artifactFiles.length === 0 ? (
                       <span className="muted">저장된 아티팩트 없음</span>
                     ) : (
@@ -514,6 +517,11 @@ export function ConversationsTab({
                             아티팩트 {conv.artifactFiles.length}
                           </span>
                         )}
+                        {conv.queuedCount && conv.queuedCount > 0 ? (
+                          <span className="pill pill-info">
+                            대기열 {conv.queuedCount}
+                          </span>
+                        ) : null}
                       </div>
 
                       <div className="conv-icon-actions">

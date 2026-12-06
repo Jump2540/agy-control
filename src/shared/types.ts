@@ -203,6 +203,7 @@ export interface ConversationItem {
   starred: boolean;
   conversationGroupId: string;
   artifactFiles: string[];
+  queuedCount?: number;
   liveTask?: ConversationLiveTask | null;
   runtimeId?: string;
   accountId?: string;
@@ -212,9 +213,18 @@ export interface LocalSessionSummary {
   id: string;
   updatedAt: string;
   artifactFiles: string[];
+  queuedCount?: number;
   liveTask?: ConversationLiveTask | null;
   runtimeId?: string;
   accountId?: string;
+}
+
+export interface UploadedConversationImage {
+  conversationId: string;
+  filePath: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
 }
 
 export interface ConversationListResult {

@@ -1716,6 +1716,9 @@ test('Durable conversation message queue supports enqueue, reorder, edit, pause/
     assert.equal(txJson.messageQueue?.items.length, 1);
     assert.equal(txJson.messageQueue?.items[0].message, '첫 번째 후속 작업');
 
+    // Keep conversation busy so remaining queue item stays queued during watcher & listing checks
+    mockRunState = 'RUN_STATE_RUNNING';
+
     // 4b. Brain activity watcher detects disk transcript update and pushes live SSE conversation.updated
     await engine.startBrainActivityWatcher();
     const seenUpdated = new Promise<boolean>((resolve) => {
@@ -1745,6 +1748,105 @@ test('Durable conversation message queue supports enqueue, reorder, edit, pause/
       'utf8',
     );
     assert.equal(await seenUpdated, true);
+
+    // 4c. Bootstrap snapshot & conversation listing include persisted queuedCount badge count
+    const bootRes = await fetch(`${gw.baseUrl}/api/v1/bootstrap?fast=1`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(bootRes.status, 200);
+    const bootJson = (await bootRes.json()) as {
+      conversations?: {
+        localSessions?: Array<{ id: string; queuedCount?: number }>;
+      };
+    };
+    assert.equal(
+      bootJson.conversations?.localSessions?.find((s) => s.id === cid)?.queuedCount,
+      1,
+    );
+
+    const prevConfigured = engine.api.isConfigured;
+    engine.api.isConfigured = () => false;
+    try {
+      const listRes = await fetch(`${gw.baseUrl}/api/v1/conversations`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(listRes.status, 200);
+      const listJson = (await listRes.json()) as {
+        localSessions?: Array<{ id: string; queuedCount?: number }>;
+      };
+      const matchedSession = listJson.localSessions?.find(
+        (s) => s.id === cid,
+      );
+      assert.equal(matchedSession?.queuedCount, 1);
+    } finally {
+      engine.api.isConfigured = prevConfigured;
+    }
+
+    // 4d. Mobile image attachment upload endpoint saves image and rejects unsupported MIME
+    const seenAttachUpdated = new Promise<boolean>((resolve) => {
+      const unsub = engine.onEvent((ev) => {
+        if (
+          ev.type === 'conversation.updated' &&
+          ev.payload?.conversationId === cid &&
+          ev.source === 'rest-api'
+        ) {
+          unsub();
+          resolve(true);
+        }
+      });
+      setTimeout(() => {
+        unsub();
+        resolve(false);
+      }, 2000);
+    });
+    const pngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEklEQVR42mP8z4AD/P//nwEOAA0vAf7V2hJmAAAAAElFTkSuQmCC';
+    const upRes = await fetch(
+      `${gw.baseUrl}/api/v1/conversations/${cid}/attachments`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          fileName: 'mobile_shot.png',
+          mimeType: 'image/png',
+          dataBase64: pngBase64,
+        }),
+      },
+    );
+    assert.equal(upRes.status, 201);
+    const upJson = (await upRes.json()) as {
+      conversationId: string;
+      filePath: string;
+      fileName: string;
+      mimeType: string;
+      sizeBytes: number;
+    };
+    assert.equal(upJson.conversationId, cid);
+    assert.equal(upJson.mimeType, 'image/png');
+    assert.ok(upJson.filePath.includes('.user_uploaded'));
+    const diskBuf = await fs.readFile(upJson.filePath);
+    assert.equal(diskBuf.length, upJson.sizeBytes);
+    assert.equal(await seenAttachUpdated, true);
+
+    const badUpRes = await fetch(
+      `${gw.baseUrl}/api/v1/conversations/${cid}/attachments`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          fileName: 'bad.exe',
+          mimeType: 'application/x-msdownload',
+          dataBase64: 'AAAA',
+        }),
+      },
+    );
+    assert.equal(badUpRes.ok, false);
 
     // 5. Delete remaining item
     const delRes = await fetch(

@@ -17,6 +17,7 @@ import android.util.Base64;
 import android.view.HapticFeedbackConstants;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -26,6 +27,8 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.FileProvider;
@@ -63,6 +66,8 @@ public class MainActivity extends AppCompatActivity {
     private volatile boolean lastNetworkAvailable = true;
     private volatile String lastNetworkTransport = "unknown";
     private volatile String pendingDeepLinkUri = null;
+    private ValueCallback<Uri[]> filePathCallback = null;
+    private ActivityResultLauncher<Intent> fileChooserLauncher = null;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -106,7 +111,48 @@ public class MainActivity extends AppCompatActivity {
         webView.setHapticFeedbackEnabled(true);
 
         webView.addJavascriptInterface(new AgyUpdaterBridge(), "AgyAndroid");
-        webView.setWebChromeClient(new WebChromeClient());
+        fileChooserLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    if (filePathCallback == null) return;
+                    Uri[] uris = null;
+                    if (result.getResultCode() == RESULT_OK && result.getData() != null) {
+                        Intent data = result.getData();
+                        if (data.getClipData() != null) {
+                            int count = data.getClipData().getItemCount();
+                            uris = new Uri[count];
+                            for (int i = 0; i < count; i++) {
+                                uris[i] = data.getClipData().getItemAt(i).getUri();
+                            }
+                        } else if (data.getData() != null) {
+                            uris = new Uri[]{ data.getData() };
+                        }
+                    }
+                    filePathCallback.onReceiveValue(uris);
+                    filePathCallback = null;
+                }
+        );
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(
+                    WebView view,
+                    ValueCallback<Uri[]> callback,
+                    FileChooserParams params
+            ) {
+                if (filePathCallback != null) {
+                    filePathCallback.onReceiveValue(null);
+                }
+                filePathCallback = callback;
+                try {
+                    Intent chooser = params.createIntent();
+                    fileChooserLauncher.launch(chooser);
+                    return true;
+                } catch (Exception err) {
+                    filePathCallback = null;
+                    return false;
+                }
+            }
+        });
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(
