@@ -2583,10 +2583,10 @@ export function ConversationChatView({
             className="chatgpt-pill-textarea"
             placeholder={
               !lsConnected
-                ? 'LS 오프라인 — 입력하면 대기열에 저장됩니다'
+                ? 'LS 오프라인 — 입력 시 대기열 저장'
                 : isRunning || queueItems.length > 0
-                  ? '응답 중에도 다음 메시지를 대기열에 추가할 수 있습니다'
-                  : '무엇이든 물어보세요 (이미지 붙여넣기 가능)'
+                  ? '응답 중에도 대기열에 추가할 수 있습니다'
+                  : '무엇이든 물어보세요 (이미지 첨부 가능)'
             }
             value={draft}
             onChange={(e) => setDraft(e.target.value)}

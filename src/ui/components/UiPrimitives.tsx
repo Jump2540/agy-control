@@ -547,6 +547,7 @@ export function SegmentedControl<T extends string>({
   onChange,
   options,
   size = 'md',
+  fullWidth = false,
 }: {
   value: T;
   onChange: (next: T) => void;
@@ -557,9 +558,13 @@ export function SegmentedControl<T extends string>({
     icon?: React.ReactNode;
   }>;
   size?: 'sm' | 'md';
+  fullWidth?: boolean;
 }) {
   return (
-    <div className={`seg-control ${size === 'sm' ? 'seg-sm' : ''}`} role="tablist">
+    <div
+      className={`seg-control ${size === 'sm' ? 'seg-sm' : ''} ${fullWidth ? 'seg-full' : ''}`}
+      role="tablist"
+    >
       {options.map((opt) => {
         const active = opt.id === value;
         return (

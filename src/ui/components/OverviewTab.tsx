@@ -261,18 +261,6 @@ export function OverviewTab({
               <span className="teco-hero-code mono">
                 {activeTaskConv ? '01 / ACTIVE' : '02 / READY'}
               </span>
-              <button
-                type="button"
-                className="teco-hero-pill-btn"
-                onClick={() =>
-                  activeTaskConv
-                    ? onOpenConversation?.(activeTaskConv)
-                    : onNavigate('usage')
-                }
-              >
-                <span>{activeTaskConv ? '대화 보기' : '잔여량 보기'}</span>
-                <ChevronRight size={12} />
-              </button>
             </div>
           </div>
 
@@ -398,7 +386,7 @@ export function OverviewTab({
             <div className="teco-spec-right">
               <button
                 type="button"
-                className="teco-spec-link mono"
+                className="teco-spec-link tabular"
                 onClick={() => onNavigate('conversations')}
               >
                 {activeConvsCount}건 <ChevronRight size={13} />
@@ -427,7 +415,7 @@ export function OverviewTab({
               <span className="teco-spec-title">워크스페이스 · 리소스 상태</span>
               <button
                 type="button"
-                className="teco-spec-link mono"
+                className="teco-spec-link tabular"
                 onClick={() => setShowSystemDetails((s) => !s)}
               >
                 {counts?.projects ?? 0} 프로젝트 <ChevronRight size={13} />
@@ -471,7 +459,7 @@ export function OverviewTab({
             <div className="chatgpt-status-strip">
               <button
                 type="button"
-                className={`pill mono ${
+                className={`pill tabular ${
                   authExpired
                     ? 'pill-danger'
                     : hasAuth
@@ -481,14 +469,14 @@ export function OverviewTab({
                 style={{
                   cursor: 'pointer',
                   maxWidth: '100%',
-                  padding: '3px 10px 3px 5px',
+                  padding: '2px 8px 2px 4px',
                 }}
                 onClick={() => onNavigate('accounts')}
                 title="Chrome 반자동 계정 전환 열기"
               >
-                <AccountAvatar name={activeEmail || 'AG'} size={18} />
+                <AccountAvatar name={activeEmail || 'AG'} size={16} />
                 <span className="nav-title-ellipsis">
-                  {activeEmail ?? '계정 미연결'}
+                  {activeEmail ?? '미연결'}
                 </span>
               </button>
 
@@ -496,23 +484,24 @@ export function OverviewTab({
                 <button
                   key={b.id}
                   type="button"
-                  className="pill pill-info mono"
+                  className="pill pill-info tabular"
                   style={{ cursor: 'pointer' }}
                   onClick={() => onNavigate('usage')}
                   title={`${formatQuotaWindowLabel(b)} ${b.remainingPercent}% (${formatQuotaCountdown(b.resetTime)})`}
                 >
-                  {formatQuotaWindowLabel(b)} {Math.round(b.remainingPercent)}% ·{' '}
+                  {formatQuotaWindowLabel(b).replace('5시간 한도', '5h').replace('주간 한도', '주간')}{' '}
+                  {Math.round(b.remainingPercent)}% ·{' '}
                   {formatQuotaCountdown(b.resetTime).replace(/\s*후\s*리셋$/, '')}
                 </button>
               ))}
 
               <button
                 type="button"
-                className="pill"
+                className="pill tabular"
                 style={{ cursor: 'pointer' }}
                 onClick={() => onNavigate('conversations')}
               >
-                대화 {activeConvsCount} (실행 {runningCount})
+                대화 {activeConvsCount}·실행 {runningCount}
               </button>
 
               <button
@@ -776,7 +765,7 @@ export function OverviewTab({
             ref={textareaRef}
             rows={1}
             className="chatgpt-pill-textarea"
-            placeholder="Antigravity에게 새 작업이나 질문을 보내세요..."
+            placeholder="새 에이전트 작업이나 질문 입력..."
             disabled={submitting}
             value={prompt}
             onChange={(e) => {

@@ -374,7 +374,7 @@ const unsubscribe = agy.subscribeEvents((ev) => {
               {isNativeAndroidNotifications() && (
                 <button
                   type="button"
-                  className="btn btn-sm btn-ghost"
+                  className="btn btn-sm"
                   onClick={() => {
                     if (!openOsNotificationSettings()) {
                       onToast('info', 'Android 알림 설정에서만 열 수 있습니다.');

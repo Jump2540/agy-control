@@ -110,8 +110,9 @@ export function UsageTab({
           }
         />
 
-        <div>
+        <div style={{ width: '100%' }}>
           <SegmentedControl
+            fullWidth
             value={viewMode}
             onChange={setViewMode}
             options={[
@@ -152,9 +153,15 @@ export function UsageTab({
 
   if (!data) {
     return (
-      <div className="list-stack" style={{ gap: 12 }}>
-        <div>
+      <div className="list-stack" style={{ gap: 14 }}>
+        <TecoPageHeader
+          kicker="QUOTA HUB · TELEMETRY"
+          title="계정별 남은 할당량"
+          subtitle="현재 활성 세션 쿼터 · 14일 누적 토큰 & 리소스 통계"
+        />
+        <div style={{ width: '100%' }}>
           <SegmentedControl
+            fullWidth
             value={viewMode}
             onChange={setViewMode}
             options={[
@@ -198,35 +205,35 @@ export function UsageTab({
 
   return (
     <div className="list-stack" style={{ gap: 14 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <h1 className="page-title">계정별 남은 할당량</h1>
-          <p className="page-subtitle">
-            현재 활성 세션 쿼터 · 14일 누적 토큰 &amp; 리소스 통계
-          </p>
-        </div>
-        <div className="row">
-          <button
-            className="btn btn-sm"
-            onClick={handleSendSnapshot}
-            title="현재 남은 할당량과 사용량을 Discord/Slack/Webhook으로 발송"
-          >
-            <Send size={12} />
-            웹훅 발송
-          </button>
-          <button
-            className="btn btn-sm"
-            onClick={onReload}
-            disabled={loading}
-          >
-            <RefreshCw size={13} className={loading ? 'spin' : undefined} />
-            새로고침
-          </button>
-        </div>
-      </div>
+      <TecoPageHeader
+        kicker="QUOTA HUB · TELEMETRY"
+        title="계정별 남은 할당량"
+        subtitle="현재 활성 세션 쿼터 · 14일 누적 토큰 & 리소스 통계"
+        actions={
+          <div className="row">
+            <button
+              className="btn btn-sm"
+              onClick={handleSendSnapshot}
+              title="현재 남은 할당량과 사용량을 Discord/Slack/Webhook으로 발송"
+            >
+              <Send size={12} />
+              웹훅 발송
+            </button>
+            <button
+              className="btn btn-sm"
+              onClick={onReload}
+              disabled={loading}
+            >
+              <RefreshCw size={13} className={loading ? 'spin' : undefined} />
+              새로고침
+            </button>
+          </div>
+        }
+      />
 
-      <div>
+      <div style={{ width: '100%' }}>
         <SegmentedControl
+          fullWidth
           value={viewMode}
           onChange={setViewMode}
           options={[

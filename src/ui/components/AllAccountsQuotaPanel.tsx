@@ -494,8 +494,8 @@ export function AllAccountsQuotaPanel({
                       <div className="all-quota-ring-tile">
                         <QuotaRing
                           percent={item.fiveHourRemainingPercent}
-                          size={52}
-                          strokeWidth={5}
+                          size={46}
+                          strokeWidth={4.5}
                           tone={fiveTone}
                         />
                         <div style={{ minWidth: 0, flex: 1 }}>
@@ -523,8 +523,8 @@ export function AllAccountsQuotaPanel({
                       <div className="all-quota-ring-tile">
                         <QuotaRing
                           percent={item.weeklyRemainingPercent}
-                          size={52}
-                          strokeWidth={5}
+                          size={46}
+                          strokeWidth={4.5}
                           tone={weekTone}
                         />
                         <div style={{ minWidth: 0, flex: 1 }}>

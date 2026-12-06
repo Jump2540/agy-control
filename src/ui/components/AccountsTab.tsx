@@ -357,7 +357,11 @@ export function AccountsTab({
           <div className="row" style={{ gap: 6 }}>
             <button
               type="button"
-              className="btn btn-sm"
+              className={`btn btn-sm ${
+                !activeSession?.hasValidAuth && !activeSession?.email
+                  ? 'btn-primary'
+                  : ''
+              }`}
               disabled={Boolean(busyAction)}
               onClick={() => void startChromeSwitch('add_oauth')}
             >
@@ -368,19 +372,21 @@ export function AccountsTab({
               )}
               {busyAction === 'switch-add_oauth-chrome' ? '여는 중...' : '새 계정 로그인'}
             </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-danger"
-              disabled={Boolean(busyAction)}
-              onClick={() => void startChromeSwitch('logout')}
-            >
-              {busyAction === 'switch-logout-chrome' ? (
-                <Loader2 size={12} className="spin" />
-              ) : (
-                <LogOut size={12} />
-              )}
-              {busyAction === 'switch-logout-chrome' ? '진행 중...' : '로그아웃'}
-            </button>
+            {(activeSession?.hasValidAuth || Boolean(activeSession?.email)) && (
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                disabled={Boolean(busyAction)}
+                onClick={() => void startChromeSwitch('logout')}
+              >
+                {busyAction === 'switch-logout-chrome' ? (
+                  <Loader2 size={12} className="spin" />
+                ) : (
+                  <LogOut size={12} />
+                )}
+                {busyAction === 'switch-logout-chrome' ? '진행 중...' : '로그아웃'}
+              </button>
+            )}
           </div>
         </div>
 
