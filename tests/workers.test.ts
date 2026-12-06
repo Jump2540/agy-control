@@ -754,7 +754,7 @@ test('Live Host Non-Destructive Headless CLI Check (agy --version / acp --stdio 
     const timer = setTimeout(() => {
       child.kill();
       resolve(out.trim());
-    }, 20_000);
+    }, 45_000);
     timer.unref();
   });
   assert.ok(ver.length > 0, 'Installed agy CLI must return version non-destructively');

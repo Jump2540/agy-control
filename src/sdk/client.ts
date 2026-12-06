@@ -4,6 +4,7 @@ import type {
   AccountQuotaData,
   AccountsSystemSnapshot,
   AgyEvent,
+  AllAccountsQuotaSummary,
   AuthMethodId,
   AuthSwitchSession,
   AutoSwitchExecutionReport,
@@ -211,6 +212,11 @@ export class AgyControlClient {
     if (runtimeId) sp.set('runtimeId', runtimeId);
     const qs = sp.toString();
     return this.request('GET', `/api/v1/quota${qs ? `?${qs}` : ''}`);
+  }
+
+  getAllAccountsQuota(refresh = false): Promise<AllAccountsQuotaSummary> {
+    const qs = refresh ? '?refresh=true' : '';
+    return this.request('GET', `/api/v1/quota/accounts${qs}`);
   }
 
   listModels(runtimeId?: string): Promise<{ models: string[] }> {

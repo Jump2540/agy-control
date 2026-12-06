@@ -124,7 +124,7 @@ export function OverviewTab({
             onClick={() => onNavigate('usage')}
           >
             <Gauge size={14} style={{ color: 'var(--fg-success)' }} />
-            남은 할당량 확인
+            모든 계정 잔여량 확인
           </button>
           <button
             type="button"

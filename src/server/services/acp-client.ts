@@ -358,7 +358,7 @@ export class AcpClientService {
     error?: string;
   }> {
     try {
-      const { conn, init } = await this.openConnection(paths, { timeoutMs: 30_000 });
+      const { conn, init } = await this.openConnection(paths, { timeoutMs: 60_000 });
       try {
         return {
           acpSupported: true,
@@ -454,13 +454,13 @@ export class AcpClientService {
     try {
       const { conn } = await this.openConnection(paths, {
         ...options,
-        timeoutMs: 30_000,
+        timeoutMs: 60_000,
       });
       try {
         const res = await conn.request<AcpSessionNewResult>(
           'session/new',
           { cwd: options?.cwd || os.tmpdir(), mcpServers: [] },
-          30_000,
+          45_000,
         );
         const models = (res.models?.availableModels ?? [])
           .map((m) => m.modelId || m.name || '')

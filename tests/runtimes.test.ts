@@ -342,6 +342,26 @@ import fs from 'node:fs';
 import readline from 'node:readline';
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('1.5.25-rt-test'); process.exit(0); }
+if (args[0] === 'usage') {
+  console.log(JSON.stringify({
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        description: 'Mock local quota',
+        groups: [{
+          name: 'Gemini Models',
+          description: 'Mock Models',
+          buckets: [
+            { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.42, reset_time: '2026-12-30T01:00:00Z' },
+            { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.77, reset_time: '2026-12-31T12:00:00Z' },
+          ],
+        }],
+      },
+    },
+  }));
+  process.exit(0);
+}
 if (args[0] === 'models') {
   console.log('gemini-4-hydrogen-high\\tGemini 4 Hydrogen (High)');
   process.exit(0);
@@ -883,4 +903,275 @@ test('Real installed Antigravity CLI architecture audit matches verified binary 
   if (realCli) {
     assert.ok(audit.cliVersion && audit.cliVersion.length > 0);
   }
+});
+
+test('All-Accounts Quota Summary aggregates active local, isolated workers, cached/elapsed profiles, unfetched browser profiles, REST/SDK/MCP & command router', async (t) => {
+  const env = await createIsolatedCoordinatorEnv();
+  const chromeDir = path.join(env.root, 'MockChromeUserData');
+  await fs.mkdir(path.join(chromeDir, 'Default'), { recursive: true });
+  await fs.writeFile(
+    path.join(chromeDir, 'Local State'),
+    JSON.stringify({
+      profile: {
+        info_cache: {
+          Default: { name: 'Browser Unfetched Dave', user_name: 'dave@gmail.com' },
+        },
+      },
+    }),
+    'utf8',
+  );
+
+  // Mock host Language Server reporting active alice@gmail.com
+  const lsServer = await new Promise<{ address: string; close: () => Promise<void> }>((resolve, reject) => {
+    const srv = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/healthz') {
+        res.end(JSON.stringify({ status: 'ok', instanceId: 'ls-quota-test' }));
+        return;
+      }
+      if (req.url?.includes('GetAuthStatus')) {
+        res.end(JSON.stringify({ authResult: { hasValidAuth: true, grantedScopes: ['email'] } }));
+        return;
+      }
+      if (req.url?.includes('GetUserStatus')) {
+        res.end(
+          JSON.stringify({
+            userStatus: {
+              email: 'alice@gmail.com',
+              name: 'Alice Local',
+              userTier: { id: 'pro', name: 'Google AI Pro' },
+              planStatus: { planInfo: { planName: 'Pro' }, availablePromptCredits: 1200, availableFlowCredits: 300 },
+              cascadeModelConfigData: {
+                clientModelConfigs: [
+                  { modelId: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', quotaInfo: { remainingFraction: 0.42, resetTime: '2026-12-30T01:00:00Z' } },
+                ],
+              },
+            },
+          }),
+        );
+        return;
+      }
+      res.statusCode = 404;
+      res.end('{}');
+    });
+    srv.listen(0, '127.0.0.1', () => {
+      const a = srv.address();
+      if (!a || typeof a === 'string') return reject(new Error('ls bind failed'));
+      resolve({
+        address: `127.0.0.1:${a.port}`,
+        close: () =>
+          new Promise<void>((r) => {
+            srv.closeAllConnections?.();
+            srv.close(() => r());
+          }),
+      });
+    });
+  });
+  t.after(async () => {
+    await lsServer.close();
+  });
+
+  bindIsolatedTestEnv(t, env, {
+    LOCALAPPDATA: path.join(env.root, 'LocalAppData'),
+    AGY_CHROME_BIN: 'none',
+    AGY_EDGE_BIN: 'none',
+    AGY_TEST_DEFAULT_PROGID: 'ChromeHTML',
+    AGY_CHROME_USER_DATA_DIR: chromeDir,
+    AGY_EDGE_USER_DATA_DIR: path.join(env.root, 'NoEdge'),
+    ANTIGRAVITY_LS_ADDRESS: lsServer.address,
+    ANTIGRAVITY_CSRF_TOKEN: 'ls-test-csrf',
+  });
+
+  // Mock isolated worker peer Bob with 91% 5h remaining
+  const bobState: MockPeerState = {
+    osUser: 'agy_worker_bob',
+    hostname: 'worker-bob-vm',
+    email: 'bob@gmail.com',
+    tier: 'Google AI Ultra',
+    hasValidAuth: true,
+    authExpired: false,
+    models: ['gemini-4-ultra-preview', 'gemini-4-hydrogen-high'],
+    quotaPct: 91,
+    conversations: [],
+    messagesLog: [],
+    createdCount: 0,
+    offline: false,
+  };
+  const bobPeer = await startPeerWorkerServer('bob-peer-tok', bobState);
+  t.after(async () => {
+    await bobPeer.close();
+  });
+
+  const engine = new AgyControlEngine({
+    api: new AntigravityApiClient(lsServer.address, 'ls-test-csrf'),
+    disableGatewayProxy: true,
+  });
+  const gw = await startGatewayServer({ engine, host: '127.0.0.1', port: 0 });
+  t.after(async () => {
+    await gw.close();
+  });
+  const sdk = new AgyControlClient({ baseUrl: gw.baseUrl, token: gw.token });
+
+  // Register isolated runtime for Bob + duplicate registered account email for Bob (must dedupe cleanly!)
+  // plus inactive cached Carol whose reset time already elapsed
+  await sdk.registerRuntime({
+    alias: 'Bob Isolated VM',
+    driver: 'vm-peer-worker',
+    expectedEmail: 'bob@gmail.com',
+    peerUrl: bobPeer.url,
+    peerToken: 'bob-peer-tok',
+  });
+  await sdk.addAccountProfile({
+    alias: 'Bob Account Profile',
+    authMethod: 'oauth-personal',
+    expectedEmail: 'bob@gmail.com',
+  });
+  const carol = await sdk.addAccountProfile({
+    alias: 'Carol Elapsed Cache',
+    authMethod: 'oauth-personal',
+    expectedEmail: 'carol@gmail.com',
+  });
+  const paths = await engine.getPaths();
+  await engine.accountManager.recordUsageForActiveVerifiedAccount({
+    available: true,
+    source: 'agy-cli',
+    cliInstalled: true,
+    cliPath: env.acpScriptPath,
+    fetchedAt: new Date().toISOString(),
+    stale: false,
+    planTier: 'Google AI Pro',
+    description: null,
+    groups: [
+      {
+        name: 'Gemini Models',
+        description: 'Mock',
+        buckets: [
+          {
+            id: 'gemini-5h',
+            name: '5h',
+            description: '',
+            window: '5h',
+            remainingFraction: 0.42,
+            remainingPercent: 42,
+            resetTime: '2026-12-30T01:00:00Z',
+          },
+          {
+            id: 'gemini-weekly',
+            name: 'Weekly',
+            description: '',
+            window: 'weekly',
+            remainingFraction: 0.77,
+            remainingPercent: 77,
+            resetTime: '2026-12-31T12:00:00Z',
+          },
+        ],
+      },
+    ],
+  });
+  // Persist Carol's old elapsed snapshot cleanly in accounts-registry.json
+  const regPath = path.join(paths.pluginDataDir, 'accounts', 'accounts-registry.json');
+  const regRaw = JSON.parse(await fs.readFile(regPath, 'utf8')) as {
+    activeAccountId: string | null;
+    accounts: Array<Record<string, unknown>>;
+  };
+  regRaw.accounts = regRaw.accounts.map((a) =>
+    a.id === carol.id
+      ? {
+          ...a,
+          userTierName: 'Free',
+          quotaSnapshot: {
+            available: true,
+            source: 'cache',
+            cliInstalled: true,
+            cliPath: null,
+            fetchedAt: '2020-01-01T00:00:00Z',
+            stale: true,
+            planTier: 'Free',
+            description: null,
+            groups: [
+              {
+                name: 'Gemini Models',
+                description: 'Elapsed',
+                buckets: [
+                  {
+                    id: '5h',
+                    name: '5h',
+                    description: '',
+                    window: '5h',
+                    remainingFraction: 0.05,
+                    remainingPercent: 5,
+                    resetTime: '2020-01-01T05:00:00Z',
+                  },
+                ],
+              },
+            ],
+          },
+        }
+      : a,
+  );
+  await fs.writeFile(regPath, JSON.stringify(regRaw, null, 2), 'utf8');
+
+  // 1. Fetch unified board via SDK (refresh=true)
+  const summary = await sdk.getAllAccountsQuota(true);
+  assert.equal(
+    summary.totalAccounts,
+    4,
+    `Must dedupe Bob and aggregate Alice + Bob + Carol + browser Dave; got: ${JSON.stringify(
+      summary.accounts.map((a) => ({
+        key: a.key,
+        kind: a.sourceKind,
+        email: a.email,
+        rt: a.runtimeId,
+        acc: a.accountId,
+        fresh: a.freshness,
+      })),
+    )}`,
+  );
+  assert.equal(summary.fetchedAccountsCount, 3);
+  assert.equal(summary.liveAccountsCount, 2, 'Alice (local active) and Bob (online VM worker) are live');
+  assert.equal(summary.bestAccountKey, 'email:bob@gmail.com', 'Bob at 91% must rank first');
+  assert.equal(summary.soonestResetAccountKey, 'email:alice@gmail.com');
+
+  const aliceItem = summary.accounts.find((a) => a.email === 'alice@gmail.com')!;
+  const bobItem = summary.accounts.find((a) => a.email === 'bob@gmail.com')!;
+  const carolItem = summary.accounts.find((a) => a.email === 'carol@gmail.com')!;
+  const daveItem = summary.accounts.find((a) => a.email === 'dave@gmail.com')!;
+
+  assert.equal(aliceItem.isActive, true);
+  assert.equal(aliceItem.freshness, 'live');
+  assert.equal(aliceItem.fiveHourRemainingPercent, 42);
+  assert.equal(aliceItem.weeklyRemainingPercent, 77);
+  assert.equal(aliceItem.modelQuotas[0]?.remainingPercent, 42);
+
+  assert.equal(bobItem.freshness, 'live');
+  assert.equal(bobItem.fiveHourRemainingPercent, 91);
+  assert.equal(bobItem.supportsAutoSwitch, true);
+  assert.ok(bobItem.accountId && bobItem.runtimeId, 'Merged Bob record retains both accountId and runtimeId');
+
+  assert.equal(carolItem.freshness, 'reset_elapsed');
+  assert.equal(carolItem.fiveHourResetElapsed, true);
+  assert.equal(carolItem.fiveHourRemainingPercent, 5);
+
+  assert.equal(daveItem.freshness, 'unfetched');
+  assert.equal(daveItem.sourceKind, 'browser-profile');
+  assert.equal(daveItem.fiveHourRemainingPercent, null);
+
+  // 2. Verify MCP tool & !agy quotas command
+  const mcpTransport = new StreamableHTTPClientTransport(new URL(`${gw.baseUrl}/mcp`), {
+    requestInit: { headers: { Authorization: `Bearer ${gw.token}` } },
+  });
+  const mcpClient = new Client({ name: 'quota-board-test', version: '1.0.0' }, { capabilities: {} });
+  await mcpClient.connect(mcpTransport);
+  t.after(async () => {
+    await mcpClient.close();
+  });
+  const mcpRes = await mcpClient.callTool({ name: 'app_get_all_accounts_quota', arguments: { refresh: false } });
+  const structured = mcpRes.structuredContent as { totalAccounts?: number; bestAccountKey?: string } | undefined;
+  assert.equal(structured?.totalAccounts, 4);
+  assert.equal(structured?.bestAccountKey, 'email:bob@gmail.com');
+
+  const cmdRes = await executeCommand(engine, 'quotas');
+  assert.equal(cmdRes.ok, true);
+  assert.equal(cmdRes.command, 'all-quotas');
+  assert.match(cmdRes.summary, /총 4개 계정 중 3개 할당량 확인/);
 });

@@ -344,6 +344,14 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
   );
 
   app.get(
+    '/api/v1/quota/accounts',
+    wrap(async (req, res) => {
+      const refresh = req.query.refresh === 'true';
+      res.json(await engine.getAllAccountsQuota({ refresh }));
+    }),
+  );
+
+  app.get(
     '/api/v1/models',
     wrap(async (req, res) => {
       const runtimeId =

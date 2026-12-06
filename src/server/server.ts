@@ -310,6 +310,30 @@ export function createAgyControlServer(options?: {
   );
 
   server.registerTool(
+    'app_get_all_accounts_quota',
+    {
+      title: 'Get All Accounts Remaining Quota',
+      description:
+        'Aggregate remaining 5-hour/weekly and model-level quotas across all registered accounts, active runtimes/workers, and browser profiles onto one summary screen.',
+      inputSchema: z.object({
+        refresh: z.boolean().optional(),
+      }),
+      _meta: { ui: { visibility: ['model', 'app'] } },
+    },
+    async (args) => {
+      try {
+        const data = await engine.getAllAccountsQuota({
+          refresh: Boolean(args?.refresh),
+        });
+        const text = `All accounts quota: ${data.fetchedAccountsCount}/${data.totalAccounts} fetched (${data.liveAccountsCount} live). Best=${data.bestAccountKey ?? 'none'}`;
+        return jsonResult(text, data);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
     'get_usage_metrics',
     {
       title: 'Get Usage Metrics',

@@ -3,6 +3,7 @@ import type {
   AccountPreferredSwitchMode,
   AccountProfile,
   AccountsSystemSnapshot,
+  AllAccountsQuotaSummary,
   AuthMethodId,
   AuthSwitchSession,
   BrowserEngineType,
@@ -431,5 +432,14 @@ export async function submitAccountSwitchCode(
 ): Promise<{ accepted: boolean }> {
   return callTool<{ accepted: boolean }>(app, 'app_submit_account_switch_code', {
     input,
+  });
+}
+
+export async function getAllAccountsQuota(
+  app: AppOrBridge,
+  refresh = false,
+): Promise<AllAccountsQuotaSummary> {
+  return callTool<AllAccountsQuotaSummary>(app, 'app_get_all_accounts_quota', {
+    refresh,
   });
 }

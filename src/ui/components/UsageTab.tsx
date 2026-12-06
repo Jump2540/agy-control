@@ -19,6 +19,7 @@ import {
 } from '../../shared/quota-utils.js';
 import type {
   AccountsSystemSnapshot,
+  AllAccountsQuotaSummary,
   UsageMetricsData,
   UsageRange,
 } from '../../shared/types.js';
@@ -28,6 +29,7 @@ import {
   formatBytes,
   formatRelativeTime,
 } from '../api.js';
+import { AllAccountsQuotaPanel } from './AllAccountsQuotaPanel.js';
 
 const RANGE_LABELS: Array<{ id: UsageRange; label: string }> = [
   { id: 'all', label: '전체' },
@@ -46,25 +48,43 @@ export function UsageTab({
   app,
   data,
   accounts,
+  allAccountsQuota,
+  loadingAllAccountsQuota,
+  refreshingAllAccounts,
+  switchingRuntimeId,
   range,
   loading,
   refreshingQuota,
   onChangeRange,
   onReload,
   onRefreshQuota,
+  onRefreshAllAccounts,
+  onSwitchRuntime,
+  onOpenAccountsTab,
   onToast,
 }: {
   app: AppOrBridge;
   data: UsageMetricsData | null;
   accounts?: AccountsSystemSnapshot | null;
+  allAccountsQuota?: AllAccountsQuotaSummary | null;
+  loadingAllAccountsQuota?: boolean;
+  refreshingAllAccounts?: boolean;
+  switchingRuntimeId?: string | null;
   range: UsageRange;
   loading: boolean;
   refreshingQuota: boolean;
   onChangeRange: (r: UsageRange) => void;
   onReload: () => void;
   onRefreshQuota: () => void;
+  onRefreshAllAccounts?: (force: boolean) => void;
+  onSwitchRuntime?: (runtimeId: string) => Promise<void> | void;
+  onOpenAccountsTab?: () => void;
   onToast: (kind: 'info' | 'success' | 'error', msg: string) => void;
 }) {
+  const [viewMode, setViewMode] = React.useState<'all-accounts' | 'telemetry'>(
+    'all-accounts',
+  );
+
   async function handleSendSnapshot() {
     try {
       await callTool(app, 'app_notify_usage_snapshot', {
@@ -77,10 +97,81 @@ export function UsageTab({
     }
   }
 
+  if (viewMode === 'all-accounts') {
+    return (
+      <div className="list-stack" style={{ gap: 14 }}>
+        <div className="page-header" style={{ marginBottom: 0 }}>
+          <div>
+            <h1 className="page-title">계정별 남은 할당량 &amp; 사용량</h1>
+            <p className="page-subtitle">
+              모든 계정의 5시간·주간 토큰 잔여량과 리셋 카운트다운을 한 화면에서 비교하고 바로 전환할 수 있습니다.
+            </p>
+          </div>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={handleSendSnapshot}
+              title="현재 남은 할당량과 사용량을 Discord/Slack/Webhook으로 발송"
+            >
+              <Send size={12} />
+              웹훅 발송
+            </button>
+          </div>
+        </div>
+
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="subtab active"
+            onClick={() => setViewMode('all-accounts')}
+          >
+            전체 계정 잔여량 ({allAccountsQuota?.totalAccounts ?? 0})
+          </button>
+          <button
+            type="button"
+            className="subtab"
+            onClick={() => setViewMode('telemetry')}
+          >
+            현재 계정 · 14일 토큰 통계
+          </button>
+        </div>
+
+        <AllAccountsQuotaPanel
+          summary={allAccountsQuota ?? null}
+          loading={Boolean(loadingAllAccountsQuota)}
+          refreshing={Boolean(refreshingAllAccounts)}
+          switchingRuntimeId={switchingRuntimeId}
+          onRefresh={(force) => onRefreshAllAccounts?.(force)}
+          onSwitchRuntime={onSwitchRuntime}
+          onOpenAccountsTab={onOpenAccountsTab}
+        />
+      </div>
+    );
+  }
+
   if (!data) {
     return (
-      <div className="empty-state">
-        {loading ? '남은 할당량과 사용량 데이터를 불러오는 중...' : '사용량 데이터를 불러오지 못했습니다.'}
+      <div className="list-stack" style={{ gap: 12 }}>
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="subtab"
+            onClick={() => setViewMode('all-accounts')}
+          >
+            전체 계정 잔여량 ({allAccountsQuota?.totalAccounts ?? 0})
+          </button>
+          <button
+            type="button"
+            className="subtab active"
+            onClick={() => setViewMode('telemetry')}
+          >
+            현재 계정 · 14일 토큰 통계
+          </button>
+        </div>
+        <div className="empty-state">
+          {loading ? '남은 할당량과 사용량 데이터를 불러오는 중...' : '사용량 데이터를 불러오지 못했습니다.'}
+        </div>
       </div>
     );
   }
@@ -103,7 +194,7 @@ export function UsageTab({
     <div className="list-stack" style={{ gap: 14 }}>
       <div className="page-header" style={{ marginBottom: 0 }}>
         <div>
-          <h1 className="page-title">남은 할당량 &amp; 사용량 모니터링</h1>
+          <h1 className="page-title">계정별 남은 할당량 &amp; 사용량</h1>
           <p className="page-subtitle">
             Antigravity CLI 공식 쿼터(`agy usage`) 기준 모델별 남은 사용량 및 리셋 시각과 세션 누적 토큰·시스템 리소스를 통합 추적합니다.
           </p>
@@ -126,6 +217,23 @@ export function UsageTab({
             새로고침
           </button>
         </div>
+      </div>
+
+      <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          className="subtab"
+          onClick={() => setViewMode('all-accounts')}
+        >
+          전체 계정 잔여량 ({allAccountsQuota?.totalAccounts ?? 0})
+        </button>
+        <button
+          type="button"
+          className="subtab active"
+          onClick={() => setViewMode('telemetry')}
+        >
+          현재 계정 · 14일 토큰 통계
+        </button>
       </div>
 
       {/* Live Antigravity Remaining Quota Section */}

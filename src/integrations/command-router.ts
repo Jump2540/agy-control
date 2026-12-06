@@ -21,6 +21,10 @@ export const AVAILABLE_COMMANDS = [
     description: 'Antigravity 모델별 남은 할당량(%, 5시간/주간 리셋 시각) 실시간 조회',
   },
   {
+    command: 'all-quotas',
+    description: '모든 등록 계정·독립 런타임의 남은 토큰 할당량 요약 한눈에 조회',
+  },
+  {
     command: 'usage [all|today|7d|30d]',
     description: '남은 할당량 + 토큰 사용량, 캐시 적중률, 디스크/메모리 통계 조회',
   },
@@ -176,6 +180,53 @@ export async function executeCommand(
       fields,
       discordEmbed: makeEmbed('Antigravity 시스템 상태', summary, 0x10b981, fields),
       data: ov,
+    };
+  }
+
+  if (
+    cmd === 'all-quotas' ||
+    cmd === 'quotas' ||
+    cmd === 'allquota'
+  ) {
+    const refresh = /\brefresh\b|--refresh/i.test(rest);
+    const all = await engine.getAllAccountsQuota({ refresh });
+    const fields: CommandField[] = all.accounts.slice(0, 10).map((acc) => {
+      const five =
+        acc.fiveHourRemainingPercent !== null
+          ? `5h ${acc.fiveHourRemainingPercent}%`
+          : '5h 미조회';
+      const week =
+        acc.weeklyRemainingPercent !== null
+          ? `주간 ${acc.weeklyRemainingPercent}%`
+          : '주간 미조회';
+      const stateTag =
+        acc.freshness === 'live'
+          ? '실시간'
+          : acc.freshness === 'reset_elapsed'
+            ? '리셋 경과'
+            : acc.freshness === 'cached'
+              ? '캐시'
+              : '미조회';
+      return {
+        name: `${acc.isActive ? '[활성] ' : ''}${acc.email ?? acc.alias}`,
+        value: `${five} · ${week} (${stateTag})`,
+        inline: false,
+      };
+    });
+    const summary = `총 ${all.totalAccounts}개 계정 중 ${all.fetchedAccountsCount}개 할당량 확인 (실시간 ${all.liveAccountsCount}개)`;
+    return {
+      ok: true,
+      command: 'all-quotas',
+      title: '전체 계정 남은 할당량',
+      summary,
+      fields,
+      discordEmbed: makeEmbed(
+        '전체 계정 남은 할당량',
+        summary,
+        0x10b981,
+        fields,
+      ),
+      data: all,
     };
   }
 

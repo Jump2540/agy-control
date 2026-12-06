@@ -99,9 +99,12 @@ import type {
   AccountPreferredSwitchMode,
   AccountProfile,
   AccountQuotaData,
+  AccountQuotaFreshness,
+  AccountQuotaSummaryItem,
   AccountsSystemSnapshot,
   AgyEvent,
   AgyEventType,
+  AllAccountsQuotaSummary,
   AuthMethodId,
   AuthSwitchSession,
   AutoSwitchExecutionReport,
@@ -118,6 +121,8 @@ import type {
   IntegrationsData,
   IsolatedRuntimeStatus,
   ManagedWorkerRecord,
+  ModelQuotaSnapshot,
+  QuotaBucket,
   RuntimeBrokerSnapshot,
   RuntimeDescriptor,
   RuntimeIsolationDriver,
@@ -134,6 +139,161 @@ import type {
   WorkerTelemetrySnapshot,
   WorkerVerifyModelResult,
 } from '../shared/types.js';
+
+function isResetElapsed(resetTime: string | null, nowMs: number): boolean {
+  if (!resetTime) return false;
+  const ts = Date.parse(resetTime);
+  return Number.isFinite(ts) && ts <= nowMs;
+}
+
+function buildQuotaSummaryItem(params: {
+  acc: AccountProfile | null;
+  rt: RuntimeDescriptor | null;
+  bp: BrowserProfileRecord | null;
+  fallbackSourceKind: AccountQuotaSummaryItem['sourceKind'];
+  activeAccountId: string | null;
+  activeSessionEmailLower: string | null;
+  activeSessionValid: boolean | null;
+  localQuota: AccountQuotaData;
+  nowMs: number;
+  fallbackIndex: number;
+}): AccountQuotaSummaryItem {
+  const { acc, rt, bp, localQuota, nowMs } = params;
+  const email =
+    acc?.email?.trim() ||
+    rt?.verifiedEmail?.trim() ||
+    rt?.expectedEmail?.trim() ||
+    bp?.detectedEmail?.trim() ||
+    null;
+  const emailLower = email?.toLowerCase() ?? null;
+
+  const isActive = Boolean(
+    rt?.isActive ||
+      (acc?.id && params.activeAccountId === acc.id) ||
+      (params.activeSessionEmailLower &&
+        emailLower === params.activeSessionEmailLower),
+  );
+  const isLiveIsolated = Boolean(
+    rt && !rt.isPrimaryLocal && rt.status === 'online',
+  );
+  const isLiveQueryable = Boolean(
+    (isActive && (localQuota.available || params.activeSessionValid)) ||
+      isLiveIsolated,
+  );
+
+  let chosenQuota: AccountQuotaData | null = null;
+  if (isLiveIsolated && rt?.quotaSnapshot?.available) {
+    chosenQuota = rt.quotaSnapshot;
+  } else if (isActive && localQuota.available) {
+    chosenQuota = localQuota;
+  } else if (acc?.quotaSnapshot?.available) {
+    chosenQuota = acc.quotaSnapshot;
+  } else if (rt?.quotaSnapshot?.available) {
+    chosenQuota = rt.quotaSnapshot;
+  } else {
+    chosenQuota = acc?.quotaSnapshot ?? rt?.quotaSnapshot ?? null;
+  }
+
+  const buckets: QuotaBucket[] = chosenQuota?.available
+    ? chosenQuota.groups.flatMap((g) => g.buckets)
+    : [];
+  const modelQuotas: ModelQuotaSnapshot[] = acc?.modelQuotas ?? [];
+
+  const fiveHourBucket = buckets.find(
+    (b) => b.window.toLowerCase() === '5h' || b.id.toLowerCase().includes('5h'),
+  );
+  const weeklyBucket = buckets.find(
+    (b) =>
+      b.window.toLowerCase() === 'weekly' ||
+      b.id.toLowerCase().includes('weekly'),
+  );
+  const fiveHourTarget =
+    fiveHourBucket ?? (!weeklyBucket ? buckets[0] : undefined);
+
+  const fiveHourRemainingPercent = fiveHourTarget
+    ? fiveHourTarget.remainingPercent
+    : null;
+  const fiveHourResetTime = fiveHourTarget?.resetTime ?? null;
+  const fiveHourResetElapsed = isResetElapsed(fiveHourResetTime, nowMs);
+
+  const weeklyRemainingPercent = weeklyBucket
+    ? weeklyBucket.remainingPercent
+    : null;
+  const weeklyResetTime = weeklyBucket?.resetTime ?? null;
+  const weeklyResetElapsed = isResetElapsed(weeklyResetTime, nowMs);
+
+  const hasNumericQuota =
+    buckets.length > 0 || modelQuotas.some((m) => m.remainingPercent !== null);
+
+  let freshness: AccountQuotaFreshness = 'unfetched';
+  if (hasNumericQuota) {
+    if (fiveHourResetElapsed || weeklyResetElapsed) {
+      freshness = 'reset_elapsed';
+    } else if (isLiveQueryable && !chosenQuota?.stale) {
+      freshness = 'live';
+    } else {
+      freshness = 'cached';
+    }
+  }
+
+  const sourceKind: AccountQuotaSummaryItem['sourceKind'] = isActive
+    ? 'active-local'
+    : rt && !rt.isPrimaryLocal
+      ? 'isolated-runtime'
+      : params.fallbackSourceKind;
+
+  return {
+    key:
+      (emailLower ? `email:${emailLower}` : null) ??
+      (acc?.id ? `acc:${acc.id}` : null) ??
+      (rt?.runtimeId ? `rt:${rt.runtimeId}` : null) ??
+      `bp:${bp?.id ?? params.fallbackIndex}`,
+    accountId: acc?.id ?? null,
+    runtimeId: rt?.runtimeId ?? null,
+    browserProfileId: acc?.linkedBrowserProfileId ?? bp?.id ?? null,
+    alias:
+      acc?.alias ||
+      rt?.alias ||
+      bp?.displayName ||
+      email ||
+      'Google 계정',
+    email,
+    planTier:
+      chosenQuota?.planTier ??
+      acc?.userTierName ??
+      acc?.planName ??
+      rt?.userTierName ??
+      rt?.planName ??
+      null,
+    sourceKind,
+    isActive,
+    isLiveQueryable,
+    supportsAutoSwitch: Boolean(rt?.supportsAutoSwitch),
+    freshness,
+    fetchedAt:
+      chosenQuota?.fetchedAt ??
+      acc?.lastVerifiedAt ??
+      rt?.lastVerifiedAt ??
+      null,
+    fiveHourRemainingPercent,
+    fiveHourResetTime,
+    fiveHourResetElapsed,
+    weeklyRemainingPercent,
+    weeklyResetTime,
+    weeklyResetElapsed,
+    availablePromptCredits: acc?.availablePromptCredits ?? null,
+    availableFlowCredits: acc?.availableFlowCredits ?? null,
+    buckets,
+    modelQuotas,
+    availableModels: acc?.availableModels?.length
+      ? acc.availableModels
+      : (rt?.availableModels ?? []),
+    error:
+      (!chosenQuota?.available ? chosenQuota?.error : undefined) ??
+      rt?.errorMessage ??
+      null,
+  };
+}
 
 export class AgyControlEngine {
   readonly api: AntigravityApiClient;
@@ -556,11 +716,221 @@ export class AgyControlEngine {
     const paths = await this.getPaths();
     const quota = await getAccountQuota(paths, { forceRefresh });
     if (quota.available) {
-      void this.accountManager
+      await this.accountManager
         .recordUsageForActiveVerifiedAccount(quota)
         .catch(() => undefined);
     }
     return quota;
+  }
+
+  /**
+   * Aggregates remaining quota across all registered accounts, connected runtimes/workers,
+   * and discovered browser profiles onto one unified screen without fabricating unverified entries.
+   */
+  async getAllAccountsQuota(
+    options: { refresh?: boolean } = {},
+  ): Promise<AllAccountsQuotaSummary> {
+    const refresh = Boolean(options.refresh);
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<AllAccountsQuotaSummary>(
+        paths,
+        'GET',
+        `/api/v1/quota/accounts${refresh ? '?refresh=true' : ''}`,
+        undefined,
+        refresh ? 50_000 : 12_000,
+      ).catch(() => null);
+      if (proxied && Array.isArray(proxied.accounts)) {
+        return proxied;
+      }
+    }
+
+    const nowMs = Date.now();
+    const localQuota = await this.localGetAccountQuota(refresh).catch(
+      (err): AccountQuotaData => ({
+        available: false,
+        source: 'none',
+        cliInstalled: false,
+        cliPath: null,
+        fetchedAt: null,
+        groups: [],
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+
+    const [accountsSnap, runtimesSnap] = await Promise.all([
+      this.accountManager.getSnapshot(refresh),
+      this.runtimeBroker.getSnapshot(refresh),
+    ]);
+
+    const items: AccountQuotaSummaryItem[] = [];
+    const seenEmailMap = new Map<string, number>();
+    const seenRuntimeIds = new Set<string>();
+    const browserProfilesList = accountsSnap.browserProfiles ?? [];
+    const browserById = new Map(
+      browserProfilesList.map((bp) => [bp.id, bp] as const),
+    );
+    const activeSessionEmailLower =
+      accountsSnap.activeSession.email?.trim().toLowerCase() || null;
+
+    const addOrMerge = (
+      acc: AccountProfile | null,
+      rt: RuntimeDescriptor | null,
+      bp: BrowserProfileRecord | null,
+      fallbackSourceKind: AccountQuotaSummaryItem['sourceKind'],
+    ) => {
+      const item = buildQuotaSummaryItem({
+        acc,
+        rt,
+        bp,
+        fallbackSourceKind,
+        activeAccountId: accountsSnap.activeAccountId,
+        activeSessionEmailLower,
+        activeSessionValid: accountsSnap.activeSession.hasValidAuth,
+        localQuota,
+        nowMs,
+        fallbackIndex: items.length,
+      });
+      if (rt) seenRuntimeIds.add(rt.runtimeId);
+
+      const emailLower = item.email?.toLowerCase() ?? null;
+      if (emailLower && seenEmailMap.has(emailLower)) {
+        const idx = seenEmailMap.get(emailLower)!;
+        const prev = items[idx];
+        const score = (x: AccountQuotaSummaryItem) =>
+          (x.isActive ? 4 : 0) +
+          (x.freshness === 'live' ? 2 : 0) +
+          (x.buckets.length > 0 ? 1 : 0);
+        const winner = score(item) >= score(prev) ? item : prev;
+        const loser = score(item) >= score(prev) ? prev : item;
+        items[idx] = {
+          ...winner,
+          accountId: winner.accountId ?? loser.accountId,
+          runtimeId: winner.runtimeId ?? loser.runtimeId,
+          browserProfileId: winner.browserProfileId ?? loser.browserProfileId,
+          supportsAutoSwitch: winner.supportsAutoSwitch || loser.supportsAutoSwitch,
+        };
+        return;
+      }
+      if (emailLower) seenEmailMap.set(emailLower, items.length);
+      items.push(item);
+    };
+
+    for (const acc of accountsSnap.accounts) {
+      const accEmail = acc.email?.trim().toLowerCase();
+      const rt =
+        runtimesSnap.runtimes.find(
+          (r) =>
+            (acc.linkedWorkerId && r.workerId === acc.linkedWorkerId) ||
+            (acc.id && r.accountId === acc.id) ||
+            (accEmail &&
+              (r.verifiedEmail?.toLowerCase() === accEmail ||
+                r.expectedEmail?.toLowerCase() === accEmail)),
+        ) ?? null;
+      const bp = acc.linkedBrowserProfileId
+        ? (browserById.get(acc.linkedBrowserProfileId) ?? null)
+        : null;
+      addOrMerge(acc, rt, bp, 'registered-profile');
+    }
+
+    for (const rt of runtimesSnap.runtimes) {
+      if (seenRuntimeIds.has(rt.runtimeId)) continue;
+      if (rt.isPrimaryLocal && !rt.verifiedEmail && items.some((i) => i.isActive)) {
+        continue;
+      }
+      addOrMerge(
+        null,
+        rt,
+        null,
+        rt.isPrimaryLocal ? 'active-local' : 'isolated-runtime',
+      );
+    }
+
+    for (const bp of browserProfilesList) {
+      const emailLower = bp.detectedEmail?.trim().toLowerCase();
+      if (!emailLower || seenEmailMap.has(emailLower)) continue;
+      addOrMerge(null, null, bp, 'browser-profile');
+    }
+
+    if (items.length === 0 && localQuota.available) {
+      addOrMerge(
+        null,
+        runtimesSnap.runtimes.find((r) => r.isPrimaryLocal) ?? null,
+        null,
+        'active-local',
+      );
+    }
+
+    let bestAccountKey: string | null = null;
+    let bestTuple: [number, number, number] | null = null;
+    let soonestResetAccountKey: string | null = null;
+    let soonestResetTime: string | null = null;
+    let soonestMs = Number.POSITIVE_INFINITY;
+
+    for (const item of items) {
+      if (
+        item.fiveHourRemainingPercent !== null ||
+        item.weeklyRemainingPercent !== null
+      ) {
+        const tuple: [number, number, number] = [
+          item.fiveHourRemainingPercent ?? -1,
+          item.weeklyRemainingPercent ?? -1,
+          item.freshness === 'live' ? 2 : item.freshness === 'cached' ? 1 : 0,
+        ];
+        if (
+          !bestTuple ||
+          tuple[0] > bestTuple[0] ||
+          (tuple[0] === bestTuple[0] && tuple[1] > bestTuple[1]) ||
+          (tuple[0] === bestTuple[0] &&
+            tuple[1] === bestTuple[1] &&
+            tuple[2] > bestTuple[2])
+        ) {
+          bestTuple = tuple;
+          bestAccountKey = item.key;
+        }
+      }
+
+      for (const resetTime of [item.fiveHourResetTime, item.weeklyResetTime]) {
+        if (!resetTime) continue;
+        const ts = Date.parse(resetTime);
+        if (Number.isFinite(ts) && ts > nowMs && ts < soonestMs) {
+          soonestMs = ts;
+          soonestResetTime = resetTime;
+          soonestResetAccountKey = item.key;
+        }
+      }
+    }
+
+    items.sort((a, b) => {
+      const aHas =
+        a.fiveHourRemainingPercent !== null || a.weeklyRemainingPercent !== null
+          ? 1
+          : 0;
+      const bHas =
+        b.fiveHourRemainingPercent !== null || b.weeklyRemainingPercent !== null
+          ? 1
+          : 0;
+      if (aHas !== bHas) return bHas - aHas;
+      const aFive = a.fiveHourRemainingPercent ?? -1;
+      const bFive = b.fiveHourRemainingPercent ?? -1;
+      if (aFive !== bFive) return bFive - aFive;
+      const aWeek = a.weeklyRemainingPercent ?? -1;
+      const bWeek = b.weeklyRemainingPercent ?? -1;
+      if (aWeek !== bWeek) return bWeek - aWeek;
+      if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+      return a.alias.localeCompare(b.alias);
+    });
+
+    return {
+      generatedAt: new Date(nowMs).toISOString(),
+      totalAccounts: items.length,
+      liveAccountsCount: items.filter((i) => i.freshness === 'live').length,
+      fetchedAccountsCount: items.filter((i) => i.freshness !== 'unfetched').length,
+      bestAccountKey,
+      soonestResetAccountKey,
+      soonestResetTime,
+      accounts: items,
+    };
   }
 
   async ingestStatusLineQuota(
@@ -618,7 +988,7 @@ export class AgyControlEngine {
       conversationsMeta: convs?.lsConnected ? convs.conversations : [],
     });
     if (quota.available) {
-      void this.accountManager
+      await this.accountManager
         .recordUsageForActiveVerifiedAccount(quota)
         .catch(() => undefined);
     }

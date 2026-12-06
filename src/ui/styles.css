@@ -1871,3 +1871,113 @@ textarea {
   font-size: 11.5px;
   color: var(--fg-secondary);
 }
+
+/* Unified All-Accounts Quota Board */
+.all-quota-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.all-quota-kpi-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.all-quota-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.all-quota-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 220px;
+  min-width: 180px;
+}
+
+.all-quota-search > svg {
+  position: absolute;
+  left: 10px;
+  pointer-events: none;
+}
+
+.all-quota-search > .input {
+  padding-left: 30px;
+  width: 100%;
+}
+
+.all-quota-sort {
+  width: auto;
+  min-width: 170px;
+}
+
+.all-quota-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.all-quota-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  border: 1px solid var(--border-primary);
+}
+
+.all-quota-card.is-active {
+  border-color: var(--fg-success);
+}
+
+.all-quota-card.is-best:not(.is-active) {
+  border-color: var(--accent-primary, #3b82f6);
+}
+
+.all-quota-meters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.all-quota-meter-box {
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+@media (max-width: 860px) {
+  .all-quota-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .all-quota-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .all-quota-meters {
+    grid-template-columns: 1fr;
+  }
+
+  .all-quota-sort {
+    width: 100%;
+  }
+}

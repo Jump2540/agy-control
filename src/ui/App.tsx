@@ -27,6 +27,7 @@ import type {
   AccountQuotaData,
   AccountsSystemSnapshot,
   AgyEvent,
+  AllAccountsQuotaSummary,
   AutoSwitchExecutionReport,
   ConversationItem,
   ConversationListResult,
@@ -50,6 +51,7 @@ import {
   callTool,
   createStandaloneBridge,
   formatBytes,
+  getAllAccountsQuota,
   sendChatMessage,
 } from './api.js';
 import {
@@ -573,6 +575,11 @@ function DashboardWorkspace({
   const [workersData, setWorkersData] =
     useState<WorkerLifecycleSnapshot | null>(null);
   const [usageData, setUsageData] = useState<UsageMetricsData | null>(null);
+  const [allAccountsQuota, setAllAccountsQuota] =
+    useState<AllAccountsQuotaSummary | null>(null);
+  const [switchingRuntimeId, setSwitchingRuntimeId] = useState<string | null>(
+    null,
+  );
   const [quotaBadge, setQuotaBadge] = useState<AccountQuotaData | null>(null);
   const [usageRange, setUsageRange] = useState<UsageRange>('all');
   const [loadingTab, setLoadingTab] = useState<Record<string, boolean>>({});
@@ -714,6 +721,37 @@ function DashboardWorkspace({
       }
     },
     [bridge],
+  );
+
+  const loadAllAccountsQuota = useCallback(
+    async (refresh = false) => {
+      setLoadingTab((p) => ({
+        ...p,
+        allQuota: true,
+        ...(refresh ? { refreshingAllQuota: true } : {}),
+      }));
+      try {
+        const summary = await getAllAccountsQuota(bridge, refresh);
+        setAllAccountsQuota(summary);
+        if (refresh) {
+          showToast(
+            'success',
+            `전체 계정 잔여량 갱신: ${summary.fetchedAccountsCount}/${summary.totalAccounts}개 확인됨`,
+          );
+        }
+      } catch (err) {
+        if (refresh) {
+          showToast('error', err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        setLoadingTab((p) => ({
+          ...p,
+          allQuota: false,
+          refreshingAllQuota: false,
+        }));
+      }
+    },
+    [bridge, showToast],
   );
 
   const loadAccounts = useCallback(
@@ -891,6 +929,7 @@ function DashboardWorkspace({
     if (!overview) void loadOverview();
     if (!projectsData) void loadProjects();
     if (!quotaBadge) void loadQuotaHeader(false);
+    if (!allAccountsQuota) void loadAllAccountsQuota(false);
     if (!conversationsData) void loadConversations(false);
     if (!accountsData) void loadAccounts(true);
     if (!runtimesData) void loadRuntimes(false);
@@ -899,6 +938,7 @@ function DashboardWorkspace({
     overview,
     projectsData,
     quotaBadge,
+    allAccountsQuota,
     conversationsData,
     accountsData,
     runtimesData,
@@ -906,6 +946,7 @@ function DashboardWorkspace({
     loadOverview,
     loadProjects,
     loadQuotaHeader,
+    loadAllAccountsQuota,
     loadConversations,
     loadAccounts,
     loadRuntimes,
@@ -919,6 +960,7 @@ function DashboardWorkspace({
       void loadConversations(false);
     } else if (lastSseEvent.type === 'usage.snapshot' && usageData) {
       void loadUsage(usageRange, false);
+      void loadAllAccountsQuota(false);
     } else if (lastSseEvent.type.startsWith('worker.')) {
       void loadWorkers(false);
       void loadRuntimes(false);
@@ -926,6 +968,7 @@ function DashboardWorkspace({
       void loadRuntimes(false);
       void loadWorkers(false);
       void loadAccounts(false);
+      void loadAllAccountsQuota(false);
       if (lastSseEvent.type === 'runtime.switched') {
         void loadOverview();
         void loadConversations(false);
@@ -935,6 +978,7 @@ function DashboardWorkspace({
     } else if (lastSseEvent.type.startsWith('account.')) {
       void loadAccounts(false);
       void loadRuntimes(false);
+      void loadAllAccountsQuota(false);
       if (
         lastSseEvent.type === 'account.switched' ||
         lastSseEvent.type === 'account.logout' ||
@@ -953,6 +997,7 @@ function DashboardWorkspace({
     loadOverview,
     loadConversations,
     loadQuotaHeader,
+    loadAllAccountsQuota,
     loadUsage,
     loadAccounts,
     loadRuntimes,
@@ -991,8 +1036,9 @@ function DashboardWorkspace({
       void loadProjects();
     } else if (activeTab === 'integrations' && !integrationsData) {
       void loadIntegrations();
-    } else if (activeTab === 'usage' && !usageData) {
-      void loadUsage(usageRange, false);
+    } else if (activeTab === 'usage') {
+      if (!usageData) void loadUsage(usageRange, false);
+      if (!allAccountsQuota) void loadAllAccountsQuota(false);
     }
   }, [
     activeTab,
@@ -1002,6 +1048,7 @@ function DashboardWorkspace({
     projectsData,
     integrationsData,
     usageData,
+    allAccountsQuota,
     usageRange,
     loadConversations,
     loadCustomizations,
@@ -1009,6 +1056,7 @@ function DashboardWorkspace({
     loadProjects,
     loadIntegrations,
     loadUsage,
+    loadAllAccountsQuota,
   ]);
 
   const activeRuntime = useMemo(
@@ -1021,6 +1069,7 @@ function DashboardWorkspace({
 
   const handleSwitchRuntime = useCallback(
     async (targetRuntimeId: string) => {
+      setSwitchingRuntimeId(targetRuntimeId);
       try {
         const report = await callTool<AutoSwitchExecutionReport>(
           bridge,
@@ -1032,6 +1081,7 @@ function DashboardWorkspace({
           loadAccounts(true),
           loadOverview(),
           loadQuotaHeader(false),
+          loadAllAccountsQuota(false),
           loadConversations(false),
         ]);
         if (report.ok) {
@@ -1044,6 +1094,8 @@ function DashboardWorkspace({
         }
       } catch (err) {
         showToast('error', err instanceof Error ? err.message : String(err));
+      } finally {
+        setSwitchingRuntimeId(null);
       }
     },
     [
@@ -1052,6 +1104,7 @@ function DashboardWorkspace({
       loadAccounts,
       loadOverview,
       loadQuotaHeader,
+      loadAllAccountsQuota,
       loadConversations,
       showToast,
     ],
@@ -1119,7 +1172,7 @@ function DashboardWorkspace({
     },
     {
       id: 'usage',
-      label: '남은 할당량',
+      label: '계정별 잔여량',
       icon: Activity,
       badge:
         quotaBadge?.available && quotaBadge.groups[0]?.buckets[0]
@@ -1574,6 +1627,10 @@ function DashboardWorkspace({
                   app={bridge}
                   data={usageData}
                   accounts={accountsData}
+                  allAccountsQuota={allAccountsQuota}
+                  loadingAllAccountsQuota={Boolean(loadingTab.allQuota)}
+                  refreshingAllAccounts={Boolean(loadingTab.refreshingAllQuota)}
+                  switchingRuntimeId={switchingRuntimeId}
                   range={usageRange}
                   loading={Boolean(loadingTab.usage)}
                   refreshingQuota={Boolean(loadingTab.quota)}
@@ -1581,8 +1638,20 @@ function DashboardWorkspace({
                     setUsageRange(r);
                     void loadUsage(r, false);
                   }}
-                  onReload={() => void loadUsage(usageRange, false)}
-                  onRefreshQuota={() => void refreshQuotaOnly()}
+                  onReload={() => {
+                    void loadUsage(usageRange, false);
+                    void loadAllAccountsQuota(false);
+                  }}
+                  onRefreshQuota={() => {
+                    void refreshQuotaOnly();
+                    void loadAllAccountsQuota(true);
+                  }}
+                  onRefreshAllAccounts={(force) => {
+                    void loadAllAccountsQuota(force);
+                    if (force) void loadQuotaHeader(false);
+                  }}
+                  onSwitchRuntime={handleSwitchRuntime}
+                  onOpenAccountsTab={() => navigateToTab('accounts')}
                   onToast={showToast}
                 />
               )}

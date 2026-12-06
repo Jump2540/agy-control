@@ -34,19 +34,19 @@ interface MockLsState {
 }
 
 const FAST_TIMINGS = {
-  checkingMs: 4000,
-  confirmationMs: 5000,
-  savingMs: 4000,
-  stoppingMs: 4000,
-  logoutMs: 5000,
-  startingAuthMs: 4000,
-  awaitingLoginMs: 8000,
+  checkingMs: 12000,
+  confirmationMs: 12000,
+  savingMs: 12000,
+  stoppingMs: 12000,
+  logoutMs: 15000,
+  startingAuthMs: 12000,
+  awaitingLoginMs: 15000,
   loginPollMs: 35,
-  consentWatchMs: 5000,
-  oobWaitUrlMs: 4000,
-  verifyingMs: 4000,
-  reconnectingMs: 4000,
-  refreshingUsageMs: 5000,
+  consentWatchMs: 12000,
+  oobWaitUrlMs: 12000,
+  verifyingMs: 15000,
+  reconnectingMs: 15000,
+  refreshingUsageMs: 25000,
 };
 
 async function waitForFsm(

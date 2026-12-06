@@ -1218,3 +1218,48 @@ export interface WorkerLifecycleSnapshot {
   workers: ManagedWorkerRecord[];
   updatedAt: string;
 }
+
+export type AccountQuotaFreshness =
+  | 'live'
+  | 'cached'
+  | 'reset_elapsed'
+  | 'unfetched';
+
+export interface AccountQuotaSummaryItem {
+  key: string;
+  accountId: string | null;
+  runtimeId: string | null;
+  browserProfileId: string | null;
+  alias: string;
+  email: string | null;
+  planTier: string | null;
+  sourceKind: 'active-local' | 'isolated-runtime' | 'registered-profile' | 'browser-profile';
+  isActive: boolean;
+  isLiveQueryable: boolean;
+  supportsAutoSwitch: boolean;
+  freshness: AccountQuotaFreshness;
+  fetchedAt: string | null;
+  fiveHourRemainingPercent: number | null;
+  fiveHourResetTime: string | null;
+  fiveHourResetElapsed: boolean;
+  weeklyRemainingPercent: number | null;
+  weeklyResetTime: string | null;
+  weeklyResetElapsed: boolean;
+  availablePromptCredits: number | null;
+  availableFlowCredits: number | null;
+  buckets: QuotaBucket[];
+  modelQuotas: ModelQuotaSnapshot[];
+  availableModels: string[];
+  error: string | null;
+}
+
+export interface AllAccountsQuotaSummary {
+  generatedAt: string;
+  totalAccounts: number;
+  liveAccountsCount: number;
+  fetchedAccountsCount: number;
+  bestAccountKey: string | null;
+  soonestResetAccountKey: string | null;
+  soonestResetTime: string | null;
+  accounts: AccountQuotaSummaryItem[];
+}
