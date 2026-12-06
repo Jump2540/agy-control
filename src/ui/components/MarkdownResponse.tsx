@@ -5,6 +5,8 @@ import {
   ArrowUpDown,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   ExternalLink,
   Eye,
@@ -40,6 +42,7 @@ import {
   formatMathForDisplay,
   inlineNodesToPlainText,
   parseMarkdownBlocks,
+  partitionMarkdownForSummary,
   tokenizeCodeLines,
 } from '../lib/chat-markdown.js';
 import {
@@ -1556,14 +1559,16 @@ function BlockList({
   onToast,
   onFollowUp,
   turnId,
+  headingStartIndex = 0,
 }: {
   blocks: MarkdownBlock[];
   app?: AppOrBridge;
   onToast?: ToastFn;
   onFollowUp?: (prompt: string) => void;
   turnId?: string;
+  headingStartIndex?: number;
 }) {
-  let headingCounter = 0;
+  let headingCounter = headingStartIndex;
 
   return (
     <>
@@ -1857,23 +1862,128 @@ export function MarkdownResponse({
   onToast,
   onFollowUp,
   turnId,
+  compactSummary = false,
+  detailsExpanded,
+  onToggleDetails,
 }: {
   text: string;
   app?: AppOrBridge;
   onToast?: ToastFn;
   onFollowUp?: (prompt: string) => void;
   turnId?: string;
+  compactSummary?: boolean;
+  detailsExpanded?: boolean;
+  onToggleDetails?: () => void;
 }) {
+  const [internalOpen, setInternalOpen] = useState(false);
   const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
+  const partitioned = useMemo(
+    () =>
+      compactSummary ? partitionMarkdownForSummary(blocks, text) : null,
+    [compactSummary, blocks, text],
+  );
+
+  const isDetailsOpen =
+    detailsExpanded !== undefined ? detailsExpanded : internalOpen;
+  const toggleDetails = () => {
+    triggerHaptic('light');
+    if (onToggleDetails) {
+      onToggleDetails();
+    } else {
+      setInternalOpen((v) => !v);
+    }
+  };
+
+  if (!partitioned || !partitioned.hasDetails) {
+    return (
+      <div className="chat-answer-body">
+        <BlockList
+          blocks={blocks}
+          app={app}
+          onToast={onToast}
+          onFollowUp={onFollowUp}
+          turnId={turnId}
+        />
+      </div>
+    );
+  }
+
+  const { detailStats } = partitioned;
+  const metaParts: string[] = [];
+  if (detailStats.sectionCount > 0) metaParts.push(`섹션 ${detailStats.sectionCount}`);
+  if (detailStats.tableCount > 0) metaParts.push(`표 ${detailStats.tableCount}`);
+  if (detailStats.codeCount > 0) metaParts.push(`코드 ${detailStats.codeCount}`);
+  if (detailStats.fileCount > 0) metaParts.push(`링크·파일 ${detailStats.fileCount}`);
+  if (metaParts.length === 0) metaParts.push(`항목 ${detailStats.blockCount}개`);
+
   return (
     <div className="chat-answer-body">
       <BlockList
-        blocks={blocks}
+        blocks={partitioned.summaryBlocks}
         app={app}
         onToast={onToast}
         onFollowUp={onFollowUp}
         turnId={turnId}
+        headingStartIndex={0}
       />
+
+      {!isDetailsOpen ? (
+        <button
+          type="button"
+          className="v6-detail-toggle"
+          aria-expanded={false}
+          onClick={toggleDetails}
+        >
+          <span className="v6-detail-toggle-main">
+            <span className="v6-detail-toggle-title">자세히 보기</span>
+            <span className="v6-detail-toggle-meta">{metaParts.join(' · ')}</span>
+          </span>
+          <ChevronDown size={15} aria-hidden="true" />
+        </button>
+      ) : (
+        <div className="v6-details-drawer">
+          <div className="v6-details-drawer-head">
+            <span className="v6-detail-toggle-meta">
+              상세 내용 ({metaParts.join(' · ')})
+            </span>
+            <button
+              type="button"
+              className="v6-detail-collapse-btn"
+              onClick={toggleDetails}
+              aria-expanded={true}
+            >
+              <span>요약만 보기</span>
+              <ChevronUp size={13} aria-hidden="true" />
+            </button>
+          </div>
+          <BlockList
+            blocks={partitioned.detailBlocks}
+            app={app}
+            onToast={onToast}
+            onFollowUp={onFollowUp}
+            turnId={turnId}
+            headingStartIndex={partitioned.summaryHeadingCount}
+          />
+          <button
+            type="button"
+            className="v6-detail-toggle is-collapse"
+            aria-expanded={true}
+            onClick={toggleDetails}
+          >
+            <span className="v6-detail-toggle-title">요약으로 접기</span>
+            <ChevronUp size={15} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {partitioned.trailingFollowUps.length > 0 && (
+        <BlockList
+          blocks={partitioned.trailingFollowUps}
+          app={app}
+          onToast={onToast}
+          onFollowUp={onFollowUp}
+        />
+      )}
     </div>
   );
 }

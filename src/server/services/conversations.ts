@@ -676,6 +676,20 @@ function extractAgentApiMessage(
   return { sender, text: contentMatch[1].trim() };
 }
 
+interface CachedParsedTranscript {
+  sig: string;
+  turns: ChatTurn[];
+  totalSteps: number;
+  liveTask: ConversationLiveTask | null;
+}
+
+const TRANSCRIPT_PARSE_CACHE = new Map<string, CachedParsedTranscript>();
+const TRANSCRIPT_CACHE_MAX = 16;
+
+function getTaskMdPath(paths: AntigravityPaths, cid: string): string {
+  return path.join(paths.appDataDir, 'brain', cid, 'task.md');
+}
+
 async function loadFullEntriesByStep(
   fullPath: string,
   neededSteps: Set<number>,
@@ -690,21 +704,50 @@ async function loadFullEntriesByStep(
     crlfDelay: Infinity,
   });
 
-  for await (const line of rl) {
-    if (!line.trim()) continue;
-    try {
-      const entry = JSON.parse(line) as RawTranscriptEntry;
-      if (
-        typeof entry.step_index === 'number' &&
-        neededSteps.has(entry.step_index)
-      ) {
-        map.set(entry.step_index, entry);
+  try {
+    for await (const line of rl) {
+      if (!line.trim()) continue;
+      // Fast-path filter: skip expensive JSON.parse for earlier steps outside the slice window
+      const stepHint = line.match(/"step_index"\s*:\s*(\d+)/);
+      if (stepHint && !neededSteps.has(Number(stepHint[1]))) {
+        continue;
       }
-    } catch {
-      // Ignore malformed lines
+      try {
+        const entry = JSON.parse(line) as RawTranscriptEntry;
+        if (
+          typeof entry.step_index === 'number' &&
+          neededSteps.has(entry.step_index)
+        ) {
+          map.set(entry.step_index, entry);
+          if (map.size >= neededSteps.size) {
+            break;
+          }
+        }
+      } catch {
+        // Ignore malformed lines
+      }
     }
+  } finally {
+    rl.close();
   }
   return map;
+}
+
+function collectTruncatedNeededSteps(
+  list: RawTranscriptEntry[],
+  neededSteps: Set<number>,
+): void {
+  for (const parsed of list) {
+    if (
+      (parsed.type === 'USER_INPUT' || parsed.type === 'PLANNER_RESPONSE') &&
+      Array.isArray(parsed.truncated_fields) &&
+      (parsed.truncated_fields.includes('content') ||
+        parsed.truncated_fields.includes('tool_calls')) &&
+      typeof parsed.step_index === 'number'
+    ) {
+      neededSteps.add(parsed.step_index);
+    }
+  }
 }
 
 export async function getConversationTranscript(
@@ -717,15 +760,25 @@ export async function getConversationTranscript(
   const logsDir = path.join(paths.appDataDir, 'brain', cid, '.system_generated', 'logs');
   const compactPath = path.join(logsDir, 'transcript.jsonl');
   const fullPath = path.join(logsDir, 'transcript_full.jsonl');
+  const taskMdPath = getTaskMdPath(paths, cid);
+  const limit = Math.min(Math.max(options.limit ?? 120, 10), 400);
 
-  let meta: ConversationItem | null = null;
-  if (api.isConfigured()) {
-    meta = await getConversation(api, paths, cid).catch(() => null);
-  }
+  const metaPromise: Promise<ConversationItem | null> = api.isConfigured()
+    ? Promise.race([
+        getConversation(api, paths, cid).catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+      ])
+    : Promise.resolve(null);
 
-  const hasTranscriptFile = await pathExists(compactPath);
-  if (!hasTranscriptFile) {
-    const mdOnly = await readTaskMdIfExists(paths, cid);
+  const [meta, compactStat, fullStat, taskStat] = await Promise.all([
+    metaPromise,
+    fs.stat(compactPath).catch(() => null),
+    fs.stat(fullPath).catch(() => null),
+    fs.stat(taskMdPath).catch(() => null),
+  ]);
+
+  if (!compactStat) {
+    const mdOnly = taskStat ? await readTaskMdIfExists(paths, cid) : null;
     const liveTask = mdOnly ? extractLiveTaskFromEntries([], mdOnly) : null;
     return {
       conversationId: cid,
@@ -741,39 +794,86 @@ export async function getConversationTranscript(
     };
   }
 
-  const rawText = await fs.readFile(compactPath, 'utf8');
-  const entries: RawTranscriptEntry[] = [];
-  const neededFullSteps = new Set<number>();
+  const cacheSig = `${compactStat.mtimeMs}:${compactStat.size}:${fullStat?.mtimeMs ?? 0}:${fullStat?.size ?? 0}:${taskStat?.mtimeMs ?? 0}:${limit}`;
+  const cached = TRANSCRIPT_PARSE_CACHE.get(compactPath);
+  if (cached && cached.sig === cacheSig) {
+    return {
+      conversationId: cid,
+      title: meta?.title || '',
+      summary: meta?.summary || '',
+      runState: meta?.runState || 'RUN_STATE_IDLE',
+      projectId: meta?.projectId || '',
+      projectName: meta?.projectName || null,
+      turns: cached.turns,
+      totalSteps: cached.totalSteps,
+      hasTranscriptFile: true,
+      liveTask: cached.liveTask,
+    };
+  }
 
+  const [rawText, taskMdFallback] = await Promise.all([
+    fs.readFile(compactPath, 'utf8'),
+    taskStat ? readTaskMdIfExists(paths, cid) : Promise.resolve(null),
+  ]);
+
+  const entries: RawTranscriptEntry[] = [];
   for (const line of rawText.split(/\r?\n/)) {
     if (!line.trim()) continue;
     try {
-      const parsed = JSON.parse(line) as RawTranscriptEntry;
-      entries.push(parsed);
-      if (
-        (parsed.type === 'USER_INPUT' || parsed.type === 'PLANNER_RESPONSE') &&
-        Array.isArray(parsed.truncated_fields) &&
-        (parsed.truncated_fields.includes('content') ||
-          parsed.truncated_fields.includes('tool_calls')) &&
-        typeof parsed.step_index === 'number'
-      ) {
-        neededFullSteps.add(parsed.step_index);
-      }
+      entries.push(JSON.parse(line) as RawTranscriptEntry);
     } catch {
       // Skip malformed lines
     }
   }
 
-  const fullMap = await loadFullEntriesByStep(fullPath, neededFullSteps);
+  // Hydrate full content only for the recent entry window needed to fulfill `limit` turns,
+  // plus at most the latest pre-window step carrying truncated live task calls.
+  const sliceStart = Math.max(0, entries.length - (limit + 24));
+  const windowEntries = entries.slice(sliceStart);
+  const neededFullSteps = new Set<number>();
+  collectTruncatedNeededSteps(windowEntries, neededFullSteps);
 
-  const mergedEntries: RawTranscriptEntry[] = entries.map((rawEntry) =>
+  let extraLiveStepEntry: RawTranscriptEntry | null = null;
+  if (sliceStart > 0) {
+    for (let i = sliceStart - 1; i >= 0; i--) {
+      const e = entries[i];
+      if (!Array.isArray(e.tool_calls)) continue;
+      if (e.tool_calls.some((tc) => tc?.name === 'update_steps' || tc?.name === 'update_focus')) {
+        if (
+          Array.isArray(e.truncated_fields) &&
+          e.truncated_fields.includes('tool_calls') &&
+          typeof e.step_index === 'number'
+        ) {
+          neededFullSteps.add(e.step_index);
+        }
+        extraLiveStepEntry = e;
+        break;
+      }
+    }
+  }
+
+  const fullMap = fullStat
+    ? await loadFullEntriesByStep(fullPath, neededFullSteps)
+    : new Map<number, RawTranscriptEntry>();
+
+  const mergedWindow: RawTranscriptEntry[] = windowEntries.map((rawEntry) =>
     typeof rawEntry.step_index === 'number' && fullMap.has(rawEntry.step_index)
       ? fullMap.get(rawEntry.step_index)!
       : rawEntry,
   );
 
+  const liveTaskEntries = extraLiveStepEntry
+    ? [
+        typeof extraLiveStepEntry.step_index === 'number' &&
+        fullMap.has(extraLiveStepEntry.step_index)
+          ? fullMap.get(extraLiveStepEntry.step_index)!
+          : extraLiveStepEntry,
+        ...mergedWindow,
+      ]
+    : mergedWindow;
+
   const turns: ChatTurn[] = [];
-  for (const entry of mergedEntries) {
+  for (const entry of mergedWindow) {
 
     const stepIndex = entry.step_index ?? turns.length;
     const timestamp = entry.created_at ?? '';
@@ -826,10 +926,19 @@ export async function getConversationTranscript(
     }
   }
 
-  const limit = Math.min(Math.max(options.limit ?? 120, 10), 400);
   const sliced = turns.length > limit ? turns.slice(-limit) : turns;
-  const taskMdFallback = await readTaskMdIfExists(paths, cid);
-  const liveTask = extractLiveTaskFromEntries(mergedEntries, taskMdFallback);
+  const liveTask = extractLiveTaskFromEntries(liveTaskEntries, taskMdFallback);
+
+  if (TRANSCRIPT_PARSE_CACHE.size >= TRANSCRIPT_CACHE_MAX) {
+    const oldestKey = TRANSCRIPT_PARSE_CACHE.keys().next().value;
+    if (oldestKey) TRANSCRIPT_PARSE_CACHE.delete(oldestKey);
+  }
+  TRANSCRIPT_PARSE_CACHE.set(compactPath, {
+    sig: cacheSig,
+    turns: sliced,
+    totalSteps: entries.length,
+    liveTask,
+  });
 
   return {
     conversationId: cid,

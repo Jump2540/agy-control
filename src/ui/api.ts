@@ -88,10 +88,13 @@ const SLOW_TOOLS = new Set([
 
 const ALWAYS_RETRYABLE_READ_TOOLS = new Set([
   'get_system_overview',
+  'app_get_system_overview',
   'get_projects_and_settings',
   'get_accounts_status',
   'list_conversations',
+  'app_list_conversations',
   'get_conversation_transcript',
+  'app_get_conversation_transcript',
   'list_customizations',
   'get_orchestration_data',
   'app_get_integrations',

@@ -1151,7 +1151,9 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
       const limit = req.query.limit ? Number(req.query.limit) : 120;
       const runtimeId =
         typeof req.query.runtimeId === 'string' ? req.query.runtimeId : undefined;
-      res.json(
+      sendJsonMaybeGzip(
+        req,
+        res,
         await engine.getConversationTranscript(
           paramStr(req.params.id),
           limit,

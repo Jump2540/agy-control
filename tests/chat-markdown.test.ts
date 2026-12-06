@@ -10,6 +10,7 @@ import {
   formatMathForDisplay,
   parseInline,
   parseMarkdownBlocks,
+  partitionMarkdownForSummary,
   summarizeToolRunGroup,
   tokenizeCodeLines,
 } from '../src/ui/lib/chat-markdown.js';
@@ -379,4 +380,51 @@ test('deriveFollowUpQuestions generates up to 3 contextual followups unless expl
   assert.ok(
     suggestions.every((s) => s.label.length > 0 && s.prompt.length > 0),
   );
+});
+
+test('partitionMarkdownForSummary splits rich responses into curated summary + expandable details while preserving followups and headings', () => {
+  const shortMd = '## 간단 응답\n\n설정이 정상 적용되었습니다.';
+  const shortBlocks = parseMarkdownBlocks(shortMd);
+  const shortPart = partitionMarkdownForSummary(shortBlocks, shortMd);
+  assert.equal(shortPart.hasDetails, false);
+  assert.equal(shortPart.summaryBlocks.length, 2);
+
+  const richMd = [
+    '<agent-embed src="file:///C:/Users/maste/widget.html"></agent-embed>',
+    '',
+    '```metrics',
+    '테스트 | 37 / 37 | PASS | good',
+    '오버플로우 | 0 px | OK | good',
+    '```',
+    '',
+    '### 핵심 결과 요약',
+    '',
+    '모바일 로딩 속도와 바텀 시트 터치감을 대폭 개선했습니다.',
+    '',
+    '### 상세 변경 표',
+    '',
+    '| 항목 | 상태 | 결과 |',
+    '| :--- | :---: | ---: |',
+    '| 캐시 적중 | 완료 | 0 ms |',
+    '| 압축 전송 | 통과 | gzip |',
+    '',
+    '- **배포 경로**: `C:/Users/maste/.gemini/config/plugins/agy-control`',
+    '- **릴리스**: https://github.com/Jump2540/agy-control/releases/tag/v1.5.0',
+    '',
+    '```followups',
+    '- APK 바로 빌드해줘',
+    '```',
+  ].join('\n');
+
+  const richBlocks = parseMarkdownBlocks(richMd);
+  const part = partitionMarkdownForSummary(richBlocks, richMd);
+  assert.equal(part.hasDetails, true);
+  assert.equal(part.summaryHeadingCount, 1);
+  assert.equal(part.trailingFollowUps.length, 1);
+  assert.ok(part.summaryBlocks.some((b) => b.type === 'widget'));
+  assert.ok(part.summaryBlocks.some((b) => b.type === 'metrics'));
+  assert.ok(part.summaryBlocks.some((b) => b.type === 'paragraph'));
+  assert.equal(part.detailStats.sectionCount, 1);
+  assert.equal(part.detailStats.tableCount, 1);
+  assert.equal(part.detailStats.fileCount, 2);
 });

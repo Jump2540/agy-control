@@ -34,6 +34,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AgyEvent,
   ChatTurn,
   ConversationTranscriptResult,
   SendConversationMessageResult,
@@ -58,6 +59,11 @@ interface ChatViewPrefs {
   showTools: boolean;
   showFollowUps: boolean;
   instantFollowUpSend: boolean;
+  summaryFirst: boolean;
+}
+
+function getDefaultSummaryFirst(): boolean {
+  return typeof window !== 'undefined' ? window.innerWidth <= 600 : false;
 }
 
 const DEFAULT_CHAT_VIEW_PREFS: ChatViewPrefs = {
@@ -65,14 +71,66 @@ const DEFAULT_CHAT_VIEW_PREFS: ChatViewPrefs = {
   showTools: true,
   showFollowUps: true,
   instantFollowUpSend: true,
+  summaryFirst: true,
 };
 
 const VIEW_PREFS_STORAGE_KEY = 'agy_chat_view_prefs_v6';
+const TRANSCRIPT_CACHE_PREFIX = 'agy_tx_cache_v1:';
+const MEMORY_TRANSCRIPT_CACHE = new Map<string, ConversationTranscriptResult>();
+
+function readCachedTranscript(
+  conversationId: string,
+): ConversationTranscriptResult | null {
+  const mem = MEMORY_TRANSCRIPT_CACHE.get(conversationId);
+  if (mem) return mem;
+  try {
+    const raw = localStorage.getItem(
+      `${TRANSCRIPT_CACHE_PREFIX}${conversationId}`,
+    );
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ConversationTranscriptResult;
+    if (parsed && parsed.conversationId === conversationId && Array.isArray(parsed.turns)) {
+      MEMORY_TRANSCRIPT_CACHE.set(conversationId, parsed);
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedTranscript(data: ConversationTranscriptResult): void {
+  if (!data?.conversationId || !Array.isArray(data.turns)) return;
+  const compactTurns = data.turns.slice(-28);
+  const snapshot: ConversationTranscriptResult = {
+    ...data,
+    turns: compactTurns,
+  };
+  MEMORY_TRANSCRIPT_CACHE.set(data.conversationId, data);
+  try {
+    const serialized = JSON.stringify(snapshot);
+    if (serialized.length <= 120_000) {
+      localStorage.setItem(
+        `${TRANSCRIPT_CACHE_PREFIX}${data.conversationId}`,
+        serialized,
+      );
+    }
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
+
+function getInitialTurnLimit(): number {
+  return typeof window !== 'undefined' && window.innerWidth <= 600 ? 32 : 52;
+}
 
 function loadChatViewPrefs(): ChatViewPrefs {
+  const defaultSummary = getDefaultSummaryFirst();
   try {
     const raw = localStorage.getItem(VIEW_PREFS_STORAGE_KEY);
-    if (!raw) return DEFAULT_CHAT_VIEW_PREFS;
+    if (!raw) {
+      return { ...DEFAULT_CHAT_VIEW_PREFS, summaryFirst: defaultSummary };
+    }
     const parsed = JSON.parse(raw) as Partial<ChatViewPrefs>;
     return {
       adaptiveGrouping:
@@ -87,9 +145,13 @@ function loadChatViewPrefs(): ChatViewPrefs {
         typeof parsed.instantFollowUpSend === 'boolean'
           ? parsed.instantFollowUpSend
           : true,
+      summaryFirst:
+        typeof parsed.summaryFirst === 'boolean'
+          ? parsed.summaryFirst
+          : defaultSummary,
     };
   } catch {
-    return DEFAULT_CHAT_VIEW_PREFS;
+    return { ...DEFAULT_CHAT_VIEW_PREFS, summaryFirst: defaultSummary };
   }
 }
 
@@ -289,6 +351,7 @@ export function ConversationChatView({
   conversationId,
   initialTitle,
   lsConnected,
+  lastSseEvent,
   onBack,
   onToggleSidebar,
   onNewChat,
@@ -299,6 +362,7 @@ export function ConversationChatView({
   conversationId: string;
   initialTitle?: string;
   lsConnected: boolean;
+  lastSseEvent?: AgyEvent | null;
   onBack: () => void;
   onToggleSidebar?: () => void;
   onNewChat?: () => void;
@@ -306,8 +370,11 @@ export function ConversationChatView({
   onToast: (kind: 'info' | 'success' | 'error', msg: string) => void;
 }) {
   const [transcript, setTranscript] =
-    useState<ConversationTranscriptResult | null>(null);
-  const [loading, setLoading] = useState(true);
+    useState<ConversationTranscriptResult | null>(() =>
+      readCachedTranscript(conversationId),
+    );
+  const [loading, setLoading] = useState(() => !readCachedTranscript(conversationId));
+  const [turnLimit, setTurnLimit] = useState<number>(() => getInitialTurnLimit());
   const [prefs, setPrefs] = useState<ChatViewPrefs>(() => loadChatViewPrefs());
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [expandedThinking, setExpandedThinking] = useState<
@@ -318,6 +385,9 @@ export function ConversationChatView({
   );
   const [expandedToolItems, setExpandedToolItems] = useState<
     Record<string, boolean>
+  >({});
+  const [expandedDetails, setExpandedDetails] = useState<
+    Record<number, boolean>
   >({});
   const [rawTurns, setRawTurns] = useState<Record<number, boolean>>({});
   const [copiedTurn, setCopiedTurn] = useState<number | null>(null);
@@ -339,6 +409,7 @@ export function ConversationChatView({
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const viewMenuRef = useRef<HTMLDivElement | null>(null);
+  const fetchSeqRef = useRef(0);
 
   const updatePref = useCallback(
     <K extends keyof ChatViewPrefs>(key: K, value: ChatViewPrefs[K]) => {
@@ -357,38 +428,68 @@ export function ConversationChatView({
   );
 
   const loadTranscript = useCallback(
-    async (silent = false) => {
+    async (silent = false, limitOverride?: number) => {
+      const mySeq = ++fetchSeqRef.current;
+      const targetLimit = limitOverride ?? turnLimit;
       if (!silent) setLoading(true);
       try {
         const res = await callTool<ConversationTranscriptResult>(
           app,
           'app_get_conversation_transcript',
-          { conversationId, limit: 150 },
+          { conversationId, limit: targetLimit },
         );
+        if (mySeq !== fetchSeqRef.current) return;
         setTranscript(res);
+        writeCachedTranscript(res);
       } catch (err) {
-        if (!silent) {
+        if (!silent && mySeq === fetchSeqRef.current) {
           onToast('error', err instanceof Error ? err.message : String(err));
         }
       } finally {
-        if (!silent) setLoading(false);
+        if (!silent && mySeq === fetchSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
-    [app, conversationId, onToast],
+    [app, conversationId, turnLimit, onToast],
   );
 
   useEffect(() => {
-    setTranscript(null);
+    const cached = readCachedTranscript(conversationId);
+    const initialLim = getInitialTurnLimit();
+    setTurnLimit(initialLim);
+    setTranscript(cached);
+    setLoading(!cached);
     setCrossProjectPrompt(null);
     setExpandedThinking({});
     setExpandedTools({});
     setExpandedToolItems({});
+    setExpandedDetails({});
     setRawTurns({});
     setViewMenuOpen(false);
     setVotes(loadTurnVotes(conversationId));
     setShowScrollBottom(false);
-    void loadTranscript(false);
-  }, [conversationId, loadTranscript]);
+    // If cached snapshot exists, hydrate silently in background without flash of skeleton!
+    void loadTranscript(Boolean(cached), initialLim);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationId]);
+
+  useEffect(() => {
+    if (!lastSseEvent) return;
+    if (
+      lastSseEvent.type !== 'conversation.updated' &&
+      lastSseEvent.type !== 'conversation.created'
+    ) {
+      return;
+    }
+    const evCid =
+      typeof lastSseEvent.payload?.conversationId === 'string'
+        ? lastSseEvent.payload.conversationId
+        : undefined;
+    if (!evCid || evCid === conversationId) {
+      void loadTranscript(true);
+    }
+  }, [lastSseEvent, conversationId, loadTranscript]);
 
   useEffect(() => {
     if (!viewMenuOpen) return;
@@ -418,12 +519,13 @@ export function ConversationChatView({
 
   useEffect(() => {
     const isRunning = transcript?.runState === 'RUN_STATE_RUNNING';
-    const shouldPoll = isRunning || Date.now() < pollUntil;
-    if (!shouldPoll) return;
+    const inFastWindow = Date.now() < pollUntil;
+    if (!isRunning && !inFastWindow) return;
 
+    const intervalMs = inFastWindow ? 900 : 1350;
     const timer = window.setInterval(() => {
       void loadTranscript(true);
-    }, 2000);
+    }, intervalMs);
     return () => window.clearInterval(timer);
   }, [transcript?.runState, pollUntil, loadTranscript]);
 
@@ -650,17 +752,23 @@ export function ConversationChatView({
       setExpandedTools({});
       setExpandedThinking({});
       setExpandedToolItems({});
+      setExpandedDetails({});
       setViewMenuOpen(false);
       return;
     }
     const nextTools: Record<number, boolean> = {};
     const nextThinking: Record<number, boolean> = {};
+    const nextDetails: Record<number, boolean> = {};
     for (const dt of displayTurns) {
       if (dt.mergedToolCalls.length > 0) nextTools[dt.turn.stepIndex] = true;
       if (dt.mergedThinking.length > 0) nextThinking[dt.turn.stepIndex] = true;
+      if (dt.turn.role === 'assistant' && dt.turn.text?.trim()) {
+        nextDetails[dt.turn.stepIndex] = true;
+      }
     }
     setExpandedTools(nextTools);
     setExpandedThinking(nextThinking);
+    setExpandedDetails(nextDetails);
     setViewMenuOpen(false);
   }
 
@@ -699,19 +807,39 @@ export function ConversationChatView({
 
   function handleJumpToOutline(domId: string) {
     setViewMenuOpen(false);
-    const el = document.getElementById(domId);
-    if (!el) {
-      onToast('info', '해당 섹션을 현재 뷰에서 찾을 수 없습니다.');
+    const scrollToHeading = (targetEl: HTMLElement) => {
+      triggerHaptic('light');
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      targetEl.classList.remove('v6-jump-highlight');
+      void targetEl.offsetWidth;
+      targetEl.classList.add('v6-jump-highlight');
+      window.setTimeout(() => {
+        targetEl.classList.remove('v6-jump-highlight');
+      }, 1500);
+    };
+
+    const existing = document.getElementById(domId);
+    if (existing) {
+      scrollToHeading(existing);
       return;
     }
-    triggerHaptic('light');
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    el.classList.remove('v6-jump-highlight');
-    void el.offsetWidth;
-    el.classList.add('v6-jump-highlight');
-    window.setTimeout(() => {
-      el.classList.remove('v6-jump-highlight');
-    }, 1500);
+
+    // Heading may live inside collapsed "자세히 보기" — expand that turn first!
+    const m = domId.match(/^outline-(\d+)-\d+$/);
+    if (m) {
+      const turnStep = Number(m[1]);
+      setExpandedDetails((prev) => ({ ...prev, [turnStep]: true }));
+      window.setTimeout(() => {
+        const delayed = document.getElementById(domId);
+        if (delayed) {
+          scrollToHeading(delayed);
+        } else {
+          onToast('info', '해당 섹션을 현재 뷰에서 찾을 수 없습니다.');
+        }
+      }, 90);
+      return;
+    }
+    onToast('info', '해당 섹션을 현재 뷰에서 찾을 수 없습니다.');
   }
 
   return (
@@ -822,6 +950,20 @@ export function ConversationChatView({
                     </div>
                   </div>
                   <div className="v6-pop-label">표시 및 흐름 옵션</div>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={prefs.summaryFirst}
+                  className="v6-pop-item"
+                  onClick={() =>
+                    updatePref('summaryFirst', !prefs.summaryFirst)
+                  }
+                >
+                  <span>결과 요약 우선 (자세히 보기)</span>
+                  <span className="v6-pop-check">
+                    {prefs.summaryFirst ? '✓' : ''}
+                  </span>
+                </button>
                 <button
                   type="button"
                   role="menuitemcheckbox"
@@ -1004,7 +1146,27 @@ export function ConversationChatView({
             </p>
           </div>
         ) : (
-          displayTurns.map((dt, dtIdx) => {
+          <>
+            {transcript &&
+              transcript.totalSteps > transcript.turns.length &&
+              turnLimit < 240 && (
+                <div className="v6-load-more-wrap">
+                  <button
+                    type="button"
+                    className="v6-load-more-btn"
+                    onClick={() => {
+                      const nextLimit = Math.min(240, turnLimit + 60);
+                      setTurnLimit(nextLimit);
+                      void loadTranscript(true, nextLimit);
+                    }}
+                  >
+                    <span>
+                      이전 대화 더 보기 ({transcript.turns.length} / {transcript.totalSteps})
+                    </span>
+                  </button>
+                </div>
+              )}
+            {displayTurns.map((dt, dtIdx) => {
             const { turn, mergedThinking, mergedToolCalls, hasError } = dt;
             const isUser = turn.role === 'user';
             const thinkingOpen = Boolean(expandedThinking[turn.stepIndex]);
@@ -1249,6 +1411,14 @@ export function ConversationChatView({
                       app={app}
                       onToast={onToast}
                       onFollowUp={handleFollowUpAction}
+                      compactSummary={prefs.summaryFirst}
+                      detailsExpanded={Boolean(expandedDetails[turn.stepIndex])}
+                      onToggleDetails={() =>
+                        setExpandedDetails((prev) => ({
+                          ...prev,
+                          [turn.stepIndex]: !prev[turn.stepIndex],
+                        }))
+                      }
                     />
                   ))}
 
@@ -1330,7 +1500,8 @@ export function ConversationChatView({
                 )}
               </article>
             );
-          })
+          })}
+          </>
         )}
 
         {isRunning && (

@@ -2417,3 +2417,213 @@ export function deriveFollowUpQuestions(input: {
   return candidates.slice(0, 3);
 }
 
+export interface MarkdownPartitionResult {
+  hasDetails: boolean;
+  summaryBlocks: MarkdownBlock[];
+  detailBlocks: MarkdownBlock[];
+  trailingFollowUps: Extract<MarkdownBlock, { type: 'followups' }>[];
+  summaryHeadingCount: number;
+  detailStats: {
+    blockCount: number;
+    sectionCount: number;
+    codeCount: number;
+    tableCount: number;
+    fileCount: number;
+    charCount: number;
+  };
+}
+
+/**
+ * Splits a verbose/structured assistant response into a clean at-a-glance summary section
+ * and an expandable detail section ("자세히 보기") for fast mobile scanning and rendering.
+ */
+export function partitionMarkdownForSummary(
+  blocks: MarkdownBlock[],
+  rawText: string,
+): MarkdownPartitionResult {
+  const trailingFollowUps: Extract<MarkdownBlock, { type: 'followups' }>[] = [];
+  const mainBlocks: MarkdownBlock[] = [];
+  for (const b of blocks) {
+    if (b.type === 'followups') {
+      trailingFollowUps.push(b);
+    } else {
+      mainBlocks.push(b);
+    }
+  }
+
+  const trimmedLen = (rawText || '').trim().length;
+  const headingTotal = mainBlocks.filter((b) => b.type === 'heading').length;
+  const hasHeavyBlock = mainBlocks.some(
+    (b) =>
+      b.type === 'table' ||
+      b.type === 'doc' ||
+      b.type === 'spec_list' ||
+      (b.type === 'code' && b.code.split(/\r?\n/).length > 5),
+  );
+
+  const shouldConsiderSplit =
+    mainBlocks.length >= 4 &&
+    (trimmedLen > 480 || headingTotal >= 2 || hasHeavyBlock);
+
+  if (!shouldConsiderSplit) {
+    return {
+      hasDetails: false,
+      summaryBlocks: mainBlocks,
+      detailBlocks: [],
+      trailingFollowUps,
+      summaryHeadingCount: mainBlocks.filter(
+        (b) =>
+          b.type === 'heading' &&
+          inlineNodesToPlainText(b.children).trim().length > 0,
+      ).length,
+      detailStats: {
+        blockCount: 0,
+        sectionCount: 0,
+        codeCount: 0,
+        tableCount: 0,
+        fileCount: 0,
+        charCount: 0,
+      },
+    };
+  }
+
+  const summaryBlocks: MarkdownBlock[] = [];
+  let collectedLeadText = false;
+  let collectedHeading = false;
+  let splitIndex = mainBlocks.length;
+
+  for (let i = 0; i < mainBlocks.length; i++) {
+    const b = mainBlocks[i];
+    if (b.type === 'hr') {
+      if (summaryBlocks.length > 0) {
+        splitIndex = i + 1;
+        break;
+      }
+      continue;
+    }
+
+    const isVisualLead =
+      b.type === 'widget' ||
+      b.type === 'metrics' ||
+      b.type === 'progress' ||
+      b.type === 'callout';
+
+    if (isVisualLead && summaryBlocks.length < 4) {
+      summaryBlocks.push(b);
+      continue;
+    }
+
+    if (b.type === 'heading') {
+      if (collectedHeading && summaryBlocks.length >= 2) {
+        splitIndex = i;
+        break;
+      }
+      collectedHeading = true;
+      summaryBlocks.push(b);
+      continue;
+    }
+
+    if ((b.type === 'paragraph' || b.type === 'blockquote') && !collectedLeadText) {
+      collectedLeadText = true;
+      summaryBlocks.push(b);
+      // Stop right after we have at least one heading/visual card + lead summary sentence
+      if (summaryBlocks.length >= 2) {
+        splitIndex = i + 1;
+        break;
+      }
+      continue;
+    }
+
+    if (
+      (b.type === 'list' || b.type === 'timeline') &&
+      !collectedLeadText &&
+      summaryBlocks.length <= 2 &&
+      b.items.length <= 4
+    ) {
+      collectedLeadText = true;
+      summaryBlocks.push(b);
+      splitIndex = i + 1;
+      break;
+    }
+
+    // Stop cleanly before heavy detail sections (tables, long code, spec_lists, files, charts)
+    if (summaryBlocks.length >= 1) {
+      splitIndex = i;
+      break;
+    }
+
+    // Fallback: ensure summary has at least 1 anchor block
+    summaryBlocks.push(b);
+    splitIndex = i + 1;
+    break;
+  }
+
+  const detailBlocks = mainBlocks.slice(splitIndex);
+  const detailHasHeavy = detailBlocks.some(
+    (b) =>
+      b.type === 'table' ||
+      b.type === 'code' ||
+      b.type === 'doc' ||
+      b.type === 'spec_list' ||
+      b.type === 'file' ||
+      b.type === 'chart' ||
+      b.type === 'donut',
+  );
+
+  if (
+    summaryBlocks.length === 0 ||
+    (detailBlocks.length < 2 && !detailHasHeavy)
+  ) {
+    return {
+      hasDetails: false,
+      summaryBlocks: mainBlocks,
+      detailBlocks: [],
+      trailingFollowUps,
+      summaryHeadingCount: mainBlocks.filter(
+        (b) =>
+          b.type === 'heading' &&
+          inlineNodesToPlainText(b.children).trim().length > 0,
+      ).length,
+      detailStats: {
+        blockCount: 0,
+        sectionCount: 0,
+        codeCount: 0,
+        tableCount: 0,
+        fileCount: 0,
+        charCount: 0,
+      },
+    };
+  }
+
+  const sectionCount = detailBlocks.filter((b) => b.type === 'heading').length;
+  const codeCount = detailBlocks.filter((b) => b.type === 'code').length;
+  const tableCount = detailBlocks.filter((b) => b.type === 'table').length;
+  const fileCount = detailBlocks.reduce(
+    (sum, b) =>
+      sum + (b.type === 'file' ? b.items.length : b.type === 'sources' ? b.items.length : 0),
+    0,
+  );
+  const summaryHeadingCount = summaryBlocks.filter(
+    (b) =>
+      b.type === 'heading' &&
+      inlineNodesToPlainText(b.children).trim().length > 0,
+  ).length;
+
+  return {
+    hasDetails: true,
+    summaryBlocks,
+    detailBlocks,
+    trailingFollowUps,
+    summaryHeadingCount,
+    detailStats: {
+      blockCount: detailBlocks.length,
+      sectionCount,
+      codeCount,
+      tableCount,
+      fileCount,
+      charCount: Math.max(0, trimmedLen - Math.min(trimmedLen, 160 * summaryBlocks.length)),
+    },
+  };
+}
+
+

@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type {
+  AgyEvent,
   ConversationItem,
   ConversationListResult,
   ProjectItem,
@@ -36,6 +37,7 @@ export function ConversationsTab({
   canMessage,
   canUpdateContext,
   selectedChat,
+  lastSseEvent,
   onSelectChat,
   onToggleSidebar,
   onNewChat,
@@ -49,6 +51,7 @@ export function ConversationsTab({
   canMessage: boolean;
   canUpdateContext: boolean;
   selectedChat?: { id: string; title?: string } | null;
+  lastSseEvent?: AgyEvent | null;
   onSelectChat?: (chat: { id: string; title?: string } | null) => void;
   onToggleSidebar?: () => void;
   onNewChat?: () => void;
@@ -205,6 +208,7 @@ export function ConversationsTab({
         conversationId={activeChat.id}
         initialTitle={activeChat.title}
         lsConnected={Boolean(data?.lsConnected)}
+        lastSseEvent={lastSseEvent}
         onBack={() => {
           setActiveChat(null);
           onReload(includeArchived);

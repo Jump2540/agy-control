@@ -199,7 +199,7 @@ function McpAppShell() {
   );
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'AGY Control', version: '1.4.9' },
+    appInfo: { name: 'AGY Control', version: '1.5.0' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -2373,6 +2373,7 @@ function DashboardWorkspace({
                 canMessage={canMessage}
                 canUpdateContext={canUpdateContext}
                 selectedChat={selectedChat}
+                lastSseEvent={lastSseEvent}
                 onSelectChat={setSelectedChat}
                 onToggleSidebar={() => {
                   if (window.innerWidth <= 860) {
@@ -2402,6 +2403,7 @@ function DashboardWorkspace({
                   canMessage={canMessage}
                   canUpdateContext={canUpdateContext}
                   selectedChat={selectedChat}
+                  lastSseEvent={lastSseEvent}
                   onSelectChat={setSelectedChat}
                   onReload={(inc) => void loadConversations(inc)}
                   onToast={showToast}

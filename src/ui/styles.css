@@ -5441,4 +5441,147 @@ textarea {
     width: 38px;
     height: 38px;
   }
+
+  .v6-detail-toggle {
+    min-height: 42px;
+    padding: 9px 12px;
+    font-size: 13px;
+  }
+
+  .v6-detail-collapse-btn {
+    min-height: 34px;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+}
+
+/* ================================================================
+   Progressive Summary & Details Drawer + Load More Pill
+   ================================================================ */
+
+.v6-detail-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 12px 0 2px;
+  padding: 8px 12px;
+  border: 1px solid var(--chat-line);
+  border-radius: 10px;
+  background: var(--chat-surface);
+  color: var(--fg-primary);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.v6-detail-toggle:hover {
+  background: var(--chat-hover);
+  border-color: var(--fg-tertiary);
+}
+
+.v6-detail-toggle:active {
+  transform: scale(0.99);
+}
+
+.v6-detail-toggle.is-collapse {
+  justify-content: center;
+  gap: 6px;
+  margin-top: 10px;
+  background: transparent;
+  color: var(--fg-secondary);
+}
+
+.v6-detail-toggle-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.v6-detail-toggle-title {
+  font-weight: 600;
+  color: var(--fg-primary);
+  white-space: nowrap;
+}
+
+.v6-detail-toggle-meta {
+  font-size: 11.5px;
+  color: var(--fg-tertiary);
+}
+
+@keyframes v6-details-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.v6-details-drawer {
+  margin-top: 10px;
+  padding-left: 11px;
+  border-left: 2px solid var(--chat-line);
+  animation: v6-details-in 200ms var(--ease-spring) both;
+}
+
+.v6-details-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.v6-detail-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--chat-line);
+  background: var(--chat-panel);
+  color: var(--fg-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.v6-detail-collapse-btn:hover {
+  background: var(--chat-hover);
+  color: var(--fg-primary);
+}
+
+.v6-load-more-wrap {
+  display: flex;
+  justify-content: center;
+  margin: 0 0 4px;
+}
+
+.v6-load-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--chat-line);
+  background: var(--chat-panel);
+  color: var(--fg-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.v6-load-more-btn:hover {
+  background: var(--chat-hover);
+  color: var(--fg-primary);
 }
