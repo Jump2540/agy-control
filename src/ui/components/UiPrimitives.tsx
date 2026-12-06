@@ -112,14 +112,28 @@ export function Modal({
   children: React.ReactNode;
 }) {
   useEffect(() => {
-    if (!open) return;
+    if (!open || typeof window === 'undefined') return;
+    const win = window as unknown as {
+      __agyCloseActiveOverlay?: (() => boolean) | null;
+    };
+    const prevOverlay = win.__agyCloseActiveOverlay;
+    const closeSelf = () => {
+      onClose();
+      return true;
+    };
+    win.__agyCloseActiveOverlay = closeSelf;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (win.__agyCloseActiveOverlay === closeSelf) {
+        win.__agyCloseActiveOverlay = prevOverlay ?? null;
+      }
+    };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -137,6 +151,106 @@ export function Modal({
       </div>
     </div>
   );
+}
+
+export function ToggleSwitch({
+  checked,
+  disabled,
+  label,
+  hint,
+  onChange,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  label: string;
+  hint?: string;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <label className={`v6-switch-row ${disabled ? 'is-disabled' : ''}`}>
+      <span className="v6-switch-copy">
+        <span className="v6-switch-label">{label}</span>
+        {hint && <span className="v6-switch-hint">{hint}</span>}
+      </span>
+      <span className="v6-switch-control">
+        <input
+          type="checkbox"
+          className="v6-switch-input"
+          checked={checked}
+          disabled={disabled}
+          onChange={(e) => {
+            triggerHaptic('light');
+            onChange(e.target.checked);
+          }}
+        />
+        <span className="v6-switch-track" aria-hidden="true">
+          <span className="v6-switch-thumb" />
+        </span>
+      </span>
+    </label>
+  );
+}
+
+interface ErrorBoundaryProps {
+  resetKey?: string;
+  onGoHome?: () => void;
+  children: React.ReactNode;
+}
+
+interface ErrorBoundaryState {
+  error: Error | null;
+}
+
+export class TabErrorBoundary extends React.Component<
+  ErrorBoundaryProps,
+  ErrorBoundaryState
+> {
+  state: ErrorBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { error };
+  }
+
+  componentDidUpdate(prevProps: ErrorBoundaryProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="card v6-error-fallback" role="alert">
+          <strong>화면 표시 중 오류가 발생했습니다</strong>
+          <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
+            {this.state.error.message || '일시적인 데이터 형식 불일치로 화면을 복구했습니다.'}
+          </p>
+          <div className="row" style={{ gap: 8, marginTop: 4 }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => this.setState({ error: null })}
+            >
+              다시 시도
+            </button>
+            {this.props.onGoHome && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  this.setState({ error: null });
+                  this.props.onGoHome?.();
+                }}
+              >
+                홈으로 이동
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 export type QuotaTone = 'ok' | 'warn' | 'danger' | 'muted';

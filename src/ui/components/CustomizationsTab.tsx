@@ -7,8 +7,8 @@ import {
   RefreshCw,
   Server,
   ShieldCheck,
-  Sparkles,
   Trash2,
+  Wand2,
   Webhook,
 } from 'lucide-react';
 import type {
@@ -397,7 +397,7 @@ export function CustomizationsTab({
             setScopeFilter('all');
           }}
           options={[
-            { id: 'skills', label: 'Skills', count: data?.skills.length ?? 0, icon: <Sparkles size={13} /> },
+            { id: 'skills', label: 'Skills', count: data?.skills.length ?? 0, icon: <Wand2 size={13} /> },
             { id: 'rules', label: 'Rules', count: data?.rules.length ?? 0, icon: <BookOpen size={13} /> },
             { id: 'plugins', label: 'Plugins', count: data?.plugins.length ?? 0, icon: <Blocks size={13} /> },
             { id: 'hooks', label: 'Hooks', count: data?.hooks.length ?? 0, icon: <Webhook size={13} /> },

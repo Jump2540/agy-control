@@ -30,7 +30,7 @@ import {
   sendChatMessage,
 } from '../api.js';
 import { triggerHaptic } from '../feedback.js';
-import { Modal, SegmentedControl } from './UiPrimitives.js';
+import { Modal, SegmentedControl, ToggleSwitch } from './UiPrimitives.js';
 import { ConversationChatView } from './ConversationChatView.js';
 import {
   ProgressPinContextMenu,
@@ -491,20 +491,19 @@ export function ConversationsTab({
 
       {data?.lsConnected && (
         <>
-          <div className="card" style={{ padding: '11px 13px' }}>
-            <div className="row" style={{ gap: 8 }}>
-              <div className="all-quota-search">
-                <Search size={13} className="muted" />
-                <input
-                  className="input"
-                  placeholder="제목, 요약, 태그 검색..."
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-              </div>
+          <div className="card v6-conv-filter-card">
+            <div className="all-quota-search">
+              <Search size={13} className="muted" />
+              <input
+                className="input"
+                placeholder="제목, 요약, 태그 검색..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <div className="v6-conv-filter-row">
               <select
-                className="select"
-                style={{ width: 'auto', minWidth: 132 }}
+                className="select v6-conv-project-select"
                 value={projectFilter}
                 onChange={(e) => setProjectFilter(e.target.value)}
               >
@@ -515,7 +514,7 @@ export function ConversationsTab({
                   </option>
                 ))}
               </select>
-              <label className="row" style={{ fontSize: 12, cursor: 'pointer', gap: 5 }}>
+              <label className="v6-conv-archived-toggle">
                 <input
                   type="checkbox"
                   checked={includeArchived}
@@ -525,10 +524,10 @@ export function ConversationsTab({
                     onReload(next);
                   }}
                 />
-                보관 포함
+                <span>보관 포함</span>
               </label>
             </div>
-            <div className="row" style={{ marginTop: 9, justifyContent: 'space-between' }}>
+            <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'nowrap' }}>
               <SegmentedControl
                 size="sm"
                 value={filterMode}
@@ -540,7 +539,7 @@ export function ConversationsTab({
                   { id: 'starred', label: '별표' },
                 ]}
               />
-              <span className="muted mono" style={{ fontSize: 11 }}>
+              <span className="muted mono" style={{ fontSize: 11, flexShrink: 0 }}>
                 {filtered.length}개
               </span>
             </div>

@@ -14,7 +14,6 @@ import {
   MessageSquare,
   RefreshCw,
   Server,
-  Sparkles,
   Wrench,
   X,
 } from 'lucide-react';
@@ -237,7 +236,6 @@ export function OverviewTab({
             <AccountAvatar
               name={activeEmail || 'AG'}
               size={18}
-              status={authExpired ? 'danger' : hasAuth ? 'online' : 'warn'}
             />
             <span className="nav-title-ellipsis">
               {activeEmail ?? '계정 미연결'}
@@ -251,21 +249,26 @@ export function OverviewTab({
               className="pill pill-info mono"
               style={{ cursor: 'pointer' }}
               onClick={() => onNavigate('usage')}
+              title={`${formatQuotaWindowLabel(b)} ${b.remainingPercent}% (${formatQuotaCountdown(b.resetTime)})`}
             >
-              {formatQuotaWindowLabel(b)} {b.remainingPercent}% (
-              {formatQuotaCountdown(b.resetTime)})
+              {formatQuotaWindowLabel(b)} {Math.round(b.remainingPercent)}% ·{' '}
+              {formatQuotaCountdown(b.resetTime).replace(/\s*후\s*리셋$/, '')}
             </button>
           ))}
 
-          {counts && (
+          {(counts || mergedConversations.length > 0) && (
             <button
               type="button"
               className="pill"
               style={{ cursor: 'pointer' }}
               onClick={() => onNavigate('conversations')}
             >
-              대화 {counts.conversationsActive ?? '-'} (실행{' '}
-              {counts.conversationsRunning ?? 0})
+              대화 {counts?.conversationsActive ?? mergedConversations.length} (실행{' '}
+              {counts?.conversationsRunning ??
+                mergedConversations.filter(
+                  (c) => c.runState === 'RUN_STATE_RUNNING',
+                ).length}
+              )
             </button>
           )}
 
@@ -440,11 +443,15 @@ export function OverviewTab({
                   </span>
                 </div>
                 <div className="kpi-value">
-                  {counts?.conversationsActive ?? '-'}
+                  {counts?.conversationsActive ?? mergedConversations.length}
                 </div>
                 <div className="kpi-meta">
-                  실행 중 {counts?.conversationsRunning ?? 0} · 보관{' '}
-                  {counts?.conversationsArchived ?? 0}
+                  실행 중{' '}
+                  {counts?.conversationsRunning ??
+                    mergedConversations.filter(
+                      (c) => c.runState === 'RUN_STATE_RUNNING',
+                    ).length}{' '}
+                  · 보관 {counts?.conversationsArchived ?? 0}
                 </div>
               </div>
 
@@ -455,7 +462,7 @@ export function OverviewTab({
                 <div className="kpi-label">
                   <span>스킬·규칙·MCP</span>
                   <span className="kpi-icon-box">
-                    <Sparkles size={13} />
+                    <Wrench size={13} />
                   </span>
                 </div>
                 <div className="kpi-value">

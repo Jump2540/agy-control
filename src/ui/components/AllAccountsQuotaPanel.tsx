@@ -8,7 +8,6 @@ import {
   Loader2,
   RefreshCw,
   Search,
-  Sparkles,
   Users,
   Zap,
 } from 'lucide-react';
@@ -148,10 +147,31 @@ export function AllAccountsQuotaPanel({
       null,
     [items, summary?.bestAccountKey],
   );
-  const soonestResetItem = useMemo(
-    () => items.find((a) => a.key === summary?.soonestResetAccountKey) ?? null,
-    [items, summary?.soonestResetAccountKey],
-  );
+  const { soonestItem, soonestTime } = useMemo(() => {
+    if (summary?.soonestResetTime) {
+      return {
+        soonestItem:
+          items.find((a) => a.key === summary.soonestResetAccountKey) ?? null,
+        soonestTime: summary.soonestResetTime,
+      };
+    }
+    const now = Date.now();
+    let bestItemFound: AccountQuotaSummaryItem | null = null;
+    let bestTs = Infinity;
+    let bestStr: string | null = null;
+    for (const acc of items) {
+      for (const candidate of [acc.fiveHourResetTime, acc.weeklyResetTime]) {
+        if (!candidate) continue;
+        const ts = Date.parse(candidate);
+        if (Number.isFinite(ts) && ts > now && ts < bestTs) {
+          bestTs = ts;
+          bestStr = candidate;
+          bestItemFound = acc;
+        }
+      }
+    }
+    return { soonestItem: bestItemFound, soonestTime: bestStr };
+  }, [items, summary?.soonestResetTime, summary?.soonestResetAccountKey]);
   const activeItem = useMemo(
     () => items.find((a) => a.isActive) ?? null,
     [items],
@@ -259,13 +279,13 @@ export function AllAccountsQuotaPanel({
             </span>
           </div>
           <strong style={{ fontSize: 13.5, marginTop: 2 }}>
-            {summary?.soonestResetTime
-              ? formatQuotaCountdown(summary.soonestResetTime)
+            {soonestTime
+              ? formatQuotaCountdown(soonestTime)
               : '예정 없음'}
           </strong>
           <span className="muted mono line-clamp-1" style={{ fontSize: 11 }}>
-            {soonestResetItem
-              ? soonestResetItem.email || soonestResetItem.alias
+            {soonestItem
+              ? soonestItem.email || soonestItem.alias
               : '-'}
           </span>
         </div>
@@ -377,7 +397,7 @@ export function AllAccountsQuotaPanel({
             const weekTone = quotaToneForPercent(item.weeklyRemainingPercent);
             const isBest =
               item.key === bestItem?.key && item.freshness !== 'unfetched';
-            const extraBuckets = item.buckets.filter(
+            const extraBuckets = (item.buckets ?? []).filter(
               (b) =>
                 b.window.toLowerCase() !== '5h' &&
                 !b.id.toLowerCase().includes('5h') &&
@@ -441,7 +461,7 @@ export function AllAccountsQuotaPanel({
                           )}
                           {isBest && !item.isActive && (
                             <span className="pill pill-info">
-                              <Sparkles size={10} /> 여유 1위
+                              <Crown size={10} /> 여유 1위
                             </span>
                           )}
                         </div>
@@ -530,7 +550,7 @@ export function AllAccountsQuotaPanel({
                   )}
 
                   {/* Extra Buckets & Model Breakdown */}
-                  {(extraBuckets.length > 0 || item.modelQuotas.length > 0) && (
+                  {(extraBuckets.length > 0 || (item.modelQuotas?.length ?? 0) > 0) && (
                     <div className="all-quota-model-chips">
                       {extraBuckets.map((b) => (
                         <span key={b.id} className="model-mini-chip">
@@ -548,7 +568,7 @@ export function AllAccountsQuotaPanel({
                           </span>
                         </span>
                       ))}
-                      {item.modelQuotas.slice(0, 6).map((m) => (
+                      {(item.modelQuotas ?? []).slice(0, 6).map((m) => (
                         <span key={m.modelId} className="model-mini-chip">
                           <span
                             className={`dot ${

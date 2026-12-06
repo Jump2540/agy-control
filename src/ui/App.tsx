@@ -17,7 +17,6 @@ import {
   Radio,
   RefreshCw,
   Search,
-  Sparkles,
   SquarePen,
   Sun,
   Users,
@@ -121,6 +120,7 @@ import {
   AccountAvatar,
   BrandGlyph,
   Modal,
+  TabErrorBoundary,
   Toast,
   ToastState,
 } from './components/UiPrimitives.js';
@@ -1457,6 +1457,7 @@ function DashboardWorkspace({
     liveTask: ConversationLiveTask | null;
     isRunning?: boolean;
   } | null>(null);
+  const mainScrollRef = useRef<HTMLDivElement | null>(null);
   const lastProgressSigRef = useRef<Map<string, string>>(new Map());
   const seenNotifIdsRef = useRef<Set<string>>(
     new Set(notifFeed.map((it) => it.id)),
@@ -2211,7 +2212,9 @@ function DashboardWorkspace({
     bootstrappedRef.current = true;
     let cancelled = false;
 
+    let conversationsStarted = false;
     const fallbackStagedLoad = () => {
+      conversationsStarted = true;
       void loadOverview();
       void loadQuotaHeader(false);
       void loadConversations(false);
@@ -2278,7 +2281,8 @@ function DashboardWorkspace({
           });
         }
         // Hydrate full live LS overview + conversations quietly without blocking initial render
-        void loadOverview();
+        conversationsStarted = true;
+        void loadOverview({ silent: true });
         void loadConversations(false);
       } catch {
         if (!cancelled) {
@@ -2295,7 +2299,7 @@ function DashboardWorkspace({
             overview: false,
             accounts: false,
             allQuota: false,
-            conversations: false,
+            ...(!conversationsStarted ? { conversations: false } : {}),
           }));
         }
       }
@@ -2590,6 +2594,9 @@ function DashboardWorkspace({
       setSelectedChat(null);
     }
     setMobileDrawerOpen(false);
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTop = 0;
+    }
   }
 
   function openRecentChat(conv: ConversationItem) {
@@ -2599,6 +2606,9 @@ function DashboardWorkspace({
     });
     setActiveTab('conversations');
     setMobileDrawerOpen(false);
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTop = 0;
+    }
   }
 
   const counts = overview?.counts;
@@ -2611,7 +2621,7 @@ function DashboardWorkspace({
     icon: React.ComponentType<{ size?: number }>;
     badge?: string | number | null;
   }> = [
-    { id: 'overview', label: '새 채팅 · 홈', icon: Sparkles },
+    { id: 'overview', label: '새 채팅 · 홈', icon: BrandGlyph },
     {
       id: 'conversations',
       label: '대화 목록',
@@ -2783,9 +2793,11 @@ function DashboardWorkspace({
               className="muted"
               style={{ padding: '6px 11px', fontSize: 12 }}
             >
-              {conversationsData?.lsConnected
-                ? '표시할 대화가 없습니다.'
-                : 'LS 연결 시 표시됩니다.'}
+              {loadingTab.conversations
+                ? '불러오는 중...'
+                : conversationsData?.lsConnected || lsConnected
+                  ? '표시할 대화가 없습니다.'
+                  : 'LS 연결 시 표시됩니다.'}
             </div>
           ) : (
             recentChats.map((c) => {
@@ -3061,8 +3073,13 @@ function DashboardWorkspace({
 
         {/* Active View Surface */}
         <div
+          ref={mainScrollRef}
           className={`main-scroll ${isFullHeightChat ? 'no-outer-scroll' : ''}`}
         >
+          <TabErrorBoundary
+            resetKey={`${activeTab}:${selectedChat?.id ?? ''}`}
+            onGoHome={() => navigateToTab('overview')}
+          >
           {activeTab === 'overview' && (
             <div key="view-overview" className="view-enter view-enter-full">
               <OverviewTab
@@ -3272,6 +3289,7 @@ function DashboardWorkspace({
               )}
             </div>
           )}
+          </TabErrorBoundary>
         </div>
       </div>
 

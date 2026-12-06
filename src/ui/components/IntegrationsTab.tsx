@@ -48,7 +48,7 @@ import {
   isNativeAndroidNotifications,
   openOsNotificationSettings,
 } from '../notifications.js';
-import { CopyField, Modal } from './UiPrimitives.js';
+import { CopyField, Modal, ToggleSwitch } from './UiPrimitives.js';
 
 export function IntegrationsTab({
   app,
@@ -387,129 +387,84 @@ const unsubscribe = agy.subscribeEvents((ev) => {
               )}
             </div>
 
-            <div className="v6-notif-toggle-grid">
-              <label className="v6-notif-toggle">
-                <input
-                  type="checkbox"
+            <div className="v6-notif-groups">
+              <div className="v6-notif-group">
+                <div className="v6-notif-group-title">기본 · 백그라운드</div>
+                <ToggleSwitch
                   checked={notifPrefs.enabled}
-                  onChange={(e) =>
-                    onUpdateNotifPrefs({ enabled: e.target.checked })
-                  }
+                  label="앱 알림 전체 활성화"
+                  hint="작업 완료, 대기열 및 시스템 알림 수신"
+                  onChange={(v) => onUpdateNotifPrefs({ enabled: v })}
                 />
-                <span>앱 알림 전체 활성화</span>
-              </label>
-
-              {appInfo.isNativeAndroid && (
-                <label className="v6-notif-toggle">
-                  <input
-                    type="checkbox"
+                {appInfo.isNativeAndroid && (
+                  <ToggleSwitch
                     checked={notifPrefs.backgroundServiceEnabled}
                     disabled={!notifPrefs.enabled}
-                    onChange={(e) =>
-                      onUpdateNotifPrefs({
-                        backgroundServiceEnabled: e.target.checked,
-                      })
+                    label="백그라운드 상시 감지 서비스"
+                    hint="화면이 꺼져 있어도 실시간 완료 및 진행상황 갱신"
+                    onChange={(v) =>
+                      onUpdateNotifPrefs({ backgroundServiceEnabled: v })
                     }
                   />
-                  <span>백그라운드 상시 감지 서비스</span>
-                </label>
-              )}
+                )}
+              </div>
 
-              <label className="v6-notif-toggle">
-                <input
-                  type="checkbox"
+              <div className="v6-notif-group">
+                <div className="v6-notif-group-title">수신 알림 유형</div>
+                <ToggleSwitch
                   checked={notifPrefs.taskCompleted}
                   disabled={!notifPrefs.enabled}
-                  onChange={(e) =>
-                    onUpdateNotifPrefs({ taskCompleted: e.target.checked })
-                  }
+                  label="작업 완료 · 응답 도착"
+                  onChange={(v) => onUpdateNotifPrefs({ taskCompleted: v })}
                 />
-                <span>작업 완료 · 응답 도착</span>
-              </label>
-
-              <label className="v6-notif-toggle">
-                <input
-                  type="checkbox"
+                <ToggleSwitch
                   checked={notifPrefs.queueUpdates}
                   disabled={!notifPrefs.enabled}
-                  onChange={(e) =>
-                    onUpdateNotifPrefs({ queueUpdates: e.target.checked })
-                  }
+                  label="대기열 전송 · 실패 알림"
+                  onChange={(v) => onUpdateNotifPrefs({ queueUpdates: v })}
                 />
-                <span>대기열 전송 · 실패 알림</span>
-              </label>
-
-              <label className="v6-notif-toggle">
-                <input
-                  type="checkbox"
+                <ToggleSwitch
                   checked={notifPrefs.accountAlerts}
                   disabled={!notifPrefs.enabled}
-                  onChange={(e) =>
-                    onUpdateNotifPrefs({ accountAlerts: e.target.checked })
-                  }
+                  label="계정 인증 만료 · 할당량 20% 이하"
+                  onChange={(v) => onUpdateNotifPrefs({ accountAlerts: v })}
                 />
-                <span>계정 인증 만료 · 할당량 20% 이하</span>
-              </label>
-
-              <label className="v6-notif-toggle">
-                <input
-                  type="checkbox"
+                <ToggleSwitch
                   checked={notifPrefs.systemAlerts}
                   disabled={!notifPrefs.enabled}
-                  onChange={(e) =>
-                    onUpdateNotifPrefs({ systemAlerts: e.target.checked })
-                  }
+                  label="워커 · 앱 업데이트 알림"
+                  onChange={(v) => onUpdateNotifPrefs({ systemAlerts: v })}
                 />
-                <span>워커 · 앱 업데이트 알림</span>
-              </label>
+              </div>
 
-              <label className="v6-notif-toggle">
-                <input
-                  type="checkbox"
+              <div className="v6-notif-group">
+                <div className="v6-notif-group-title">인앱 배너 · 피드백</div>
+                <ToggleSwitch
                   checked={notifPrefs.inAppBanners}
                   disabled={!notifPrefs.enabled}
-                  onChange={(e) =>
-                    onUpdateNotifPrefs({ inAppBanners: e.target.checked })
-                  }
+                  label="인앱 상단 팝업 배너 표시"
+                  hint="앱 사용 중 상단에 인터랙티브 알림 배너 표시"
+                  onChange={(v) => onUpdateNotifPrefs({ inAppBanners: v })}
                 />
-                <span>인앱 상단 팝업 배너 표시</span>
-              </label>
-
-              <label className="v6-notif-toggle">
-                <input
-                  type="checkbox"
+                <ToggleSwitch
                   checked={notifPrefs.onlyWhenInactive}
                   disabled={!notifPrefs.enabled}
-                  onChange={(e) =>
-                    onUpdateNotifPrefs({ onlyWhenInactive: e.target.checked })
-                  }
+                  label="현재 보고 있는 대화는 배너 생략"
+                  onChange={(v) => onUpdateNotifPrefs({ onlyWhenInactive: v })}
                 />
-                <span>현재 보고 있는 대화는 배너 생략</span>
-              </label>
-
-              <label className="v6-notif-toggle">
-                <input
-                  type="checkbox"
+                <ToggleSwitch
                   checked={notifPrefs.sound}
                   disabled={!notifPrefs.enabled}
-                  onChange={(e) =>
-                    onUpdateNotifPrefs({ sound: e.target.checked })
-                  }
+                  label="알림 소리"
+                  onChange={(v) => onUpdateNotifPrefs({ sound: v })}
                 />
-                <span>소리</span>
-              </label>
-
-              <label className="v6-notif-toggle">
-                <input
-                  type="checkbox"
+                <ToggleSwitch
                   checked={notifPrefs.vibrate}
                   disabled={!notifPrefs.enabled}
-                  onChange={(e) =>
-                    onUpdateNotifPrefs({ vibrate: e.target.checked })
-                  }
+                  label="진동 햅틱"
+                  onChange={(v) => onUpdateNotifPrefs({ vibrate: v })}
                 />
-                <span>진동</span>
-              </label>
+              </div>
             </div>
           </div>
         </div>
@@ -562,19 +517,18 @@ const unsubscribe = agy.subscribeEvents((ev) => {
             </button>
           </div>
 
-          <div className="row" style={{ justifyContent: 'space-between' }}>
-            <label className="row" style={{ cursor: 'pointer', fontSize: 12 }}>
-              <input
-                type="checkbox"
-                checked={autoUpdateOn}
-                onChange={(e) => {
-                  setAutoUpdateOn(e.target.checked);
-                  setAutoUpdateEnabled(e.target.checked);
-                }}
-              />
-              앱 실행 시 GitHub Releases에서 자동 업데이트 확인
-            </label>
-            {gw && (
+          <div className="v6-notif-group">
+            <ToggleSwitch
+              checked={autoUpdateOn}
+              label="실행 시 GitHub Releases 자동 업데이트 확인"
+              onChange={(checked) => {
+                setAutoUpdateOn(checked);
+                setAutoUpdateEnabled(checked);
+              }}
+            />
+          </div>
+          {gw && (
+            <div className="row" style={{ justifyContent: 'flex-end' }}>
               <a
                 className="btn btn-sm"
                 href={`${gw.baseUrl}/download/latest.apk`}
@@ -585,8 +539,8 @@ const unsubscribe = agy.subscribeEvents((ev) => {
                 <Download size={12} />
                 로컬 서버 APK 다운로드
               </a>
-            )}
-          </div>
+            </div>
+          )}
 
           {updateResult && (
             <div

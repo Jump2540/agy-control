@@ -121,7 +121,10 @@ export function UsageTab({
               {
                 id: 'all-accounts',
                 label: '전체 계정 잔여량',
-                count: allAccountsQuota?.totalAccounts ?? 0,
+                count:
+                  allAccountsQuota?.totalAccounts ??
+                  allAccountsQuota?.accounts?.length ??
+                  0,
                 icon: <Gauge size={13} />,
               },
               {
@@ -161,7 +164,10 @@ export function UsageTab({
               {
                 id: 'all-accounts',
                 label: '전체 계정 잔여량',
-                count: allAccountsQuota?.totalAccounts ?? 0,
+                count:
+                  allAccountsQuota?.totalAccounts ??
+                  allAccountsQuota?.accounts?.length ??
+                  0,
                 icon: <Gauge size={13} />,
               },
               {
