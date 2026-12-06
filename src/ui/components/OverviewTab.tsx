@@ -1,10 +1,10 @@
 import React, { useRef, useState } from 'react';
 import {
   Activity,
+  ArrowRightLeft,
   ArrowUp,
   Bot,
   ChevronDown,
-  ChevronRight,
   ChevronUp,
   FolderGit2,
   Gauge,
@@ -13,13 +13,12 @@ import {
   RefreshCw,
   Server,
   Sparkles,
-  Users,
+  Wrench,
 } from 'lucide-react';
 import type {
   AccountQuotaData,
   AccountsSystemSnapshot,
   ConversationItem,
-  RuntimeBrokerSnapshot,
   SystemOverview,
   TabId,
 } from '../../shared/types.js';
@@ -29,13 +28,12 @@ import {
 } from '../../shared/quota-utils.js';
 import { formatBytes } from '../api.js';
 import { LiveTaskCard } from './LiveTaskCard.js';
-import { AccountAvatar, CopyField, QuotaRing } from './UiPrimitives.js';
+import { AccountAvatar, CopyField } from './UiPrimitives.js';
 
 export function OverviewTab({
   overview,
   quota,
   accounts,
-  runtimes,
   conversations,
   loading,
   canMessage,
@@ -44,12 +42,10 @@ export function OverviewTab({
   onNavigate,
   onOpenConversation,
   onQuickPrompt,
-  onSwitchRuntime,
 }: {
   overview: SystemOverview | null;
   quota?: AccountQuotaData | null;
   accounts?: AccountsSystemSnapshot | null;
-  runtimes?: RuntimeBrokerSnapshot | null;
   conversations?: ConversationItem[];
   loading: boolean;
   canMessage: boolean;
@@ -58,7 +54,6 @@ export function OverviewTab({
   onNavigate: (tab: TabId) => void;
   onOpenConversation?: (conv: ConversationItem) => void;
   onQuickPrompt: (prompt: string, model: string) => Promise<void> | void;
-  onSwitchRuntime?: (runtimeId: string) => Promise<void> | void;
 }) {
   const [prompt, setPrompt] = useState('');
   const [modelTier, setModelTier] = useState('flash');
@@ -90,30 +85,12 @@ export function OverviewTab({
     ) ??
     null;
 
-  const activeRuntime =
-    runtimes?.runtimes.find((r) => r.runtimeId === runtimes.activeRuntimeId) ??
-    null;
-  const autoSwitchTargets =
-    runtimes?.runtimes.filter((r) => r.supportsAutoSwitch) ?? [];
+  const activeEmail = accounts?.activeSession?.email ?? null;
+  const hasAuth = Boolean(accounts?.activeSession?.hasValidAuth);
+  const authExpired = Boolean(accounts?.activeSession?.expiredDetected);
   const primaryBuckets = quota?.available
     ? quota.groups.flatMap((g) => g.buckets).slice(0, 2)
     : [];
-
-  const displayName =
-    activeRuntime?.alias ||
-    accounts?.activeSession.email ||
-    'AGY Runtime';
-  const displaySub =
-    activeRuntime?.verifiedEmail ||
-    accounts?.activeSession.userTierName ||
-    accounts?.activeSession.email ||
-    (env?.lsConnected ? '세션 연결됨' : '로컬 관리 모드');
-  const hasAuth = Boolean(
-    activeRuntime?.hasValidAuth ?? accounts?.activeSession.hasValidAuth,
-  );
-  const authExpired = Boolean(
-    activeRuntime?.authExpired || accounts?.activeSession.expiredDetected,
-  );
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -131,184 +108,102 @@ export function OverviewTab({
   return (
     <div className="chatgpt-home-shell">
       <div className="chatgpt-home-center">
-        {/* Clean Hero Header */}
-        <div
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: 10,
-          }}
-        >
-          <div className="home-hero-badge">
-            <span className={`dot ${env?.lsConnected ? 'green' : 'amber'}`} />
-            <span>
-              {env?.lsConnected ? 'Antigravity Live' : 'Local Gateway Mode'}
-            </span>
-          </div>
-          <h1 className="chatgpt-greeting-title">무엇을 도와드릴까요?</h1>
+        <div className="chatgpt-emblem" aria-hidden="true">
+          <Sparkles size={22} />
         </div>
 
-        {/* Live Cockpit Card: Account + Radial Quota Rings */}
-        <div className="home-cockpit-card">
-          <div className="row" style={{ gap: 11, minWidth: 0, flex: '1 1 210px', flexWrap: 'nowrap' }}>
-            <AccountAvatar
-              name={displayName}
-              size={38}
-              status={authExpired ? 'danger' : hasAuth ? 'online' : 'warn'}
-            />
-            <div style={{ minWidth: 0, flex: 1 }}>
-              {autoSwitchTargets.length >= 2 && onSwitchRuntime ? (
-                <select
-                  className="select select-sm mono"
-                  aria-label="활성 런타임 즉시 자동 전환"
-                  value={runtimes?.activeRuntimeId ?? ''}
-                  onChange={(e) => void onSwitchRuntime(e.target.value)}
-                >
-                  {autoSwitchTargets.map((rt) => (
-                    <option key={rt.runtimeId} value={rt.runtimeId}>
-                      ● {rt.alias}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  style={{
-                    padding: 0,
-                    minHeight: 'auto',
-                    width: '100%',
-                    justifyContent: 'flex-start',
-                    textAlign: 'left',
-                  }}
-                  onClick={() => onNavigate('accounts')}
-                >
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div
-                      className="line-clamp-1"
-                      style={{ fontSize: 13.5, fontWeight: 600 }}
-                    >
-                      {displayName}
-                    </div>
-                    <div
-                      className="line-clamp-1 muted mono"
-                      style={{ fontSize: 11 }}
-                    >
-                      {displaySub}
-                    </div>
-                  </div>
-                </button>
-              )}
-            </div>
-          </div>
+        <h1 className="chatgpt-greeting-title">무엇을 도와드릴까요?</h1>
 
-          <div className="home-cockpit-rings">
-            {primaryBuckets.length > 0 ? (
-              primaryBuckets.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  className="home-cockpit-gauge"
-                  onClick={() => onNavigate('usage')}
-                  title="전체 계정 잔여량 보기"
-                >
-                  <QuotaRing percent={b.remainingPercent} size={46} strokeWidth={4.5} />
-                  <div>
-                    <div style={{ fontSize: 11.5, fontWeight: 600 }}>
-                      {formatQuotaWindowLabel(b)}
-                    </div>
-                    <div className="muted" style={{ fontSize: 10.5 }}>
-                      {formatQuotaCountdown(b.resetTime)}
-                    </div>
-                  </div>
-                </button>
-              ))
-            ) : (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => onNavigate('usage')}
-              >
-                <Gauge size={13} />
-                잔여량 보기
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Visual 4-Tile Bento Action Grid */}
-        <div className="home-action-grid">
+        {/* Clean Classic ChatGPT Suggestion Chips */}
+        <div className="chatgpt-chips">
           <button
             type="button"
-            className="home-action-tile"
+            className="chatgpt-chip"
             onClick={() => onNavigate('usage')}
           >
-            <span className="home-action-icon emerald">
-              <Gauge size={16} />
-            </span>
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>계정별 잔여량</div>
-              <div className="muted" style={{ fontSize: 11 }}>
-                {primaryBuckets[0]
-                  ? `5h ${primaryBuckets[0].remainingPercent}% 남음`
-                  : '5h · 주간 비교'}
-              </div>
-            </div>
+            <Gauge size={14} style={{ color: 'var(--fg-success)' }} />
+            계정별 잔여량 · 전환
           </button>
-
           <button
             type="button"
-            className="home-action-tile"
+            className="chatgpt-chip"
             onClick={() => onNavigate('conversations')}
           >
-            <span className="home-action-icon sky">
-              <MessageSquare size={16} />
-            </span>
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>대화 · 작업</div>
-              <div className="muted" style={{ fontSize: 11 }}>
-                활성 {counts?.conversationsActive ?? '-'} · 실행{' '}
-                {counts?.conversationsRunning ?? 0}
-              </div>
-            </div>
+            <MessageSquare size={14} style={{ color: 'var(--fg-info)' }} />
+            최근 대화
           </button>
-
           <button
             type="button"
-            className="home-action-tile"
-            onClick={() => onNavigate('orchestration')}
-          >
-            <span className="home-action-icon amber">
-              <Bot size={16} />
-            </span>
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>자동화 · 배치</div>
-              <div className="muted" style={{ fontSize: 11 }}>
-                사이드카 {counts?.automations ?? 0}개
-              </div>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            className="home-action-tile"
+            className="chatgpt-chip"
             onClick={() => onNavigate('accounts')}
           >
-            <span className="home-action-icon violet">
-              <Users size={16} />
-            </span>
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>계정 · 전환</div>
-              <div className="muted" style={{ fontSize: 11 }}>
-                런타임 {runtimes?.runtimes.length ?? accounts?.accounts.length ?? 0}개
-              </div>
-            </div>
+            <ArrowRightLeft size={14} style={{ color: 'var(--fg-info)' }} />
+            Chrome 계정 전환
+          </button>
+          <button
+            type="button"
+            className="chatgpt-chip"
+            onClick={() => onNavigate('orchestration')}
+          >
+            <Bot size={14} style={{ color: 'var(--fg-warning)' }} />
+            자동화 · 에이전트
+          </button>
+          <button
+            type="button"
+            className="chatgpt-chip"
+            onClick={() => onNavigate('integrations')}
+          >
+            <Wrench size={14} />
+            연동 · 업데이트
           </button>
         </div>
 
-        {/* Compact Status & System Toggle Strip */}
+        {/* Clean Single-Row Active Account & Quota Status Bar */}
         <div className="chatgpt-status-strip">
+          <button
+            type="button"
+            className={`pill mono ${
+              authExpired ? 'pill-danger' : hasAuth ? 'pill-success' : 'pill-warning'
+            }`}
+            style={{ cursor: 'pointer', maxWidth: '100%', padding: '3px 10px 3px 5px' }}
+            onClick={() => onNavigate('accounts')}
+            title="Chrome 반자동 계정 전환 열기"
+          >
+            <AccountAvatar
+              name={activeEmail || 'AG'}
+              size={18}
+              status={authExpired ? 'danger' : hasAuth ? 'online' : 'warn'}
+            />
+            <span className="nav-title-ellipsis">
+              {activeEmail ?? '계정 미연결'}
+            </span>
+          </button>
+
+          {primaryBuckets.map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              className="pill pill-info mono"
+              style={{ cursor: 'pointer' }}
+              onClick={() => onNavigate('usage')}
+            >
+              {formatQuotaWindowLabel(b)} {b.remainingPercent}% (
+              {formatQuotaCountdown(b.resetTime)})
+            </button>
+          ))}
+
+          {counts && (
+            <button
+              type="button"
+              className="pill"
+              style={{ cursor: 'pointer' }}
+              onClick={() => onNavigate('conversations')}
+            >
+              대화 {counts.conversationsActive ?? '-'} (실행{' '}
+              {counts.conversationsRunning ?? 0})
+            </button>
+          )}
+
           <button
             type="button"
             className="pill"
@@ -323,15 +218,6 @@ export function OverviewTab({
               <ChevronDown size={11} />
             )}
           </button>
-          <button
-            type="button"
-            className="pill"
-            style={{ cursor: 'pointer' }}
-            onClick={() => onNavigate('integrations')}
-          >
-            업데이트 · 연동
-            <ChevronRight size={11} />
-          </button>
         </div>
 
         {/* Active Live Task Progress Card on Home (click to jump into chat) */}
@@ -342,7 +228,7 @@ export function OverviewTab({
             title="클릭하여 진행 중인 대화로 이동"
           >
             <div className="muted" style={{ fontSize: 11, marginBottom: 4, paddingLeft: 4 }}>
-              진행 중 작업 · {activeTaskConv.title || activeTaskConv.summary || activeTaskConv.id.slice(0, 8)}
+              진행 중 · {activeTaskConv.title || activeTaskConv.summary || activeTaskConv.id.slice(0, 8)}
             </div>
             <LiveTaskCard
               liveTask={activeTaskConv.liveTask}
@@ -361,7 +247,7 @@ export function OverviewTab({
               <div className="notice warning">
                 <strong>로컬 관리 모드:</strong>{' '}
                 {standalone
-                  ? 'Antigravity LS 연결 없이 게이트웨이 관리 모드로 동작 중입니다.'
+                  ? 'Antigravity LS 없이 게이트웨이 관리 모드로 실행 중입니다.'
                   : 'MCP 로컬 관리 모드로 동작 중입니다.'}
                 {canMessage && ' (채팅으로 대화를 제어할 수 있습니다.)'}
               </div>
@@ -474,7 +360,7 @@ export function OverviewTab({
         )}
       </div>
 
-      {/* Bottom Floating Pill Composer */}
+      {/* Classic ChatGPT Bottom Floating Pill Composer */}
       <div className="chatgpt-composer-dock">
         <form onSubmit={handleSubmit} className="chatgpt-pill-box">
           <textarea
@@ -505,9 +391,9 @@ export function OverviewTab({
                 className="pill mono"
                 style={{
                   border: '1px solid var(--border-primary)',
-                  background: 'var(--bg-surface)',
+                  background: 'var(--bg-secondary)',
                   cursor: 'pointer',
-                  padding: '4px 9px',
+                  padding: '3px 8px',
                 }}
                 value={modelTier}
                 onChange={(e) => setModelTier(e.target.value)}

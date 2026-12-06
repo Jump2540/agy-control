@@ -4,6 +4,7 @@ import {
   Clock,
   Crown,
   Gauge,
+  KeyRound,
   RefreshCw,
   Search,
   Sparkles,
@@ -18,12 +19,13 @@ import {
 import type {
   AccountQuotaFreshness,
   AccountQuotaSummaryItem,
+  AccountsSystemSnapshot,
   AllAccountsQuotaSummary,
 } from '../../shared/types.js';
-import { formatRelativeTime } from '../api.js';
+import { type AppOrBridge, formatRelativeTime } from '../api.js';
+import { ChromeSwitchBanner, useChromeSwitch } from './ChromeSwitchBanner.js';
 import {
   AccountAvatar,
-  InfoDisclosure,
   QuotaRing,
   SegmentedControl,
   quotaToneForPercent,
@@ -57,13 +59,12 @@ function freshnessTag(freshness: AccountQuotaFreshness) {
 function sourceKindLabel(kind: AccountQuotaSummaryItem['sourceKind']): string {
   switch (kind) {
     case 'active-local':
-      return '활성 세션';
+      return '현재 사용 중';
     case 'isolated-runtime':
-      return '독립 런타임';
     case 'registered-profile':
-      return '등록 계정';
+      return 'Chrome 등록 계정';
     case 'browser-profile':
-      return '브라우저 프로필';
+      return 'Chrome 프로필';
   }
 }
 
@@ -80,29 +81,70 @@ function soonestResetMsForItem(item: AccountQuotaSummaryItem, nowMs: number): nu
 }
 
 export function AllAccountsQuotaPanel({
+  app,
   summary,
+  accountsSnapshot,
   loading,
   refreshing,
-  switchingRuntimeId,
   onRefresh,
-  onSwitchRuntime,
-  onOpenAccountsTab,
+  onRefreshAccounts,
+  onAfterAccountMutation,
+  onToast,
 }: {
+  app: AppOrBridge;
   summary: AllAccountsQuotaSummary | null;
+  accountsSnapshot?: AccountsSystemSnapshot | null;
   loading: boolean;
   refreshing: boolean;
-  switchingRuntimeId?: string | null;
   onRefresh: (force: boolean) => void;
-  onSwitchRuntime?: (runtimeId: string) => Promise<void> | void;
-  onOpenAccountsTab?: () => void;
+  onRefreshAccounts?: (verifyLive?: boolean) => Promise<void> | void;
+  onAfterAccountMutation?: () => Promise<void> | void;
+  onToast?: (kind: 'info' | 'success' | 'error', msg: string) => void;
 }) {
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState<QuotaFilterMode>('all');
   const [sortMode, setSortMode] = useState<QuotaSortMode>('five-desc');
 
-  const items = summary?.accounts ?? [];
+  const fsm = accountsSnapshot?.fsm ?? null;
+  const noopToast = onToast ?? (() => {});
+  const noopRefresh = onRefreshAccounts ?? (() => {});
+  const noopMutation = onAfterAccountMutation ?? (async () => {});
+
+  const {
+    busyAction,
+    runAction,
+    startChromeSwitch,
+    verifySessionAndUsage,
+    launchChromeProfile,
+  } = useChromeSwitch({
+    app,
+    fsm,
+    onRefreshSnapshot: noopRefresh,
+    onAfterAccountMutation: noopMutation,
+    onToast: noopToast,
+  });
+
+  // Show Chrome / OAuth accounts only (filter out isolated worker entries if any)
+  const items = useMemo(
+    () =>
+      (summary?.accounts ?? []).filter(
+        (item) => item.sourceKind !== 'isolated-runtime',
+      ),
+    [summary?.accounts],
+  );
+  const fetchedCount = useMemo(
+    () => items.filter((a) => a.freshness !== 'unfetched').length,
+    [items],
+  );
+  const liveCount = useMemo(
+    () => items.filter((a) => a.freshness === 'live').length,
+    [items],
+  );
   const bestItem = useMemo(
-    () => items.find((a) => a.key === summary?.bestAccountKey) ?? null,
+    () =>
+      items.find((a) => a.key === summary?.bestAccountKey) ??
+      items.find((a) => a.freshness !== 'unfetched') ??
+      null,
     [items, summary?.bestAccountKey],
   );
   const soonestResetItem = useMemo(
@@ -162,7 +204,7 @@ export function AllAccountsQuotaPanel({
   if (!summary && loading) {
     return (
       <div className="empty-state">
-        모든 계정의 남은 토큰 할당량을 집계하는 중...
+        모든 계정의 남은 토큰 할당량을 불러오는 중...
       </div>
     );
   }
@@ -179,16 +221,11 @@ export function AllAccountsQuotaPanel({
             </span>
           </div>
           <strong className="mono" style={{ fontSize: 19, fontWeight: 700 }}>
-            {summary?.fetchedAccountsCount ?? 0} / {summary?.totalAccounts ?? 0}
+            {fetchedCount} / {items.length}
           </strong>
           <span className="muted" style={{ fontSize: 11 }}>
-            실시간 {summary?.liveAccountsCount ?? 0}개 · 미조회{' '}
-            {Math.max(
-              0,
-              (summary?.totalAccounts ?? 0) -
-                (summary?.fetchedAccountsCount ?? 0),
-            )}
-            개
+            실시간 {liveCount}개 · 미조회{' '}
+            {Math.max(0, items.length - fetchedCount)}개
           </span>
         </div>
 
@@ -254,7 +291,7 @@ export function AllAccountsQuotaPanel({
         </div>
       </div>
 
-      {/* Unified Controls Toolbar + Collapsible Technical Help */}
+      {/* Unified Controls Toolbar */}
       <div className="card" style={{ padding: '11px 13px' }}>
         <div className="all-quota-toolbar">
           <div className="all-quota-search">
@@ -263,7 +300,7 @@ export function AllAccountsQuotaPanel({
               className="input"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="이메일 또는 계정 별칭 검색..."
+              placeholder="이메일 또는 계정 이름 검색..."
             />
           </div>
 
@@ -273,16 +310,8 @@ export function AllAccountsQuotaPanel({
             onChange={setFilterMode}
             options={[
               { id: 'all', label: '전체', count: items.length },
-              {
-                id: 'fetched',
-                label: '확인됨',
-                count: summary?.fetchedAccountsCount ?? 0,
-              },
-              {
-                id: 'live',
-                label: '실시간',
-                count: summary?.liveAccountsCount ?? 0,
-              },
+              { id: 'fetched', label: '확인됨', count: fetchedCount },
+              { id: 'live', label: '실시간', count: liveCount },
             ]}
           />
 
@@ -301,6 +330,16 @@ export function AllAccountsQuotaPanel({
 
           <button
             type="button"
+            className="btn btn-sm"
+            disabled={Boolean(busyAction)}
+            onClick={() => void startChromeSwitch('add_oauth')}
+          >
+            <KeyRound size={12} />
+            다른 계정 로그인
+          </button>
+
+          <button
+            type="button"
             className="btn btn-sm btn-primary"
             onClick={() => onRefresh(true)}
             disabled={refreshing || loading}
@@ -309,44 +348,34 @@ export function AllAccountsQuotaPanel({
               size={12}
               className={refreshing ? 'spin' : undefined}
             />
-            {refreshing ? '조회 중...' : '전체 실시간 갱신'}
+            {refreshing ? '조회 중...' : '전체 갱신'}
           </button>
-        </div>
-
-        <div
-          className="row"
-          style={{
-            marginTop: 9,
-            justifyContent: 'space-between',
-            alignItems: 'center',
-          }}
-        >
-          <InfoDisclosure label="잔여량 조회 방식">
-            현재 활성 세션과 연결된 독립 런타임(OS-User/WSL2/Worker)은 실시간(
-            <span className="mono">agy usage</span>)으로 동시 조회되며, 전환 이력이
-            있는 계정은 마지막 스냅샷과 리셋 카운트다운이 보존됩니다.
-          </InfoDisclosure>
-          {summary?.generatedAt && (
-            <span className="muted" style={{ fontSize: 11 }}>
-              집계 {formatRelativeTime(summary.generatedAt)}
-            </span>
-          )}
         </div>
       </div>
 
-      {/* Visual Accounts Grid */}
+      {/* Inline Chrome Semi-Auto Switch Panel (no screen jump needed!) */}
+      <ChromeSwitchBanner
+        app={app}
+        fsm={fsm}
+        busyAction={busyAction}
+        runAction={runAction}
+        onVerifySession={verifySessionAndUsage}
+        onLaunchChrome={launchChromeProfile}
+        onRefreshSnapshot={noopRefresh}
+        onAfterAccountMutation={noopMutation}
+        onToast={noopToast}
+      />
+
+      {/* Visual Accounts Grid with Direct Chrome Switching */}
       {visibleItems.length === 0 ? (
-        <div className="empty-state">
-          조건에 일치하는 계정이 없습니다.
-        </div>
+        <div className="empty-state">조건에 일치하는 계정이 없습니다.</div>
       ) : (
         <div className="all-quota-grid">
           {visibleItems.map((item) => {
             const fiveTone = quotaToneForPercent(item.fiveHourRemainingPercent);
             const weekTone = quotaToneForPercent(item.weeklyRemainingPercent);
             const isBest =
-              item.key === summary?.bestAccountKey &&
-              item.freshness !== 'unfetched';
+              item.key === bestItem?.key && item.freshness !== 'unfetched';
             const extraBuckets = item.buckets.filter(
               (b) =>
                 b.window.toLowerCase() !== '5h' &&
@@ -354,6 +383,18 @@ export function AllAccountsQuotaPanel({
                 b.window.toLowerCase() !== 'weekly' &&
                 !b.id.toLowerCase().includes('weekly'),
             );
+            const matchedAcc = accountsSnapshot?.accounts.find(
+              (a) =>
+                a.id === item.accountId ||
+                (item.email &&
+                  a.email?.toLowerCase() === item.email.toLowerCase()),
+            );
+            const switchTarget = {
+              accountId: item.accountId ?? matchedAcc?.id,
+              email: item.email,
+              browserProfileId:
+                item.browserProfileId ?? matchedAcc?.linkedBrowserProfileId,
+            };
 
             return (
               <div
@@ -362,7 +403,6 @@ export function AllAccountsQuotaPanel({
                   isBest ? 'is-best' : ''
                 }`}
               >
-                {/* Header: Avatar + Name + Freshness */}
                 <div>
                   <div
                     className="item-title-row"
@@ -370,7 +410,12 @@ export function AllAccountsQuotaPanel({
                   >
                     <div
                       className="row"
-                      style={{ gap: 10, minWidth: 0, flex: 1, flexWrap: 'nowrap' }}
+                      style={{
+                        gap: 10,
+                        minWidth: 0,
+                        flex: 1,
+                        flexWrap: 'nowrap',
+                      }}
                     >
                       <AccountAvatar
                         name={item.email || item.alias}
@@ -391,7 +436,7 @@ export function AllAccountsQuotaPanel({
                             {item.alias}
                           </strong>
                           {item.isActive && (
-                            <span className="pill pill-success">활성</span>
+                            <span className="pill pill-success">사용 중</span>
                           )}
                           {isBest && !item.isActive && (
                             <span className="pill pill-info">
@@ -418,7 +463,7 @@ export function AllAccountsQuotaPanel({
                     <div className="notice" style={{ fontSize: 12, marginTop: 10 }}>
                       <div className="row" style={{ gap: 6 }}>
                         <Gauge size={14} className="muted" />
-                        <span>계정 전환 · 로그인 시 5h/주간 한도가 자동 기록됩니다.</span>
+                        <span>Chrome 전환 후 5시간·주간 한도가 자동 기록됩니다.</span>
                       </div>
                     </div>
                   ) : (
@@ -525,15 +570,9 @@ export function AllAccountsQuotaPanel({
                       ))}
                     </div>
                   )}
-
-                  {item.error && item.freshness === 'unfetched' && (
-                    <div className="muted line-clamp-1" style={{ fontSize: 11, marginTop: 6 }}>
-                      {item.error}
-                    </div>
-                  )}
                 </div>
 
-                {/* Footer Actions */}
+                {/* Inline Switch / Refresh Footer */}
                 <div
                   className="item-title-row"
                   style={{
@@ -562,26 +601,18 @@ export function AllAccountsQuotaPanel({
                         />
                         갱신
                       </button>
-                    ) : item.runtimeId && item.supportsAutoSwitch && onSwitchRuntime ? (
+                    ) : (
                       <button
                         type="button"
                         className="btn btn-sm btn-primary"
-                        disabled={switchingRuntimeId === item.runtimeId}
-                        onClick={() => void onSwitchRuntime(item.runtimeId!)}
+                        disabled={Boolean(busyAction)}
+                        onClick={() =>
+                          void startChromeSwitch('switch', switchTarget)
+                        }
                       >
                         <ArrowRightLeft size={11} />
-                        {switchingRuntimeId === item.runtimeId ? '전환 중...' : '즉시 전환'}
+                        Chrome 전환
                       </button>
-                    ) : (
-                      onOpenAccountsTab && (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={onOpenAccountsTab}
-                        >
-                          <ArrowRightLeft size={11} /> 전환·조회
-                        </button>
-                      )
                     )}
                   </div>
                 </div>

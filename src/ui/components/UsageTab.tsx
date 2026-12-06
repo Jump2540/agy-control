@@ -46,7 +46,6 @@ export function UsageTab({
   allAccountsQuota,
   loadingAllAccountsQuota,
   refreshingAllAccounts,
-  switchingRuntimeId,
   range,
   loading,
   refreshingQuota,
@@ -54,8 +53,8 @@ export function UsageTab({
   onReload,
   onRefreshQuota,
   onRefreshAllAccounts,
-  onSwitchRuntime,
-  onOpenAccountsTab,
+  onRefreshAccounts,
+  onAfterAccountMutation,
   onToast,
 }: {
   app: AppOrBridge;
@@ -64,7 +63,6 @@ export function UsageTab({
   allAccountsQuota?: AllAccountsQuotaSummary | null;
   loadingAllAccountsQuota?: boolean;
   refreshingAllAccounts?: boolean;
-  switchingRuntimeId?: string | null;
   range: UsageRange;
   loading: boolean;
   refreshingQuota: boolean;
@@ -72,8 +70,8 @@ export function UsageTab({
   onReload: () => void;
   onRefreshQuota: () => void;
   onRefreshAllAccounts?: (force: boolean) => void;
-  onSwitchRuntime?: (runtimeId: string) => Promise<void> | void;
-  onOpenAccountsTab?: () => void;
+  onRefreshAccounts?: (verifyLive?: boolean) => Promise<void> | void;
+  onAfterAccountMutation?: () => Promise<void> | void;
   onToast: (kind: 'info' | 'success' | 'error', msg: string) => void;
 }) {
   const [viewMode, setViewMode] = React.useState<'all-accounts' | 'telemetry'>(
@@ -137,13 +135,15 @@ export function UsageTab({
 
         <div key="sub-all" className="view-enter">
           <AllAccountsQuotaPanel
+            app={app}
             summary={allAccountsQuota ?? null}
+            accountsSnapshot={accounts}
             loading={Boolean(loadingAllAccountsQuota)}
             refreshing={Boolean(refreshingAllAccounts)}
-            switchingRuntimeId={switchingRuntimeId}
             onRefresh={(force) => onRefreshAllAccounts?.(force)}
-            onSwitchRuntime={onSwitchRuntime}
-            onOpenAccountsTab={onOpenAccountsTab}
+            onRefreshAccounts={onRefreshAccounts}
+            onAfterAccountMutation={onAfterAccountMutation}
+            onToast={onToast}
           />
         </div>
       </div>

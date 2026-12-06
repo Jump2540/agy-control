@@ -4,7 +4,6 @@ import {
   Bot,
   Download,
   FolderGit2,
-  Gauge,
   KeyRound,
   LogOut,
   Menu,
@@ -17,7 +16,6 @@ import {
   Sparkles,
   SquarePen,
   Sun,
-  UserCheck,
   Users,
 } from 'lucide-react';
 import {
@@ -29,19 +27,16 @@ import type {
   AccountsSystemSnapshot,
   AgyEvent,
   AllAccountsQuotaSummary,
-  AutoSwitchExecutionReport,
   ConversationItem,
   ConversationListResult,
   CustomizationsInventory,
   IntegrationsData,
   OrchestrationData,
   ProjectsAndSettingsData,
-  RuntimeBrokerSnapshot,
   SystemOverview,
   TabId,
   UsageMetricsData,
   UsageRange,
-  WorkerLifecycleSnapshot,
 } from '../shared/types.js';
 import type { AppUpdateCheckResult } from '../shared/version.js';
 import { formatQuotaWindowLabel } from '../shared/quota-utils.js';
@@ -160,7 +155,7 @@ function McpAppShell() {
   );
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'AGY Control', version: '1.4.0' },
+    appInfo: { name: 'AGY Control', version: '1.4.1' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -571,16 +566,9 @@ function DashboardWorkspace({
     useState<IntegrationsData | null>(null);
   const [accountsData, setAccountsData] =
     useState<AccountsSystemSnapshot | null>(null);
-  const [runtimesData, setRuntimesData] =
-    useState<RuntimeBrokerSnapshot | null>(null);
-  const [workersData, setWorkersData] =
-    useState<WorkerLifecycleSnapshot | null>(null);
   const [usageData, setUsageData] = useState<UsageMetricsData | null>(null);
   const [allAccountsQuota, setAllAccountsQuota] =
     useState<AllAccountsQuotaSummary | null>(null);
-  const [switchingRuntimeId, setSwitchingRuntimeId] = useState<string | null>(
-    null,
-  );
   const [quotaBadge, setQuotaBadge] = useState<AccountQuotaData | null>(null);
   const [usageRange, setUsageRange] = useState<UsageRange>('all');
   const [loadingTab, setLoadingTab] = useState<Record<string, boolean>>({});
@@ -774,38 +762,6 @@ function DashboardWorkspace({
     [bridge, showToast],
   );
 
-  const loadRuntimes = useCallback(
-    async (probeAll = false) => {
-      try {
-        const snap = await callTool<RuntimeBrokerSnapshot>(
-          bridge,
-          'list_runtimes',
-          { probeAll },
-        );
-        setRuntimesData(snap);
-      } catch {
-        // Optional when older gateway version connects
-      }
-    },
-    [bridge],
-  );
-
-  const loadWorkers = useCallback(
-    async (refresh = false) => {
-      try {
-        const snap = await callTool<WorkerLifecycleSnapshot>(
-          bridge,
-          'app_list_managed_workers',
-          { refresh },
-        );
-        setWorkersData(snap);
-      } catch {
-        // Optional when older gateway version connects
-      }
-    },
-    [bridge],
-  );
-
   const loadConversations = useCallback(
     async (includeArchived = false) => {
       setLoadingTab((p) => ({ ...p, conversations: true }));
@@ -925,7 +881,7 @@ function DashboardWorkspace({
     }
   }, [bridge, showToast]);
 
-  // Preload overview, projects, quota, AND recent conversations for the ChatGPT sidebar drawer
+  // Preload overview, projects, quota, accounts AND recent conversations for the ChatGPT sidebar drawer
   useEffect(() => {
     if (!overview) void loadOverview();
     if (!projectsData) void loadProjects();
@@ -933,8 +889,6 @@ function DashboardWorkspace({
     if (!allAccountsQuota) void loadAllAccountsQuota(false);
     if (!conversationsData) void loadConversations(false);
     if (!accountsData) void loadAccounts(true);
-    if (!runtimesData) void loadRuntimes(false);
-    if (!workersData) void loadWorkers(false);
   }, [
     overview,
     projectsData,
@@ -942,16 +896,12 @@ function DashboardWorkspace({
     allAccountsQuota,
     conversationsData,
     accountsData,
-    runtimesData,
-    workersData,
     loadOverview,
     loadProjects,
     loadQuotaHeader,
     loadAllAccountsQuota,
     loadConversations,
     loadAccounts,
-    loadRuntimes,
-    loadWorkers,
   ]);
 
   useEffect(() => {
@@ -962,23 +912,8 @@ function DashboardWorkspace({
     } else if (lastSseEvent.type === 'usage.snapshot' && usageData) {
       void loadUsage(usageRange, false);
       void loadAllAccountsQuota(false);
-    } else if (lastSseEvent.type.startsWith('worker.')) {
-      void loadWorkers(false);
-      void loadRuntimes(false);
-    } else if (lastSseEvent.type.startsWith('runtime.')) {
-      void loadRuntimes(false);
-      void loadWorkers(false);
-      void loadAccounts(false);
-      void loadAllAccountsQuota(false);
-      if (lastSseEvent.type === 'runtime.switched') {
-        void loadOverview();
-        void loadConversations(false);
-        void loadQuotaHeader(false);
-        if (usageData) void loadUsage(usageRange, false);
-      }
     } else if (lastSseEvent.type.startsWith('account.')) {
       void loadAccounts(false);
-      void loadRuntimes(false);
       void loadAllAccountsQuota(false);
       if (
         lastSseEvent.type === 'account.switched' ||
@@ -1001,8 +936,6 @@ function DashboardWorkspace({
     loadAllAccountsQuota,
     loadUsage,
     loadAccounts,
-    loadRuntimes,
-    loadWorkers,
   ]);
 
   const hasRunningConv = Boolean(
@@ -1027,8 +960,6 @@ function DashboardWorkspace({
       void loadConversations(false);
     } else if (activeTab === 'accounts') {
       void loadAccounts(true);
-      void loadRuntimes(false);
-      void loadWorkers(false);
     } else if (activeTab === 'customizations' && !customizationsData) {
       void loadCustomizations();
     } else if (activeTab === 'orchestration' && !orchestrationData) {
@@ -1058,58 +989,8 @@ function DashboardWorkspace({
     loadIntegrations,
     loadUsage,
     loadAllAccountsQuota,
+    loadAccounts,
   ]);
-
-  const activeRuntime = useMemo(
-    () =>
-      runtimesData?.runtimes.find(
-        (r) => r.runtimeId === runtimesData.activeRuntimeId,
-      ) ?? null,
-    [runtimesData],
-  );
-
-  const handleSwitchRuntime = useCallback(
-    async (targetRuntimeId: string) => {
-      setSwitchingRuntimeId(targetRuntimeId);
-      try {
-        const report = await callTool<AutoSwitchExecutionReport>(
-          bridge,
-          'switch_active_runtime',
-          { targetRuntimeId },
-        );
-        await Promise.allSettled([
-          loadRuntimes(false),
-          loadAccounts(true),
-          loadOverview(),
-          loadQuotaHeader(false),
-          loadAllAccountsQuota(false),
-          loadConversations(false),
-        ]);
-        if (report.ok) {
-          showToast(
-            'success',
-            `런타임 즉시 전환: ${report.targetEmail ?? report.targetRuntimeId} (${report.durationMs}ms)`,
-          );
-        } else {
-          showToast('error', report.errorMessage || report.errorCode);
-        }
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : String(err));
-      } finally {
-        setSwitchingRuntimeId(null);
-      }
-    },
-    [
-      bridge,
-      loadRuntimes,
-      loadAccounts,
-      loadOverview,
-      loadQuotaHeader,
-      loadAllAccountsQuota,
-      loadConversations,
-      showToast,
-    ],
-  );
 
   async function handleQuickPrompt(prompt: string, model: string) {
     try {
@@ -1182,14 +1063,14 @@ function DashboardWorkspace({
     },
     {
       id: 'accounts',
-      label: '계정 · 전환',
+      label: 'Chrome 계정 전환',
       icon: Users,
       badge:
         accountsData?.fsm.state &&
         accountsData.fsm.state !== 'IDLE' &&
         accountsData.fsm.state !== 'COMPLETED' &&
         accountsData.fsm.state !== 'CANCELLED'
-          ? 'FSM'
+          ? '전환 중'
           : accountsData?.accounts.length || null,
     },
     {
@@ -1342,37 +1223,30 @@ function DashboardWorkspace({
           )}
         </div>
 
-        {/* Drawer Bottom Footer: Active Account + Quota Summary + Version + Account/Theme */}
+        {/* Drawer Bottom Footer: Active Google Account + Quota Summary + Version + Theme */}
         <div className="drawer-footer">
-          {(activeRuntime || accountsData) && (
+          {accountsData && (
             <button
               type="button"
               className="drawer-account-pill"
               onClick={() => navigateToTab('accounts')}
-              title="계정 및 런타임 전환 관리로 이동"
+              title="Chrome 반자동 계정 전환 열기"
             >
               <AccountAvatar
-                name={
-                  activeRuntime?.alias ||
-                  activeRuntime?.verifiedEmail ||
-                  accountsData?.activeSession.email ||
-                  'AG'
-                }
+                name={accountsData.activeSession.email || 'AG'}
                 size={26}
                 status={
-                  (activeRuntime?.authExpired || accountsData?.activeSession.expiredDetected)
+                  accountsData.activeSession.expiredDetected
                     ? 'danger'
-                    : (activeRuntime?.hasValidAuth ?? accountsData?.activeSession.hasValidAuth)
+                    : accountsData.activeSession.hasValidAuth
                       ? 'online'
                       : 'warn'
                 }
               />
               <span className="nav-title-ellipsis mono" style={{ flex: 1, textAlign: 'left' }}>
-                {activeRuntime
-                  ? activeRuntime.alias
-                  : accountsData?.activeSession.email ?? '계정 미인증'}
+                {accountsData.activeSession.email ?? '계정 미인증'}
               </span>
-              {(activeRuntime?.authExpired || accountsData?.activeSession.expiredDetected) && (
+              {accountsData.activeSession.expiredDetected && (
                 <span className="pill pill-danger" style={{ fontSize: 10, padding: '1px 5px' }}>
                   만료
                 </span>
@@ -1543,7 +1417,6 @@ function DashboardWorkspace({
                 overview={overview}
                 quota={quotaBadge}
                 accounts={accountsData}
-                runtimes={runtimesData}
                 conversations={conversationsData?.conversations}
                 loading={Boolean(loadingTab.overview)}
                 canMessage={canMessage}
@@ -1553,12 +1426,10 @@ function DashboardWorkspace({
                   void loadProjects();
                   void loadQuotaHeader(false);
                   void loadAccounts(true);
-                  void loadRuntimes(false);
                 }}
                 onNavigate={navigateToTab}
                 onOpenConversation={openRecentChat}
                 onQuickPrompt={handleQuickPrompt}
-                onSwitchRuntime={handleSwitchRuntime}
               />
             </div>
           )}
@@ -1572,7 +1443,6 @@ function DashboardWorkspace({
                 app={bridge}
                 data={conversationsData}
                 projects={projects}
-                runtimes={runtimesData}
                 loading={Boolean(loadingTab.conversations)}
                 canMessage={canMessage}
                 canUpdateContext={canUpdateContext}
@@ -1602,7 +1472,6 @@ function DashboardWorkspace({
                   app={bridge}
                   data={conversationsData}
                   projects={projects}
-                  runtimes={runtimesData}
                   loading={Boolean(loadingTab.conversations)}
                   canMessage={canMessage}
                   canUpdateContext={canUpdateContext}
@@ -1617,17 +1486,12 @@ function DashboardWorkspace({
                 <AccountsTab
                   app={bridge}
                   snapshot={accountsData}
-                  runtimeSnapshot={runtimesData}
-                  workersSnapshot={workersData}
                   loading={Boolean(loadingTab.accounts)}
                   onRefreshSnapshot={(verify = true) => loadAccounts(verify)}
-                  onRefreshRuntimes={(probe = false) => loadRuntimes(probe)}
-                  onRefreshWorkers={(refresh = false) => loadWorkers(refresh)}
                   onAfterAccountMutation={async () => {
                     await Promise.allSettled([
-                      loadRuntimes(false),
-                      loadWorkers(false),
                       loadAccounts(true),
+                      loadAllAccountsQuota(false),
                       loadOverview(),
                       loadQuotaHeader(false),
                       loadConversations(false),
@@ -1645,7 +1509,6 @@ function DashboardWorkspace({
                   allAccountsQuota={allAccountsQuota}
                   loadingAllAccountsQuota={Boolean(loadingTab.allQuota)}
                   refreshingAllAccounts={Boolean(loadingTab.refreshingAllQuota)}
-                  switchingRuntimeId={switchingRuntimeId}
                   range={usageRange}
                   loading={Boolean(loadingTab.usage)}
                   refreshingQuota={Boolean(loadingTab.quota)}
@@ -1665,8 +1528,16 @@ function DashboardWorkspace({
                     void loadAllAccountsQuota(force);
                     if (force) void loadQuotaHeader(false);
                   }}
-                  onSwitchRuntime={handleSwitchRuntime}
-                  onOpenAccountsTab={() => navigateToTab('accounts')}
+                  onRefreshAccounts={(verify = true) => loadAccounts(verify)}
+                  onAfterAccountMutation={async () => {
+                    await Promise.allSettled([
+                      loadAccounts(true),
+                      loadAllAccountsQuota(false),
+                      loadOverview(),
+                      loadQuotaHeader(false),
+                      loadConversations(false),
+                    ]);
+                  }}
                   onToast={showToast}
                 />
               )}
@@ -1723,61 +1594,6 @@ function DashboardWorkspace({
             </div>
           )}
         </div>
-
-        {/* Mobile Bottom Navigation Bar (flex bar inside stage: zero card overlap) */}
-        {!isChatRoomOpen && (
-          <nav className="mobile-bottom-nav" aria-label="모바일 하단 메뉴">
-            <button
-              type="button"
-              className={`mobile-nav-btn ${activeTab === 'overview' ? 'active' : ''}`}
-              onClick={() => navigateToTab('overview')}
-            >
-              <Sparkles size={18} />
-              <span>홈</span>
-            </button>
-            <button
-              type="button"
-              className={`mobile-nav-btn ${activeTab === 'conversations' ? 'active' : ''}`}
-              onClick={() => navigateToTab('conversations')}
-            >
-              <MessageSquare size={18} />
-              <span>대화</span>
-              {(counts?.conversationsRunning ?? 0) > 0 && (
-                <span className="mobile-nav-badge">{counts?.conversationsRunning}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              className={`mobile-nav-btn ${activeTab === 'usage' ? 'active' : ''}`}
-              onClick={() => navigateToTab('usage')}
-            >
-              <Gauge size={18} />
-              <span>할당량</span>
-            </button>
-            <button
-              type="button"
-              className={`mobile-nav-btn ${activeTab === 'accounts' ? 'active' : ''}`}
-              onClick={() => navigateToTab('accounts')}
-            >
-              <Users size={18} />
-              <span>계정</span>
-            </button>
-            <button
-              type="button"
-              className={`mobile-nav-btn ${
-                ['customizations', 'orchestration', 'projects', 'integrations'].includes(
-                  activeTab,
-                )
-                  ? 'active'
-                  : ''
-              }`}
-              onClick={() => setMobileDrawerOpen(true)}
-            >
-              <Menu size={18} />
-              <span>더보기</span>
-            </button>
-          </nav>
-        )}
       </div>
 
       {/* GitHub Auto-Update Modal */}
