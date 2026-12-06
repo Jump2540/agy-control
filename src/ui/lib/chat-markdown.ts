@@ -2272,8 +2272,103 @@ export function extractResponseOutline(text: string): ResponseOutlineEntry[] {
  * Derives up to 3 genuinely contextual follow-up questions/actions from an assistant turn,
  * enabling interactive one-tap follow-up chips even when raw Markdown doesn't include a `followups` block.
  */
+function truncateChipLabel(text: string, max = 26): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= max) return clean;
+  return `${clean.slice(0, max - 1).trim()}…`;
+}
+
+function isGenericHeadingTitle(title: string): boolean {
+  const low = title.trim().toLowerCase();
+  return /^(?:요약|결론|참고|비고|검증|결과|배포|변경\s*사항|주요\s*구현\s*내역|검증\s*및\s*apk\s*배포\s*결과|후속\s*체크리스트|연관\s*질문|후속\s*질문|다음\s*단계)$/i.test(
+    low,
+  );
+}
+
+function extractInlineEntitiesAndConcepts(
+  blocks: MarkdownBlock[],
+): { mentionedFiles: string[]; concepts: string[] } {
+  const mentionedFiles: string[] = [];
+  const concepts: string[] = [];
+  const seenFiles = new Set<string>();
+  const seenConcepts = new Set<string>();
+
+  const pushFile = (val: string) => {
+    const clean = val.trim().replace(/^.*[/\\]/, '');
+    if (!clean || clean.length > 36 || seenFiles.has(clean)) return;
+    if (/\.(?:tsx?|jsx?|mjs|cjs|css|html|json|md|apk|java|py|yml)$/i.test(clean)) {
+      seenFiles.add(clean);
+      mentionedFiles.push(clean);
+    }
+  };
+
+  const pushConcept = (val: string) => {
+    const clean = val.replace(/\s+/g, ' ').trim();
+    if (
+      !clean ||
+      clean.length < 3 ||
+      clean.length > 32 ||
+      seenConcepts.has(clean) ||
+      /^(?:PASS|FAIL|OK|true|false|null|done|완료|통과|진행\s*중|Exit\s+\d+)$/i.test(clean) ||
+      /^[\d.,%+\-/\s]+(?:B|kB|MB|ms|s|px)?$/i.test(clean)
+    ) {
+      return;
+    }
+    seenConcepts.add(clean);
+    concepts.push(clean);
+  };
+
+  const walkInline = (nodes: InlineNode[]) => {
+    for (const n of nodes) {
+      if (n.type === 'code') {
+        if (/\.(?:tsx?|jsx?|mjs|cjs|css|html|json|md|apk|java|py|yml)$/i.test(n.code)) {
+          pushFile(n.code);
+        } else {
+          pushConcept(n.code);
+        }
+      } else if (n.type === 'strong') {
+        const t = inlineNodesToPlainText(n.children).trim();
+        if (/\.(?:tsx?|jsx?|mjs|cjs|css|html|json|apk)$/i.test(t)) {
+          pushFile(t);
+        } else {
+          pushConcept(t);
+        }
+      } else if (n.type === 'link') {
+        pushFile(inlineNodesToPlainText(n.label));
+      }
+    }
+  };
+
+  const walkBlocks = (list: MarkdownBlock[]) => {
+    for (const b of list) {
+      if (b.type === 'paragraph') {
+        walkInline(b.children);
+      } else if (b.type === 'blockquote') {
+        walkBlocks(b.blocks);
+      } else if (b.type === 'list') {
+        for (const li of b.items) walkInline(li.children);
+      } else if (b.type === 'spec_list') {
+        for (const sp of b.items) {
+          walkInline(sp.title);
+          for (const sub of sp.subItems ?? []) walkInline(sub.title);
+        }
+      }
+    }
+  };
+  walkBlocks(blocks);
+
+  return { mentionedFiles, concepts };
+}
+
+/**
+ * Derives up to 3 genuinely contextual follow-up questions/actions from the current conversation turn,
+ * preceding user request, edited files, headings, concepts, and domain intent without repeating generic chips.
+ */
 export function deriveFollowUpQuestions(input: {
   text: string;
+  userPrompt?: string;
+  recentTurns?: Array<{ role: 'user' | 'assistant' | 'system'; text: string }>;
+  projectName?: string | null;
   toolCalls?: Array<{ name: string; args?: unknown }>;
 }): FollowUpSuggestion[] {
   const text = (input.text || '').trim();
@@ -2285,13 +2380,19 @@ export function deriveFollowUpQuestions(input: {
     return [];
   }
 
+  const userPrompt = (input.userPrompt || '').trim();
+  const lowUser = userPrompt.toLowerCase();
+
   const candidates: FollowUpSuggestion[] = [];
   const seenLabels = new Set<string>();
-  const addSuggestion = (label: string, prompt: string) => {
-    const cleanLabel = label.trim();
+  const seenTopics = new Set<string>();
+  const addSuggestion = (label: string, prompt: string, topicKey?: string) => {
+    const cleanLabel = truncateChipLabel(label, 28);
     const cleanPrompt = prompt.trim();
     if (!cleanLabel || !cleanPrompt || seenLabels.has(cleanLabel)) return;
+    if (topicKey && seenTopics.has(topicKey)) return;
     seenLabels.add(cleanLabel);
+    if (topicKey) seenTopics.add(topicKey);
     candidates.push({ label: cleanLabel, prompt: cleanPrompt });
   };
 
@@ -2305,25 +2406,24 @@ export function deriveFollowUpQuestions(input: {
         for (const li of next.items.slice(0, 3)) {
           const itemText = inlineNodesToPlainText(li.children).trim();
           if (itemText && itemText.length <= 72) {
-            const shortLabel =
-              itemText.length > 26 ? `${itemText.slice(0, 25)}…` : itemText;
-            addSuggestion(shortLabel, itemText);
+            addSuggestion(truncateChipLabel(itemText, 26), itemText, `explicit-${idx}-${itemText.slice(0, 12)}`);
           }
         }
       }
     }
   }
 
-  // 2. Pending checklist items (- [ ] ...)
+  // 2. Pending checklist items (- [ ] ...) — cite actual task rather than static label
   for (const b of blocks) {
     if (b.type === 'list') {
       const unchecked = b.items.find((it) => it.checked === false);
       if (unchecked) {
-        const task = inlineNodesToPlainText(unchecked.children).trim();
+        const task = inlineNodesToPlainText(unchecked.children).replace(/`/g, '').trim();
         if (task) {
           addSuggestion(
-            '남은 작업 진행',
-            `체크리스트의 남은 항목("${task}")을 바로 진행해줘.`,
+            `${truncateChipLabel(task, 18)} 진행`,
+            `체크리스트의 남은 항목("${task}")을 이어서 바로 진행해줘.`,
+            'pending-checklist',
           );
         }
         break;
@@ -2331,86 +2431,200 @@ export function deriveFollowUpQuestions(input: {
     }
   }
 
-  // 3. Error / build failure diagnostics
+  // Extract concrete context entities from tools + response
+  const editedFiles: string[] = [];
+  const executedCmds: string[] = [];
+  for (const tc of input.toolCalls ?? []) {
+    const cat = classifyToolCategory(tc.name);
+    const hint = extractToolTargetHint(tc.args);
+    if (cat === 'edit' && hint && !editedFiles.includes(hint)) {
+      editedFiles.push(hint);
+    } else if (cat === 'cmd' && hint && !executedCmds.includes(hint)) {
+      executedCmds.push(hint);
+    }
+  }
+
+  const { mentionedFiles, concepts } = extractInlineEntitiesAndConcepts(blocks);
+  const allFiles = Array.from(new Set([...editedFiles, ...mentionedFiles]));
+  const primaryFile = allFiles[0] || '';
+
+  const concreteHeadings = extractResponseOutline(text)
+    .map((h) => h.text.replace(/^\d+[.)]\s*/, '').replace(/\s*\([^)]*\)\s*$/, '').trim())
+    .filter((h) => h.length >= 3 && !isGenericHeadingTitle(h));
+
+  // 3. Error / build failure diagnostics (cite actual failing command or error token)
+  const errorMatch = text.match(/\b(TS\d{4}|ERR_[A-Z_]+|ENOENT|ECONNREFUSED|SyntaxError|TypeError)\b/);
   const hasErrorSignal =
-    /(?:error\s+TS\d+|Command exited with code [1-9]|\bFAIL\b|실패|오류\s*발생)/i.test(text) ||
+    Boolean(errorMatch) ||
+    /(?:Command exited with code [1-9]|\bFAIL\b|실패|오류\s*발생)/i.test(text) ||
     blocks.some(
       (b) =>
         (b.type === 'callout' && (b.kind === 'caution' || b.kind === 'warning')) ||
         (b.type === 'code' && detectTerminalExitStatus(b.code, b.language)?.ok === false),
     );
   if (hasErrorSignal) {
+    const errToken = errorMatch?.[1] || executedCmds[0] || '오류';
     addSuggestion(
-      '원인 · 수정안 정리',
-      '발견된 오류의 정확한 원인과 단계별 수정 방법을 정리해줘.',
+      `${truncateChipLabel(errToken, 14)} 원인·수정`,
+      `발생한 '${errToken}' 문제의 정확한 원인을 짚고 바로 수정해줘.`,
+      'error-fix',
     );
   }
 
-  // 4. Edited files / referenced source code
-  const editedFiles: string[] = [];
-  for (const tc of input.toolCalls ?? []) {
-    if (classifyToolCategory(tc.name) === 'edit') {
-      const target = extractToolTargetHint(tc.args);
-      if (target && !editedFiles.includes(target)) editedFiles.push(target);
+  // 4. Intent & Domain-aware specific suggestions
+  const isUserAskingWhy = /(?:왜|원인|이유|안\s*돼|안돼|느려|늦게|오류|버그)/.test(lowUser);
+  const isUserAskingHow = /(?:어떻게|방법|계획|설계|구조|추천|비교)/.test(lowUser);
+  const hasPerfTopic = /(?:속도|지연|늦게|성능|캐시|cache|gzip|폴링|polling|sse|병목|최적화)/i.test(`${text}\n${userPrompt}`);
+  const hasApkReleaseTopic = /(?:AGY-Control-v[\d.]+\.apk|releases\/tag\/v[\d.]+|Gradle|Android\s+APK)/i.test(text);
+  const hasUiMobileTopic = /(?:모바일|390px|바텀\s*시트|위젯|widget|modal|모달|css|테마|레이아웃|UI)/i.test(`${text}\n${userPrompt}`);
+  const hasAuthQuotaTopic = /(?:OAuth|토큰|token|할당량|quota|계정\s*전환|동기화|워커|worker)/i.test(`${text}\n${userPrompt}`);
+  const alreadyCommittedOrReleased = /(?:GitHub\s*릴리스|releases\/tag|pushed|커밋.*푸시)/i.test(text);
+
+  // 4A. Why/diagnosis question -> offer immediate action on the diagnosed root cause
+  if (isUserAskingWhy && !hasErrorSignal) {
+    const targetSubject = primaryFile || concreteHeadings[0] || concepts[0] || '지연 구간';
+    addSuggestion(
+      `${truncateChipLabel(targetSubject, 15)} 바로 개선`,
+      `설명한 '${targetSubject}' 문제의 근본 원인을 기준으로 코드 개선을 바로 적용해줘.`,
+      'why-to-fix',
+    );
+  }
+
+  // 4B. Design/planning Q&A -> offer concrete 1st step or trade-off comparison
+  if (isUserAskingHow && editedFiles.length === 0) {
+    const focus = concreteHeadings[0] || concepts[0] || '제안한 구조';
+    addSuggestion(
+      `${truncateChipLabel(focus, 15)} 바로 구현`,
+      `제안한 '${focus}' 방안으로 첫 단계 구현을 바로 시작해줘.`,
+      'plan-to-build',
+    );
+  }
+
+  // 4C. Performance / Caching / Latency chats
+  if (hasPerfTopic) {
+    addSuggestion(
+      '캐시 무효화 조건 점검',
+      `적용한 ${primaryFile || '트랜스크립트/UI'} 캐시가 데이터 변경이나 대화 전환 시 stale 없이 즉시 갱신되는지 확인해줘.`,
+      'perf-cache',
+    );
+    if (!lowUser.includes('측정') && !lowUser.includes('벤치마크')) {
+      addSuggestion(
+        '구간별 응답 시간 측정',
+        '요청 전송부터 파싱·화면 렌더링까지 단계별 소요 시간(ms)을 실제로 측정해 확인해줘.',
+        'perf-bench',
+      );
     }
   }
-  const hasCodeOrDiff = blocks.some((b) => b.type === 'code');
-  if (editedFiles.length > 0) {
-    const firstFile = editedFiles[0];
+
+  // 4D. Android APK / Mobile / Live Widget UI chats
+  if (hasApkReleaseTopic && !lowUser.includes('업데이트 확인')) {
     addSuggestion(
-      '변경사항 설명',
-      `${firstFile}${editedFiles.length > 1 ? ` 외 ${editedFiles.length - 1}개 파일` : ''} 변경 내용과 핵심 동작을 간단히 설명해줘.`,
+      '인앱 업데이트 감지 확인',
+      `방금 배포한 새 APK 릴리스가 앱 내 '연동 · 앱 업데이트' 화면에서 정상 조회되고 다운로드되는지 확인해줘.`,
+      'apk-updater',
     );
+  }
+  if (hasUiMobileTopic) {
+    if (!/라이트\s*테마.*대비|360px/.test(lowUser)) {
+      addSuggestion(
+        '360px·라이트 테마 확인',
+        `${primaryFile || '이번 UI'}가 360px 소형 화면과 라이트 테마에서도 대비·줄바꿈이 깔끔한지 확인해줘.`,
+        'ui-mobile-light',
+      );
+    }
+    if (/(?:위젯|widget|modal|모달)/i.test(text)) {
+      addSuggestion(
+        '위젯 실시간 데이터 연동',
+        '현재 인라인/실시간 위젯이 게이트웨이 SSE 이벤트를 받아 자동 갱신되도록 더 고도화할 수 있을지 살펴봐줘.',
+        'widget-live-sync',
+      );
+    }
+  }
+
+  // 4E. Account / Auth / OAuth / Quota chats
+  if (hasAuthQuotaTopic) {
     addSuggestion(
-      '엣지 케이스 점검',
-      '방금 수정한 코드에서 놓친 예외 처리나 잠재적 회귀 이슈가 없는지 점검해줘.',
-    );
-  } else if (hasCodeOrDiff) {
-    addSuggestion(
-      '코드 상세 해설',
-      '방금 보여준 코드와 동작 흐름을 핵심 위주로 쉽게 풀어서 설명해줘.',
+      '만료·끊김 시 자동 복구',
+      `${concepts[0] || '토큰·계정 동기화'} 중 만료나 네트워크 단절이 발생할 때 자동 재연결·복구가 제대로 동작하는지 점검해줘.`,
+      'auth-recovery',
     );
   }
 
-  // 5. Data tables / release / test summaries
-  const hasTableOrChart = blocks.some(
-    (b) => b.type === 'table' || b.type === 'chart' || b.type === 'donut',
-  );
-  if (hasTableOrChart) {
+  // 4F. Code editing follow-ups referencing ACTUAL modified/discussed file
+  if (editedFiles.length > 0 && !alreadyCommittedOrReleased) {
     addSuggestion(
-      '핵심 결론 요약',
-      '위 표와 수치 결과를 기준으로 가장 중요한 결론과 권장 조치를 3줄로 요약해줘.',
+      `${truncateChipLabel(primaryFile, 16)} 예외 점검`,
+      `${primaryFile} 변경 부분에서 빈 데이터·오프라인·중복 호출 같은 엣지 케이스가 없는지 확인해줘.`,
+      'file-edge',
+    );
+    if (!executedCmds.some((c) => /test/i.test(c))) {
+      addSuggestion(
+        '타입·단위 테스트 검증',
+        `수정한 ${editedFiles.slice(0, 2).join(', ')}에 대해 typecheck와 단위 테스트를 실행해 검증해줘.`,
+        'run-tests',
+      );
+    }
+    addSuggestion(
+      '변경사항 커밋·배포',
+      `수정된 ${editedFiles.slice(0, 2).join(', ')} 파일을 커밋·푸시하고 릴리스까지 진행해줘.`,
+      'git-ship',
     );
   }
 
-  // 6. Test / APK / Build verification
-  if (/test|테스트|apk|릴리스|release|build/i.test(text) && !hasErrorSignal) {
+  // 5. General Q&A / Multi-section drill-down (driven by real headings & bold/code concepts)
+  for (const h of concreteHeadings.slice(0, 2)) {
+    if (candidates.length >= 3) break;
     addSuggestion(
-      '회귀 테스트 제안',
-      '이번 변경을 확실히 검증하기 위해 추가하면 좋은 테스트 케이스를 제안해줘.',
+      `${truncateChipLabel(h, 17)} 자세히`,
+      `방금 다룬 '${h}' 부분의 구체적 동작 원리나 실제 예시를 더 자세히 알려줘.`,
+      `heading-${h.slice(0, 12)}`,
     );
   }
 
-  // 7. Generic high-utility contextual fallback (max 3 total)
-  const firstHeading = blocks.find((b) => b.type === 'heading');
-  const topic = firstHeading
-    ? inlineNodesToPlainText((firstHeading as Extract<MarkdownBlock, { type: 'heading' }>).children)
-        .replace(/\(.*\)$/, '')
-        .trim()
-    : '';
-
-  if (candidates.length < 3) {
+  if (candidates.length < 3 && concepts.length >= 2) {
+    const c1 = concepts[0];
+    const c2 = concepts[1];
     addSuggestion(
-      '3줄 핵심 요약',
-      topic
-        ? `'${topic}' 내용을 핵심만 3줄로 요약해줘.`
-        : '방금 답변의 핵심 내용만 3줄로 깔끔하게 요약해줘.',
+      `${truncateChipLabel(c1, 10)} vs ${truncateChipLabel(c2, 10)}`,
+      `'${c1}'와 '${c2}'의 차이점과 실제 상황에서 언제 무엇을 쓰면 좋은지 비교해줘.`,
+      'compare-concepts',
+    );
+  } else if (candidates.length < 3 && concepts.length === 1 && !lowUser.includes('예시')) {
+    const c1 = concepts[0];
+    addSuggestion(
+      `${truncateChipLabel(c1, 17)} 활용 예시`,
+      `방금 언급한 '${c1}'을 실제 코드나 워크플로우에서 어떻게 활용하면 좋을지 예시를 들어줘.`,
+      'concept-example',
     );
   }
-  if (candidates.length < 3) {
+
+  // 6. Contextual non-repetitive fill if fewer than 3 candidates remain
+  const topicAnchor = concreteHeadings[0] || primaryFile || concepts[0] || '';
+  if (candidates.length < 3 && blocks.some((b) => b.type === 'code')) {
     addSuggestion(
-      '다음 작업 추천',
-      '현재 상태를 기준으로 이어서 진행하면 좋을 다음 작업을 제안해줘.',
+      topicAnchor ? `${truncateChipLabel(topicAnchor, 16)} 코드 설명` : '코드 동작 흐름 해설',
+      topicAnchor
+        ? `'${topicAnchor}' 관련 코드의 핵심 흐름과 주의할 부분을 짚어줘.`
+        : '방금 보여준 코드의 핵심 동작 흐름과 주의할 점을 짚어줘.',
+      'code-walkthrough',
+    );
+  }
+
+  if (candidates.length < 3 && blocks.some((b) => b.type === 'table' || b.type === 'chart' || b.type === 'donut')) {
+    addSuggestion(
+      '수치 기준 개선점 도출',
+      '위 표와 지표 수치를 바탕으로 가장 먼저 개선하거나 눈여겨볼 포인트를 짚어줘.',
+      'table-insight',
+    );
+  }
+
+  if (candidates.length < 3 && !/(?:3줄|간단히|짧게|요약)/.test(lowUser) && text.length > 500) {
+    addSuggestion(
+      topicAnchor ? `${truncateChipLabel(topicAnchor, 17)} 핵심 요약` : '핵심 결론만 정리',
+      topicAnchor
+        ? `'${topicAnchor}' 내용을 핵심 결론 위주로 짧게 정리해줘.`
+        : '방금 답변의 핵심 결론과 체크 포인트만 짧게 정리해줘.',
+      'summary-fill',
     );
   }
 

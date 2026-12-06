@@ -369,6 +369,7 @@ test('deriveFollowUpQuestions generates up to 3 contextual followups unless expl
 
   const suggestions = deriveFollowUpQuestions({
     text: contextualMd,
+    userPrompt: '테스트 돌려보고 남은 체크리스트 정리해줘',
     toolCalls: [
       { name: 'edit_file', args: { Path: 'd:\\세빈\\src\\ui\\styles.css' } },
       { name: 'run_command', args: { CommandLine: 'npm test' } },
@@ -376,10 +377,41 @@ test('deriveFollowUpQuestions generates up to 3 contextual followups unless expl
   });
 
   assert.ok(suggestions.length >= 2 && suggestions.length <= 3);
-  assert.ok(suggestions.some((s) => s.label.includes('남은 작업')));
+  assert.ok(suggestions.some((s) => s.label.includes('실기기') || s.label.includes('진행')));
   assert.ok(
     suggestions.every((s) => s.label.length > 0 && s.prompt.length > 0),
   );
+
+  // Domain diversity test: performance diagnosis vs pure conceptual Q&A must yield distinct specific follow-ups
+  const perfFollowUps = deriveFollowUpQuestions({
+    userPrompt: '모바일에서 결과가 왜 늦게 뜨나요?',
+    text: [
+      '### 주요 원인: `conversations.ts` 전수 스캔과 캐시 부재',
+      '',
+      '매 폴링마다 `transcript_full.jsonl`을 통째로 읽고 있었으며 gzip 압축이 누락되어 지연이 발생했습니다.',
+    ].join('\n'),
+  });
+  const conceptFollowUps = deriveFollowUpQuestions({
+    userPrompt: '실시간 알림 구조 어떻게 설계할까요?',
+    text: [
+      '### SSE 스트림 기반 푸시',
+      '',
+      '**Server-Sent Events** 는 단방향 실시간 갱신에 단순하며, **WebSocket** 은 양방향 통신에 유리합니다.',
+      '',
+      '### 모바일 재연결 전략',
+      '',
+      '`Last-Event-ID` 기반 재연결을 권장합니다.',
+    ].join('\n'),
+  });
+
+  assert.equal(perfFollowUps.length, 3);
+  assert.equal(conceptFollowUps.length, 3);
+  assert.notDeepEqual(
+    perfFollowUps.map((f) => f.label),
+    conceptFollowUps.map((f) => f.label),
+  );
+  assert.ok(perfFollowUps.some((f) => f.label.includes('캐시') || f.label.includes('conversations')));
+  assert.ok(conceptFollowUps.some((f) => f.label.includes('구현') || f.label.includes('자세히') || f.label.includes('vs')));
 });
 
 test('partitionMarkdownForSummary splits rich responses into curated summary + expandable details while preserving followups and headings', () => {

@@ -724,11 +724,25 @@ export function ConversationChatView({
     if (!prefs.showFollowUps || lastAssistantDisplayIdx < 0) return [];
     const target = displayTurns[lastAssistantDisplayIdx];
     if (!target.turn.text?.trim()) return [];
+    let userPrompt: string | undefined;
+    for (let i = lastAssistantDisplayIdx - 1; i >= 0; i -= 1) {
+      if (displayTurns[i].turn.role === 'user' && displayTurns[i].turn.text?.trim()) {
+        userPrompt = displayTurns[i].turn.text;
+        break;
+      }
+    }
+    const recentTurns = displayTurns
+      .slice(Math.max(0, lastAssistantDisplayIdx - 3), lastAssistantDisplayIdx)
+      .filter((dt) => Boolean(dt.turn.text?.trim()))
+      .map((dt) => ({ role: dt.turn.role, text: dt.turn.text }));
     return deriveFollowUpQuestions({
       text: target.turn.text,
+      userPrompt,
+      recentTurns,
+      projectName: transcript?.projectName,
       toolCalls: target.mergedToolCalls,
     });
-  }, [prefs.showFollowUps, displayTurns, lastAssistantDisplayIdx]);
+  }, [prefs.showFollowUps, displayTurns, lastAssistantDisplayIdx, transcript?.projectName]);
 
   const totalToolCount = useMemo(
     () => displayTurns.reduce((sum, dt) => sum + dt.mergedToolCalls.length, 0),
