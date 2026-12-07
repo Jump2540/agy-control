@@ -35,37 +35,9 @@ public class AgyEventMonitorService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        SharedPreferences p = AgyNotifier.prefs(this);
-        String baseUrl = p.getString(AgyNotifier.KEY_BASE_URL, "");
-        String token = p.getString(AgyNotifier.KEY_TOKEN, "");
-        boolean enabled = p.getBoolean(AgyNotifier.KEY_ENABLED, true)
-                && p.getBoolean(AgyNotifier.KEY_BG_SERVICE, true);
-
-        if (!enabled || baseUrl.isEmpty() || token.isEmpty() || !AgyNotifier.hasPermission(this)) {
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-
-        int fgsType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-                ? ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                : 0;
-        ServiceCompat.startForeground(
-                this,
-                AgyNotifier.MONITOR_NOTIFICATION_ID,
-                AgyNotifier.buildMonitorServiceNotification(this, "실시간 작업 완료·대기열 알림 감시 중"),
-                fgsType
-        );
-
-        if (!running) {
-            running = true;
-            workerThread = new Thread(this::runSseLoop, "agy-bg-sse");
-            workerThread.setDaemon(true);
-            workerThread.start();
-            progressPollThread = new Thread(this::runPinnedProgressLoop, "agy-bg-progress");
-            progressPollThread.setDaemon(true);
-            progressPollThread.start();
-        }
-        return START_STICKY;
+        // Foreground monitor notification intentionally disabled per user preference
+        stopSelf();
+        return START_NOT_STICKY;
     }
 
     @Override

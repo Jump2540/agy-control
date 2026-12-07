@@ -416,24 +416,13 @@ const unsubscribe = agy.subscribeEvents((ev) => {
 
             <div className="v6-notif-groups">
               <div className="v6-notif-group">
-                <div className="v6-notif-group-title">기본 · 백그라운드</div>
+                <div className="v6-notif-group-title">기본 설정</div>
                 <ToggleSwitch
                   checked={notifPrefs.enabled}
                   label="앱 알림 전체 활성화"
                   hint="작업 완료, 대기열 및 시스템 알림 수신"
                   onChange={(v) => onUpdateNotifPrefs({ enabled: v })}
                 />
-                {appInfo.isNativeAndroid && (
-                  <ToggleSwitch
-                    checked={notifPrefs.backgroundServiceEnabled}
-                    disabled={!notifPrefs.enabled}
-                    label="백그라운드 상시 감지 서비스"
-                    hint="화면이 꺼져 있어도 실시간 완료 및 진행상황 갱신"
-                    onChange={(v) =>
-                      onUpdateNotifPrefs({ backgroundServiceEnabled: v })
-                    }
-                  />
-                )}
               </div>
 
               <div className="v6-notif-group">

@@ -154,7 +154,7 @@ function readCachedTranscript(
 
 function writeCachedTranscript(data: ConversationTranscriptResult): void {
   if (!data?.conversationId || !Array.isArray(data.turns)) return;
-  const compactTurns = data.turns.slice(-28);
+  const compactTurns = data.turns.slice(-80);
   const snapshot: ConversationTranscriptResult = {
     ...data,
     turns: compactTurns,
@@ -162,7 +162,7 @@ function writeCachedTranscript(data: ConversationTranscriptResult): void {
   MEMORY_TRANSCRIPT_CACHE.set(data.conversationId, data);
   try {
     const serialized = JSON.stringify(snapshot);
-    if (serialized.length <= 120_000) {
+    if (serialized.length <= 180_000) {
       localStorage.setItem(
         `${TRANSCRIPT_CACHE_PREFIX}${data.conversationId}`,
         serialized,
@@ -174,7 +174,7 @@ function writeCachedTranscript(data: ConversationTranscriptResult): void {
 }
 
 function getInitialTurnLimit(): number {
-  return typeof window !== 'undefined' && window.innerWidth <= 600 ? 32 : 52;
+  return typeof window !== 'undefined' && window.innerWidth <= 600 ? 160 : 220;
 }
 
 function loadChatViewPrefs(): ChatViewPrefs {
@@ -576,6 +576,7 @@ export function ConversationChatView({
   const fetchSeqRef = useRef(0);
   const lastTranscriptSigRef = useRef('');
   const isNearBottomRef = useRef(true);
+  const loadingOlderRef = useRef(false);
   const prevLastTurnStepRef = useRef<number | null>(null);
   const pendingPrependScrollRef = useRef<{
     prevScrollHeight: number;
@@ -626,6 +627,7 @@ export function ConversationChatView({
           onToast('error', err instanceof Error ? err.message : String(err));
         }
       } finally {
+        loadingOlderRef.current = false;
         if (!silent && mySeq === fetchSeqRef.current) {
           setLoading(false);
         }
@@ -850,6 +852,23 @@ export function ConversationChatView({
     setShowScrollBottom(distFromBottom > 180);
     if (nearBottom) {
       setUnreadCount(0);
+    }
+    if (
+      el.scrollTop <= 140 &&
+      !nearBottom &&
+      transcript &&
+      transcript.totalSteps > transcript.turns.length &&
+      turnLimit < 400 &&
+      !loadingOlderRef.current
+    ) {
+      loadingOlderRef.current = true;
+      pendingPrependScrollRef.current = {
+        prevScrollHeight: el.scrollHeight,
+        prevScrollTop: el.scrollTop,
+      };
+      const nextLimit = Math.min(400, turnLimit + 120);
+      setTurnLimit(nextLimit);
+      void loadTranscript(true, nextLimit);
     }
   }
 
@@ -1803,7 +1822,7 @@ export function ConversationChatView({
           <>
             {transcript &&
               transcript.totalSteps > transcript.turns.length &&
-              turnLimit < 240 && (
+              turnLimit < 400 && (
                 <div className="v6-load-more-wrap">
                   <button
                     type="button"
@@ -1816,7 +1835,8 @@ export function ConversationChatView({
                           prevScrollTop: el.scrollTop,
                         };
                       }
-                      const nextLimit = Math.min(240, turnLimit + 60);
+                      loadingOlderRef.current = true;
+                      const nextLimit = Math.min(400, turnLimit + 120);
                       setTurnLimit(nextLimit);
                       void loadTranscript(true, nextLimit);
                     }}

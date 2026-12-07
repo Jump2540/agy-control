@@ -117,17 +117,7 @@ final class AgyNotifier {
         progress.enableVibration(false);
         progress.setSound(null, null);
         nm.createNotificationChannel(progress);
-
-        NotificationChannel monitor = new NotificationChannel(
-                CH_MONITOR,
-                "백그라운드 실시간 연결",
-                NotificationManager.IMPORTANCE_MIN
-        );
-        monitor.setDescription("앱이 백그라운드일 때 작업 완료를 감지하는 상시 연결 상태");
-        monitor.setShowBadge(false);
-        monitor.enableVibration(false);
-        monitor.setSound(null, null);
-        nm.createNotificationChannel(monitor);
+        nm.deleteNotificationChannel(CH_MONITOR);
     }
 
     static Notification buildMonitorServiceNotification(@NonNull Context ctx, @NonNull String statusText) {
@@ -245,26 +235,18 @@ final class AgyNotifier {
     }
 
     static void syncMonitorService(@NonNull Context ctx) {
-        SharedPreferences p = prefs(ctx);
-        boolean shouldRun = p.getBoolean(KEY_ENABLED, true)
-                && p.getBoolean(KEY_BG_SERVICE, true)
-                && hasPermission(ctx)
-                && !p.getString(KEY_BASE_URL, "").isEmpty()
-                && !p.getString(KEY_TOKEN, "").isEmpty();
-
-        Intent serviceIntent = new Intent(ctx, AgyEventMonitorService.class);
+        // Do not run an ongoing foreground-service "실시간 작업 감시 중" notification.
         try {
-            if (shouldRun) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    ctx.startForegroundService(serviceIntent);
-                } else {
-                    ctx.startService(serviceIntent);
-                }
-            } else {
-                ctx.stopService(serviceIntent);
+            ctx.stopService(new Intent(ctx, AgyEventMonitorService.class));
+        } catch (Exception ignored) {
+        }
+        try {
+            NotificationManagerCompat.from(ctx).cancel(MONITOR_NOTIFICATION_ID);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+                if (nm != null) nm.deleteNotificationChannel(CH_MONITOR);
             }
         } catch (Exception ignored) {
-            // Android background FGS restrictions may defer start until foreground
         }
     }
 

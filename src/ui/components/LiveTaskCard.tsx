@@ -8,6 +8,7 @@ import {
   ChevronsUpDown,
   Circle,
   MinusCircle,
+  X,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -156,13 +157,27 @@ export function ProgressPinContextMenu({
       className="live-task-menu-backdrop"
       role="presentation"
       onPointerDown={(e) => {
-        backdropDownRef.current =
-          e.target === e.currentTarget && Date.now() - openedAtRef.current > 120;
+        e.stopPropagation();
+        if (e.target === e.currentTarget) {
+          backdropDownRef.current = true;
+        }
+      }}
+      onTouchStart={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) {
+          backdropDownRef.current = true;
+        }
+      }}
+      onMouseDown={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) {
+          backdropDownRef.current = true;
+        }
       }}
       onClick={(e) => {
         e.stopPropagation();
         if (e.target !== e.currentTarget) return;
-        // Guard against ghost/release clicks fired immediately from the held touch that opened this sheet
+        // Close immediately on any deliberate outside tap/click (only ignore trailing finger-lift ghost click)
         if (!backdropDownRef.current && Date.now() - openedAtRef.current < 650) {
           return;
         }
@@ -178,13 +193,32 @@ export function ProgressPinContextMenu({
         className="live-task-context-menu"
         role="menu"
         aria-label="진행상황 작업 메뉴"
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="live-task-context-head">
-          <div className="live-task-context-title">{title}</div>
-          {subtitle && (
-            <div className="live-task-context-sub mono">{subtitle}</div>
-          )}
+          <div className="live-task-context-head-row">
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div className="live-task-context-title">{title}</div>
+              {subtitle && (
+                <div className="live-task-context-sub mono">{subtitle}</div>
+              )}
+            </div>
+            <button
+              type="button"
+              className="live-task-context-close"
+              onClick={(e) => {
+                e.stopPropagation();
+                onClose();
+              }}
+              aria-label="메뉴 닫기"
+              title="닫기"
+            >
+              <X size={14} />
+            </button>
+          </div>
         </div>
         <button
           type="button"

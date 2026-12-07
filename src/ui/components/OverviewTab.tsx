@@ -282,6 +282,25 @@ export function OverviewTab({
             </button>
           </div>
 
+          <div className="teco-hero-bar" aria-hidden="true">
+            <div
+              className="teco-hero-bar-fill"
+              style={{
+                width: `${Math.max(
+                  6,
+                  Math.min(
+                    100,
+                    activeTaskConv
+                      ? (activeLivePct ?? 36)
+                      : heroPrimaryBucket
+                        ? Math.round(heroPrimaryBucket.remainingPercent)
+                        : 100,
+                  ),
+                )}%`,
+              }}
+            />
+          </div>
+
           <button
             type="button"
             className="teco-hero-cta"
@@ -368,6 +387,79 @@ export function OverviewTab({
             />
           </div>
         )}
+
+        {/* Editorial 2x2 Quick Command Bento Matrix */}
+        <section className="teco-bento-grid" aria-label="핵심 워크스페이스 지표">
+          <button
+            type="button"
+            className="teco-bento-cell"
+            onClick={() => onNavigate('conversations')}
+          >
+            <div className="teco-bento-top">
+              <span className="teco-bento-lbl">대화 · 큐</span>
+              <MessageSquare size={13} className="teco-bento-ico" />
+            </div>
+            <div className="teco-bento-val tabular">{activeConvsCount}건</div>
+            <div className="teco-bento-sub tabular">
+              실행 {runningCount} · 대기 {queuedTotal}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className="teco-bento-cell"
+            onClick={() => onNavigate('usage')}
+          >
+            <div className="teco-bento-top">
+              <span className="teco-bento-lbl">남은 할당량</span>
+              <Gauge size={13} className="teco-bento-ico" />
+            </div>
+            <div className="teco-bento-val tabular">
+              {heroPrimaryBucket
+                ? `${Math.round(heroPrimaryBucket.remainingPercent)}%`
+                : '--'}
+            </div>
+            <div className="teco-bento-sub tabular">
+              {heroPrimaryBucket
+                ? formatQuotaCountdown(heroPrimaryBucket.resetTime)
+                : '계정 전환 · 조회'}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className="teco-bento-cell"
+            onClick={() => onNavigate('orchestration')}
+          >
+            <div className="teco-bento-top">
+              <span className="teco-bento-lbl">스킬 · 자동화</span>
+              <Bot size={13} className="teco-bento-ico" />
+            </div>
+            <div className="teco-bento-val tabular">
+              {skillsRulesTotal + automationsTotal}
+            </div>
+            <div className="teco-bento-sub tabular">
+              스킬 {skillsRulesTotal} · 자동화 {automationsTotal}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className="teco-bento-cell"
+            onClick={() => setShowSystemDetails((s) => !s)}
+          >
+            <div className="teco-bento-top">
+              <span className="teco-bento-lbl">프로젝트 · 상태</span>
+              <FolderGit2 size={13} className="teco-bento-ico" />
+            </div>
+            <div className="teco-bento-val tabular">
+              {counts?.projects ?? 0}개
+            </div>
+            <div className="teco-bento-sub tabular">
+              {env?.lsConnected ? 'LS 연결됨' : '로컬 관리 모드'}
+            </div>
+          </button>
+        </section>
 
         {/* TECO Unified Hairline Operational Matrix Card */}
         <section className="teco-spec-card" aria-label="운영 구성 요약">

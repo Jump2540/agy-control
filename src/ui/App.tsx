@@ -1382,6 +1382,11 @@ function DashboardWorkspace({
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [desktopCollapsed, setDesktopCollapsed] = useState(false);
   const [drawerSearch, setDrawerSearch] = useState('');
+  const drawerSwipeRef = useRef<{
+    x: number;
+    y: number;
+    mode: 'open' | 'close';
+  } | null>(null);
   const [connModalOpen, setConnModalOpen] = useState(false);
   const [endpointProbes, setEndpointProbes] = useState<EndpointProbeResult[] | null>(
     null,
@@ -2630,6 +2635,103 @@ function DashboardWorkspace({
   const counts = overview?.counts;
   const projects = projectsData?.projects ?? [];
   const lsConnected = Boolean(overview?.environment.lsConnected);
+  const mobileDrawerOpenRef = useRef(mobileDrawerOpen);
+  mobileDrawerOpenRef.current = mobileDrawerOpen;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const isScrollableHorizontally = (el: HTMLElement | null): boolean => {
+      let cur: HTMLElement | null = el;
+      let depth = 0;
+      while (cur && depth < 5) {
+        if (
+          cur.matches(
+            'pre, table, .chat-scrolltable, .subtabs, .toast-banner, .v6-inapp-banner, .image-lightbox-stage, input[type="range"], [role="dialog"], .modal-backdrop, .modal-panel',
+          )
+        ) {
+          return true;
+        }
+        if (cur.scrollWidth > cur.clientWidth + 6) {
+          const ox = window.getComputedStyle(cur).overflowX;
+          if ((ox === 'auto' || ox === 'scroll') && cur.scrollLeft > 0) {
+            return true;
+          }
+        }
+        cur = cur.parentElement;
+        depth += 1;
+      }
+      return false;
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (window.innerWidth > 860) return;
+      if (e.touches.length !== 1) {
+        drawerSwipeRef.current = null;
+        return;
+      }
+      const win = window as unknown as { __agyCloseActiveOverlay?: unknown };
+      if (win.__agyCloseActiveOverlay && !mobileDrawerOpenRef.current) return;
+      const touch = e.touches[0];
+      if (mobileDrawerOpenRef.current) {
+        drawerSwipeRef.current = {
+          x: touch.clientX,
+          y: touch.clientY,
+          mode: 'close',
+        };
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (isScrollableHorizontally(target)) return;
+      // Left-edge zone (0..72px) clears Android OS back edge (~0..20px) cleanly
+      if (touch.clientX <= 72) {
+        drawerSwipeRef.current = {
+          x: touch.clientX,
+          y: touch.clientY,
+          mode: 'open',
+        };
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const swipe = drawerSwipeRef.current;
+      if (!swipe || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      const dx = touch.clientX - swipe.x;
+      const dy = touch.clientY - swipe.y;
+      if (Math.abs(dy) > 28 && Math.abs(dy) > Math.abs(dx)) {
+        drawerSwipeRef.current = null;
+        return;
+      }
+      if (swipe.mode === 'open' && dx >= 44 && dx > Math.abs(dy) * 1.35) {
+        drawerSwipeRef.current = null;
+        triggerHaptic('light');
+        setMobileDrawerOpen(true);
+      } else if (
+        swipe.mode === 'close' &&
+        dx <= -44 &&
+        Math.abs(dx) > Math.abs(dy) * 1.35
+      ) {
+        drawerSwipeRef.current = null;
+        triggerHaptic('light');
+        setMobileDrawerOpen(false);
+      }
+    };
+
+    const resetSwipe = () => {
+      drawerSwipeRef.current = null;
+    };
+
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    window.addEventListener('touchend', resetSwipe, { passive: true });
+    window.addEventListener('touchcancel', resetSwipe, { passive: true });
+    return () => {
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', resetSwipe);
+      window.removeEventListener('touchcancel', resetSwipe);
+    };
+  }, []);
 
   const navItems: Array<{
     id: TabId;

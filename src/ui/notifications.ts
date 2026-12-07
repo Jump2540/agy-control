@@ -78,7 +78,7 @@ const MAX_FEED_ITEMS = 30;
 
 export const DEFAULT_NOTIFICATION_PREFS: AppNotificationPrefs = {
   enabled: true,
-  backgroundServiceEnabled: true,
+  backgroundServiceEnabled: false,
   inAppBanners: true,
   taskCompleted: true,
   queueUpdates: true,
