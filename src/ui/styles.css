@@ -44,6 +44,8 @@
   /* Motion & Spring Tokens */
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-smooth: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
   --dur-fast: 140ms;
   --dur-base: 240ms;
   --dur-slow: 420ms;
@@ -178,11 +180,12 @@ input[type='radio'] {
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.56);
-  backdrop-filter: blur(2px);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
   z-index: 155;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.22s ease;
+  transition: opacity 260ms var(--ease-sheet);
 }
 
 .drawer-backdrop.open {
@@ -202,8 +205,8 @@ input[type='radio'] {
   padding-top: var(--safe-top);
   padding-bottom: var(--safe-bottom);
   transition:
-    width var(--dur-base) var(--ease-spring),
-    transform 260ms var(--ease-spring),
+    width var(--dur-base) var(--ease-sheet),
+    transform 300ms var(--ease-sheet),
     background-color 220ms ease,
     border-color 180ms ease;
   will-change: transform;
@@ -333,6 +336,8 @@ input[type='radio'] {
   width: 3px;
   border-radius: 999px;
   background: var(--pill-cta-bg);
+  transform-origin: center;
+  animation: agy-bar-rise 220ms var(--ease-bounce) both;
 }
 
 .nav-tab-sub {
@@ -1894,9 +1899,9 @@ input[type='radio'] {
   justify-content: center;
   padding: 16px 14px calc(22px + var(--safe-bottom));
   background: rgba(0, 0, 0, 0.56);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-  animation: fadeIn 0.14s ease-out;
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  animation: agy-backdrop-in 180ms ease both;
 }
 
 .live-task-context-menu {
@@ -1904,11 +1909,12 @@ input[type='radio'] {
   max-width: 390px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-primary);
-  border-radius: 16px;
-  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.45);
+  border-radius: 18px;
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.48);
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  animation: agy-sheet-up 290ms var(--ease-sheet) both;
 }
 
 .live-task-context-head {
@@ -2455,7 +2461,7 @@ input[type='radio'] {
 }
 
 .view-enter {
-  animation: agy-view-enter var(--dur-base) var(--ease-spring) both;
+  animation: agy-view-enter 280ms var(--ease-sheet) both;
 }
 
 .view-enter-full {
@@ -2464,6 +2470,7 @@ input[type='radio'] {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  animation: agy-view-enter 240ms var(--ease-sheet) both;
 }
 
 .chatgpt-emblem {
@@ -2471,7 +2478,28 @@ input[type='radio'] {
 }
 
 .chatgpt-greeting-title {
-  animation: agy-card-enter 360ms var(--ease-spring) 40ms both;
+  animation: agy-card-enter 360ms var(--ease-spring) 35ms both;
+}
+
+.teco-hero-card {
+  animation: agy-card-enter 360ms var(--ease-spring) both;
+}
+
+.teco-hero-bar-fill {
+  transform-origin: left center;
+  animation: agy-bar-grow 520ms var(--ease-sheet) 90ms both;
+}
+
+.teco-bento-grid {
+  animation: agy-card-enter 380ms var(--ease-spring) 45ms both;
+}
+
+.teco-spec-card {
+  animation: agy-card-enter 400ms var(--ease-spring) 85ms both;
+}
+
+.v6-home-recent {
+  animation: agy-card-enter 420ms var(--ease-spring) 120ms both;
 }
 
 .chatgpt-chips {
@@ -2482,38 +2510,46 @@ input[type='radio'] {
   animation: agy-card-enter 400ms var(--ease-spring) 120ms both;
 }
 
+.conv-card,
+.item-card,
+.list-stack > .card,
 .all-quota-kpi-box,
 .all-quota-card,
 .quota-bucket-card {
-  animation: agy-card-enter 280ms var(--ease-spring) both;
+  animation: agy-card-enter 300ms var(--ease-spring) both;
 }
 
+.list-stack > :nth-child(2),
 .all-quota-grid > :nth-child(2),
 .all-quota-kpi-grid > :nth-child(2),
 .quota-grid > :nth-child(2) {
-  animation-delay: 35ms;
+  animation-delay: 28ms;
 }
 
+.list-stack > :nth-child(3),
 .all-quota-grid > :nth-child(3),
 .all-quota-kpi-grid > :nth-child(3),
 .quota-grid > :nth-child(3) {
-  animation-delay: 70ms;
+  animation-delay: 56ms;
 }
 
+.list-stack > :nth-child(4),
 .all-quota-grid > :nth-child(4),
 .all-quota-kpi-grid > :nth-child(4),
 .quota-grid > :nth-child(4) {
-  animation-delay: 105ms;
+  animation-delay: 84ms;
 }
 
+.list-stack > :nth-child(5),
 .all-quota-grid > :nth-child(5),
 .quota-grid > :nth-child(5) {
-  animation-delay: 140ms;
+  animation-delay: 112ms;
 }
 
+.list-stack > :nth-child(6),
 .all-quota-grid > :nth-child(6),
 .quota-grid > :nth-child(6) {
-  animation-delay: 175ms;
+  animation-delay: 140ms;
 }
 
 .all-quota-card:hover {
@@ -2581,20 +2617,22 @@ input[type='radio'] {
 @keyframes agy-view-enter {
   from {
     opacity: 0;
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
+    transform: translateY(0);
   }
 }
 
 @keyframes agy-card-enter {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.985);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 
@@ -2610,7 +2648,7 @@ input[type='radio'] {
 @keyframes agy-modal-pop {
   from {
     opacity: 0;
-    transform: translateY(12px) scale(0.96);
+    transform: translateY(14px) scale(0.955);
   }
   to {
     opacity: 1;
@@ -2620,12 +2658,44 @@ input[type='radio'] {
 
 @keyframes agy-sheet-up {
   from {
-    opacity: 0.4;
-    transform: translateY(36px);
+    opacity: 0.45;
+    transform: translateY(44px);
   }
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+@keyframes agy-popover-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes agy-float-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes agy-dot-halo {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 36%, transparent);
+  }
+  65% {
+    box-shadow: 0 0 0 5px transparent;
   }
 }
 
@@ -4465,21 +4535,28 @@ input[type='radio'] {
   padding: 6px 12px;
   border-radius: 999px;
   border: 1px solid var(--chat-line);
-  background: var(--chat-panel);
+  background: color-mix(in srgb, var(--chat-panel) 90%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   color: var(--fg-primary);
   font-size: 12px;
-  font-weight: 500;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
   cursor: pointer;
-  transition: background var(--dur-fast) ease, transform var(--dur-fast) var(--ease-spring);
+  animation: agy-float-in 240ms var(--ease-spring) both;
+  transition:
+    background var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    transform 180ms var(--ease-spring);
 }
 
 .chat-scroll-bottom-btn:hover {
   background: var(--chat-hover);
+  transform: translateY(-2px);
 }
 
 .chat-scroll-bottom-btn:active {
-  transform: scale(0.95);
+  transform: scale(0.94);
 }
 
 /* Gallery Extended Report Components: KPI Grid, Meters, Charts, Files & Follow-ups */
@@ -5435,12 +5512,16 @@ input[type='radio'] {
   width: min(272px, calc(100vw - 24px));
   max-height: min(72vh, 480px);
   overflow-y: auto;
-  background: var(--chat-panel);
+  background: color-mix(in srgb, var(--chat-panel) 95%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   border: 1px solid var(--chat-line);
-  border-radius: 12px;
+  border-radius: 14px;
   padding: 6px;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.38);
   z-index: 260;
+  transform-origin: top right;
+  animation: agy-popover-pop 200ms var(--ease-spring) both;
 }
 
 .v6-pop-label {
@@ -7851,9 +7932,17 @@ input[type='radio'] {
 .v6-switch-thumb {
   width: 15px;
   height: 15px;
-  border-radius: 50%;
+  border-radius: 999px;
   background: var(--fg-secondary);
-  transition: transform 180ms var(--ease-spring), background var(--dur-fast) ease;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition:
+    transform 230ms var(--ease-bounce),
+    width 140ms ease,
+    background var(--dur-fast) ease;
+}
+
+.v6-switch-row:active .v6-switch-thumb {
+  width: 18px;
 }
 
 .v6-switch-input:checked + .v6-switch-track {
@@ -8954,6 +9043,118 @@ body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     row-gap: 4px;
   }
+}
+
+/* 8. Tactile Spring Motion, Overscroll Isolation & UX Polish (v1.5.20) */
+.drawer-scroll,
+.modal-panel,
+.v6-chat-messages,
+.page-container {
+  overscroll-behavior-y: contain;
+}
+
+.teco-hero-pill-btn,
+.teco-hero-util-btn,
+.teco-hero-cta,
+.teco-spec-link,
+.v6-home-recent-row,
+.conv-card-footer .icon-btn-xs,
+.live-task-context-item,
+.v6-pop-item {
+  transition:
+    transform 180ms var(--ease-sheet),
+    background 150ms ease,
+    border-color 150ms ease,
+    opacity 150ms ease;
+}
+
+.teco-bento-cell {
+  transition:
+    background 150ms ease,
+    transform 180ms var(--ease-sheet);
+}
+
+.teco-bento-cell:active,
+.teco-hero-cta:active,
+.teco-hero-pill-btn:active,
+.teco-hero-util-btn:active,
+.conv-card-footer .icon-btn-xs:active,
+.live-task-context-item:active,
+.v6-pop-item:active {
+  transform: scale(0.97);
+}
+
+.v6-home-recent-row:active {
+  transform: scale(0.985);
+}
+
+.v6-home-recent-row svg:last-child,
+.teco-bento-cell .teco-bento-ico {
+  transition: transform 180ms var(--ease-spring), color 150ms ease;
+}
+
+.v6-home-recent-row:hover svg:last-child {
+  transform: translateX(2px);
+}
+
+.teco-bento-cell:hover .teco-bento-ico {
+  transform: translate(1px, -1px);
+  color: var(--fg-primary);
+}
+
+.chatgpt-send-circle {
+  transition:
+    transform 200ms var(--ease-bounce),
+    opacity 160ms ease,
+    background 160ms ease,
+    box-shadow 200ms ease;
+}
+
+.chatgpt-send-circle:not(:disabled):hover {
+  transform: scale(1.06);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+
+.chatgpt-send-circle:disabled {
+  transform: scale(0.92);
+}
+
+.dot.green,
+.live-task-pulse-dot {
+  animation: agy-dot-halo 2.2s ease-out infinite;
+}
+
+.conv-card,
+.item-card {
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease,
+    transform 180ms var(--ease-sheet);
+}
+
+@media (max-width: 380px) {
+  .v6-inapp-banner-main {
+    gap: 8px;
+    padding: 10px 10px 12px 12px;
+  }
+
+  .v6-inapp-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+  }
+
+  .v6-inapp-go-btn {
+    height: 26px;
+    padding: 0 8px;
+    font-size: 10.5px;
+  }
+}
+
+button:focus-visible,
+[role='button']:focus-visible {
+  outline: 2px solid var(--ring-primary);
+  outline-offset: 2px;
 }
 
 

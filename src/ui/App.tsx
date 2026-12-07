@@ -1382,10 +1382,13 @@ function DashboardWorkspace({
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [desktopCollapsed, setDesktopCollapsed] = useState(false);
   const [drawerSearch, setDrawerSearch] = useState('');
+  const [drawerDragRatio, setDrawerDragRatio] = useState<number | null>(null);
   const drawerSwipeRef = useRef<{
     x: number;
     y: number;
+    lastDx: number;
     mode: 'open' | 'close';
+    active: boolean;
   } | null>(null);
   const [connModalOpen, setConnModalOpen] = useState(false);
   const [endpointProbes, setEndpointProbes] = useState<EndpointProbeResult[] | null>(
@@ -2667,6 +2670,7 @@ function DashboardWorkspace({
       if (window.innerWidth > 860) return;
       if (e.touches.length !== 1) {
         drawerSwipeRef.current = null;
+        setDrawerDragRatio(null);
         return;
       }
       const win = window as unknown as { __agyCloseActiveOverlay?: unknown };
@@ -2676,7 +2680,9 @@ function DashboardWorkspace({
         drawerSwipeRef.current = {
           x: touch.clientX,
           y: touch.clientY,
+          lastDx: 0,
           mode: 'close',
+          active: false,
         };
         return;
       }
@@ -2687,7 +2693,9 @@ function DashboardWorkspace({
         drawerSwipeRef.current = {
           x: touch.clientX,
           y: touch.clientY,
+          lastDx: 0,
           mode: 'open',
+          active: false,
         };
       }
     };
@@ -2698,38 +2706,55 @@ function DashboardWorkspace({
       const touch = e.touches[0];
       const dx = touch.clientX - swipe.x;
       const dy = touch.clientY - swipe.y;
-      if (Math.abs(dy) > 28 && Math.abs(dy) > Math.abs(dx)) {
-        drawerSwipeRef.current = null;
-        return;
+      if (!swipe.active) {
+        if (Math.abs(dy) > 22 && Math.abs(dy) > Math.abs(dx)) {
+          drawerSwipeRef.current = null;
+          setDrawerDragRatio(null);
+          return;
+        }
+        if (
+          (swipe.mode === 'open' && dx > 10 && dx > Math.abs(dy) * 1.15) ||
+          (swipe.mode === 'close' && dx < -10 && Math.abs(dx) > Math.abs(dy) * 1.15)
+        ) {
+          swipe.active = true;
+        } else {
+          return;
+        }
       }
-      if (swipe.mode === 'open' && dx >= 44 && dx > Math.abs(dy) * 1.35) {
-        drawerSwipeRef.current = null;
+      swipe.lastDx = dx;
+      const drawerW = Math.min(window.innerWidth * 0.84, 310);
+      if (swipe.mode === 'open') {
+        const ratio = Math.max(0, Math.min(1, dx / drawerW));
+        setDrawerDragRatio(ratio);
+      } else {
+        const ratio = Math.max(0, Math.min(1, 1 + dx / drawerW));
+        setDrawerDragRatio(ratio);
+      }
+    };
+
+    const finishSwipe = () => {
+      const swipe = drawerSwipeRef.current;
+      drawerSwipeRef.current = null;
+      setDrawerDragRatio(null);
+      if (!swipe || !swipe.active) return;
+      if (swipe.mode === 'open' && swipe.lastDx >= 44) {
         triggerHaptic('light');
         setMobileDrawerOpen(true);
-      } else if (
-        swipe.mode === 'close' &&
-        dx <= -44 &&
-        Math.abs(dx) > Math.abs(dy) * 1.35
-      ) {
-        drawerSwipeRef.current = null;
+      } else if (swipe.mode === 'close' && swipe.lastDx <= -44) {
         triggerHaptic('light');
         setMobileDrawerOpen(false);
       }
     };
 
-    const resetSwipe = () => {
-      drawerSwipeRef.current = null;
-    };
-
     window.addEventListener('touchstart', onTouchStart, { passive: true });
     window.addEventListener('touchmove', onTouchMove, { passive: true });
-    window.addEventListener('touchend', resetSwipe, { passive: true });
-    window.addEventListener('touchcancel', resetSwipe, { passive: true });
+    window.addEventListener('touchend', finishSwipe, { passive: true });
+    window.addEventListener('touchcancel', finishSwipe, { passive: true });
     return () => {
       window.removeEventListener('touchstart', onTouchStart);
       window.removeEventListener('touchmove', onTouchMove);
-      window.removeEventListener('touchend', resetSwipe);
-      window.removeEventListener('touchcancel', resetSwipe);
+      window.removeEventListener('touchend', finishSwipe);
+      window.removeEventListener('touchcancel', finishSwipe);
     };
   }, []);
 
@@ -2824,6 +2849,15 @@ function DashboardWorkspace({
       {/* Mobile Slide-Over Backdrop */}
       <div
         className={`drawer-backdrop ${mobileDrawerOpen ? 'open' : ''}`}
+        style={
+          drawerDragRatio !== null
+            ? {
+                opacity: drawerDragRatio,
+                pointerEvents: drawerDragRatio > 0.1 ? 'auto' : 'none',
+                transition: 'none',
+              }
+            : undefined
+        }
         onClick={() => setMobileDrawerOpen(false)}
       />
 
@@ -2832,6 +2866,14 @@ function DashboardWorkspace({
         className={`nav-drawer ${mobileDrawerOpen ? 'mobile-open' : ''} ${
           desktopCollapsed ? 'desktop-collapsed' : ''
         }`}
+        style={
+          drawerDragRatio !== null
+            ? {
+                transform: `translate3d(${((drawerDragRatio - 1) * 100).toFixed(2)}%, 0, 0)`,
+                transition: 'none',
+              }
+            : undefined
+        }
       >
         <div className="drawer-top">
           <div className="row" style={{ justifyContent: 'space-between' }}>

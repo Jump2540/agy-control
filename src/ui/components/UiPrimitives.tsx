@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, Check, CheckCircle2, ChevronDown, Copy, Info, X } from 'lucide-react';
 import { AGY_CONTROL_ARCH_PATH_32 } from '../../shared/brand.js';
@@ -156,8 +156,15 @@ export function Modal({
   onClose: () => void;
   children: React.ReactNode;
 }) {
+  const [sheetDragY, setSheetDragY] = useState(0);
+  const sheetStartYRef = useRef<number | null>(null);
+
   useEffect(() => {
-    if (!open || typeof window === 'undefined') return;
+    if (!open || typeof window === 'undefined') {
+      setSheetDragY(0);
+      sheetStartYRef.current = null;
+      return;
+    }
     const win = window as unknown as {
       __agyCloseActiveOverlay?: (() => boolean) | null;
     };
@@ -182,15 +189,72 @@ export function Modal({
   }, [open, onClose]);
 
   if (!open || typeof document === 'undefined') return null;
+  const dragDismissProgress = Math.min(1, sheetDragY / 260);
   return createPortal(
-    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
-      <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-sheet-handle" aria-hidden="true" />
-        <div className="modal-header">
-          <strong>{title}</strong>
-          <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="창 닫기">
-            <X size={15} />
-          </button>
+    <div
+      className="modal-backdrop"
+      style={
+        sheetDragY > 0
+          ? { opacity: Math.max(0.2, 1 - dragDismissProgress * 0.75) }
+          : undefined
+      }
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div
+        className="modal-panel"
+        style={
+          sheetDragY !== 0
+            ? {
+                transform: `translate3d(0, ${sheetDragY}px, 0)`,
+                transition: 'none',
+              }
+            : {
+                transition: 'transform 260ms var(--ease-spring)',
+              }
+        }
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div
+          className="modal-sheet-drag-zone"
+          onTouchStart={(e) => {
+            if (window.innerWidth > 600 || e.touches.length !== 1) return;
+            sheetStartYRef.current = e.touches[0].clientY;
+          }}
+          onTouchMove={(e) => {
+            if (sheetStartYRef.current === null || e.touches.length !== 1) return;
+            const dy = e.touches[0].clientY - sheetStartYRef.current;
+            if (dy > 0) {
+              setSheetDragY(dy);
+            } else {
+              // Subtle rubber-band resistance upward
+              setSheetDragY(Math.round(dy * 0.14));
+            }
+          }}
+          onTouchEnd={() => {
+            const dy = sheetDragY;
+            sheetStartYRef.current = null;
+            if (dy >= 76) {
+              triggerHaptic('light');
+              setSheetDragY(0);
+              onClose();
+            } else {
+              setSheetDragY(0);
+            }
+          }}
+          onTouchCancel={() => {
+            sheetStartYRef.current = null;
+            setSheetDragY(0);
+          }}
+        >
+          <div className="modal-sheet-handle" aria-hidden="true" />
+          <div className="modal-header">
+            <strong>{title}</strong>
+            <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="창 닫기">
+              <X size={15} />
+            </button>
+          </div>
         </div>
         {children}
       </div>
