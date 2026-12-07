@@ -2,7 +2,7 @@
 
 Antigravity App 내 **사이드 패널(`aux_pane`)** · **사이드바 전체 화면(`global`)**, **독립 웹/데스크톱 앱**, 그리고 **Android 전용 서명 APK**까지 하나의 코드베이스로 동작하는 통합 제어 앱입니다.
 
-**Android APK 다운로드**: [GitHub Releases 최신 버전 (`AGY Control v1.5.20`)](https://github.com/Jump2540/agy-control/releases/latest)
+**Android APK 다운로드**: [GitHub Releases 최신 버전 (`AGY Control v1.5.21`)](https://github.com/Jump2540/agy-control/releases/latest)
 (앱 실행 시 및 `연동 · 앱 업데이트` 화면에서 GitHub Releases를 조회해 **인앱 자동 다운로드 및 업데이트 설치**를 지원합니다.)
 
 ---

@@ -279,26 +279,32 @@ export function NotificationCenterModal({
       title={`알림 센터${unreadCount > 0 ? ` (${unreadCount})` : ''}`}
       onClose={onClose}
     >
-      <div className="list-stack" style={{ gap: 11 }}>
-        {/* Compact OS Permission + Quick Actions Bar */}
-        <div className="v6-notif-status-bar">
-          <span
-            className={`pill ${
-              notifPerm === 'granted'
-                ? 'pill-success'
+      <div className="list-stack" style={{ gap: 12 }}>
+        {/* Renewed Status Hero Strip + Quick Controls */}
+        <div className="v6-notif-hero">
+          <div className="v6-notif-hero-meta">
+            <span
+              className={`v6-notif-perm-pill ${
+                notifPerm === 'granted'
+                  ? 'is-ok'
+                  : notifPerm === 'denied'
+                    ? 'is-err'
+                    : 'is-warn'
+              }`}
+            >
+              <span className="v6-notif-perm-dot" aria-hidden="true" />
+              {notifPerm === 'granted'
+                ? 'OS 푸시 활성'
                 : notifPerm === 'denied'
-                  ? 'pill-danger'
-                  : 'pill-warning'
-            }`}
-          >
-            {notifPerm === 'granted'
-              ? 'OS 푸시 허용'
-              : notifPerm === 'denied'
-                ? 'OS 권한 차단'
-                : notifPerm === 'unsupported'
-                  ? '인앱 전용'
-                  : '권한 요청 전'}
-          </span>
+                  ? 'OS 권한 차단'
+                  : notifPerm === 'unsupported'
+                    ? '인앱 전용'
+                    : '권한 요청 전'}
+            </span>
+            <span className="v6-notif-hero-stat mono">
+              안 읽음 {unreadCount} · 고정 {pinnedEntries.length}
+            </span>
+          </div>
           <div className="v6-notif-status-actions">
             {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
               <button
@@ -326,11 +332,11 @@ export function NotificationCenterModal({
 
         {/* Active Pinned Live Progress Monitors */}
         {pinnedEntries.length > 0 && (
-          <div className="list-stack" style={{ gap: 6 }}>
+          <div className="list-stack" style={{ gap: 7 }}>
             <div className="v6-notif-section-head">
-              <span className="row" style={{ gap: 5 }}>
+              <span className="row" style={{ gap: 6 }}>
                 <BellRing size={12} />
-                <span>고정된 진행상황 ({pinnedEntries.length})</span>
+                <span>고정된 실시간 진행 ({pinnedEntries.length})</span>
               </span>
             </div>
             {pinnedEntries.map((p) => (
@@ -343,14 +349,20 @@ export function NotificationCenterModal({
                       onOpenPinnedConversation(p.conversationId, p.title)
                     }
                   >
-                    <strong>{p.title}</strong>
+                    <div className="v6-notif-pinned-title-row">
+                      <span
+                        className={`v6-notif-live-dot ${p.hasError ? 'is-err' : p.isRunning ? 'is-run' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <strong>{p.title}</strong>
+                    </div>
                     <span className="muted">
                       {p.activeStepTitle}
                     </span>
                   </button>
                   <div className="row" style={{ gap: 5, flexShrink: 0 }}>
                     {p.totalCount > 0 && (
-                      <span className="pill mono" style={{ fontSize: 10.5 }}>
+                      <span className="v6-notif-pct-pill mono">
                         {p.doneCount}/{p.totalCount} · {p.percent}%
                       </span>
                     )}
@@ -365,7 +377,7 @@ export function NotificationCenterModal({
                     </button>
                   </div>
                 </div>
-                <div className="progress-track" style={{ height: 4 }}>
+                <div className="progress-track v6-notif-pinned-track">
                   <div
                     className={`progress-fill ${p.hasError ? 'danger' : p.percent >= 100 && !p.isRunning ? 'success' : ''}`}
                     style={{ width: `${Math.max(5, Math.min(100, p.percent))}%` }}
@@ -376,7 +388,7 @@ export function NotificationCenterModal({
           </div>
         )}
 
-        {/* Filter Chips + Inbox Controls */}
+        {/* Segmented Filter Chips + Inbox Controls */}
         <div className="v6-notif-controls-wrap">
           <div className="v6-notif-filter-row" role="tablist" aria-label="알림 필터">
             {(
@@ -438,17 +450,28 @@ export function NotificationCenterModal({
 
         {/* Notification Inbox List */}
         {filteredFeed.length === 0 ? (
-          <div className="empty-state" style={{ padding: '24px 12px' }}>
-            {notifFeed.length === 0
-              ? '수신된 작업·대기열·계정 알림이 아직 없습니다.'
-              : '선택한 필터에 해당하는 알림이 없습니다.'}
+          <div className="v6-notif-empty">
+            <span className="v6-notif-empty-orb" aria-hidden="true">
+              <Bell size={18} />
+            </span>
+            <strong>
+              {notifFeed.length === 0
+                ? '도착한 알림이 없습니다'
+                : '선택한 필터에 해당하는 알림이 없습니다'}
+            </strong>
+            <span className="muted" style={{ fontSize: 11.5 }}>
+              {notifFeed.length === 0
+                ? '에이전트 작업 완료·대기열 전송·계정 경고가 실시간으로 표시됩니다.'
+                : '다른 필터 탭을 눌러 전체 알림 내역을 확인하세요.'}
+            </span>
           </div>
         ) : (
-          <div className="list-stack" style={{ gap: 6, maxHeight: 360, overflowY: 'auto' }}>
-            {filteredFeed.map((item) => (
+          <div className="list-stack" style={{ gap: 7, maxHeight: 360, overflowY: 'auto' }}>
+            {filteredFeed.map((item, idx) => (
               <div
                 key={item.id}
                 className={`v6-notif-feed-row v6-notif-feed-card ${item.read ? '' : 'is-unread'} is-${item.kind}`}
+                style={{ animationDelay: `${Math.min(idx, 6) * 28}ms` }}
                 role="button"
                 tabIndex={0}
                 onClick={() => onOpenEntry(item)}

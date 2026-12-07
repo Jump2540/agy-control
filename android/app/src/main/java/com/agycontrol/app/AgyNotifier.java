@@ -54,6 +54,7 @@ final class AgyNotifier {
     static final String EXTRA_NAV_TAB = "agy_nav_tab";
     static final String EXTRA_UNPIN_PROGRESS_CONV = "agy_unpin_progress_conv";
     static final String ACTION_UNPIN_PROGRESS = "com.agycontrol.app.ACTION_UNPIN_PROGRESS";
+    static final String GROUP_NOTIFS = "com.agycontrol.app.NOTIFICATIONS";
 
     static final int MONITOR_NOTIFICATION_ID = 41001;
     static final int LIVE_PROGRESS_ID_BASE = 41500;
@@ -188,18 +189,35 @@ final class AgyNotifier {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
+        boolean isAlert = "alert".equals(kind) || "error".equals(kind);
+        String subLabel = isAlert ? "경고" : ("task".equals(kind) ? "작업" : "시스템");
+        boolean hasDeepLink = (conversationId != null && !conversationId.trim().isEmpty())
+                || (tab != null && !tab.trim().isEmpty());
+
         NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, channelId)
                 .setSmallIcon(R.drawable.ic_stat_agy)
-                .setColor(0xFF121212)
+                .setColor(isAlert ? 0xFFD93025 : 0xFF0D0D0D)
+                .setSubText("AGY · " + subLabel)
                 .setContentTitle(title)
                 .setContentText(body)
-                .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+                .setStyle(new NotificationCompat.BigTextStyle()
+                        .setBigContentTitle(title)
+                        .setSummaryText("AGY Control · " + subLabel)
+                        .bigText(body))
+                .setGroup(GROUP_NOTIFS)
+                .setShowWhen(true)
                 .setAutoCancel(true)
                 .setContentIntent(contentIntent)
-                .setPriority("alert".equals(kind) || "error".equals(kind)
+                .setPriority(isAlert
                         ? NotificationCompat.PRIORITY_HIGH
                         : NotificationCompat.PRIORITY_DEFAULT)
-                .setCategory(NotificationCompat.CATEGORY_STATUS);
+                .setCategory(isAlert
+                        ? NotificationCompat.CATEGORY_ERROR
+                        : NotificationCompat.CATEGORY_STATUS);
+
+        if (hasDeepLink) {
+            builder.addAction(0, "바로 보기", contentIntent);
+        }
 
         if (!soundOn && !vibrateOn) {
             builder.setSilent(true);
@@ -439,13 +457,21 @@ final class AgyNotifier {
         );
 
         boolean indeterminate = isRunning && totalCount <= 0;
+        String progressSub = totalCount > 0
+                ? (statusTag + " · " + doneCount + "/" + totalCount + " (" + percent + "%)")
+                : statusTag;
         NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CH_PROGRESS)
                 .setSmallIcon(R.drawable.ic_stat_agy)
-                .setColor(0xFF121212)
-                .setContentTitle(notifTitle)
+                .setColor(hasError ? 0xFFB3261E : 0xFF0D0D0D)
+                .setSubText(progressSub)
+                .setContentTitle(displayTitle)
                 .setContentText(singleLine)
-                .setStyle(new NotificationCompat.BigTextStyle().bigText(bigBody))
+                .setStyle(new NotificationCompat.BigTextStyle()
+                        .setBigContentTitle(displayTitle)
+                        .setSummaryText(progressSub)
+                        .bigText(bigBody))
                 .setProgress(100, percent, indeterminate)
+                .setGroup(GROUP_NOTIFS + ".PROGRESS")
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setSilent(true)
@@ -453,7 +479,8 @@ final class AgyNotifier {
                 .setCategory(NotificationCompat.CATEGORY_PROGRESS)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setContentIntent(contentIntent)
-                .addAction(0, "알림에서 해제", unpinPending);
+                .addAction(0, "대화 열기", contentIntent)
+                .addAction(0, "알림 해제", unpinPending);
 
         try {
             NotificationManagerCompat.from(ctx).notify(notifId, builder.build());

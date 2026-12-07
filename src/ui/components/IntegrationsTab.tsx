@@ -377,6 +377,20 @@ const unsubscribe = agy.subscribeEvents((ev) => {
           </div>
 
           <div className="list-stack" style={{ gap: 10 }}>
+            <div className="v6-notif-summary-bar">
+              <div className="v6-notif-summary-stats">
+                <span className="v6-notif-summary-chip">
+                  상태: <strong>{notifPrefs.enabled ? '수신 중' : '일시 중지'}</strong>
+                </span>
+                <span className="v6-notif-summary-chip">
+                  상단 배너: <strong>{notifPrefs.inAppBanners ? 'ON' : 'OFF'}</strong>
+                </span>
+                <span className="v6-notif-summary-chip mono">
+                  안 읽음 {unreadNotifCount ?? 0}건
+                </span>
+              </div>
+            </div>
+
             <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
               {notifPermission !== 'granted' && notifPermission !== 'unsupported' && (
                 <button

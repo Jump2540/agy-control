@@ -7164,11 +7164,13 @@ input[type='radio'] {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 11px;
-  border-radius: 13px;
-  background: var(--bg-secondary);
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-surface) 92%, var(--fg-primary) 3%);
   border: 1px solid var(--border-primary);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  animation: agy-card-enter 340ms var(--ease-spring) 60ms both;
 }
 
 .v6-notif-banner-lead {
@@ -7548,13 +7550,60 @@ input[type='radio'] {
   animation-play-state: paused;
 }
 
-/* Upgraded Notification Center Modal */
-.v6-notif-status-bar {
+/* Renewed Notification Center Modal & Settings Summary */
+.v6-notif-hero {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 15px;
+  border: 1px solid var(--border-primary);
+  background: color-mix(in srgb, var(--bg-secondary) 82%, var(--fg-primary) 3%);
+}
+
+.v6-notif-hero-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.v6-notif-perm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  color: var(--fg-primary);
+}
+
+.v6-notif-perm-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fg-warning);
+}
+
+.v6-notif-perm-pill.is-ok .v6-notif-perm-dot {
+  background: var(--fg-success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg-success) 20%, transparent);
+}
+
+.v6-notif-perm-pill.is-err .v6-notif-perm-dot {
+  background: var(--fg-danger);
+}
+
+.v6-notif-hero-stat {
+  font-size: 11px;
+  color: var(--fg-tertiary);
+  white-space: nowrap;
 }
 
 .v6-notif-status-actions {
@@ -7573,12 +7622,13 @@ input[type='radio'] {
 .v6-notif-pinned-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 11px 12px;
-  border-radius: 15px;
-  border: 1px solid var(--border-primary);
-  background: color-mix(in srgb, var(--bg-secondary) 65%, var(--bg-primary));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  gap: 9px;
+  padding: 12px 13px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--fg-primary) 22%, var(--border-primary));
+  background: color-mix(in srgb, var(--bg-secondary) 78%, var(--fg-primary) 4%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  animation: agy-card-enter 280ms var(--ease-spring) both;
 }
 
 .v6-notif-pinned-top {
@@ -7602,6 +7652,30 @@ input[type='radio'] {
   gap: 2px;
 }
 
+.v6-notif-pinned-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.v6-notif-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fg-tertiary);
+  flex-shrink: 0;
+}
+
+.v6-notif-live-dot.is-run {
+  background: var(--fg-success);
+  animation: agy-dot-halo 2s ease-out infinite;
+}
+
+.v6-notif-live-dot.is-err {
+  background: var(--fg-danger);
+}
+
 .v6-notif-pinned-link strong,
 .v6-notif-pinned-link span {
   overflow: hidden;
@@ -7617,6 +7691,20 @@ input[type='radio'] {
   font-size: 11px;
 }
 
+.v6-notif-pct-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  color: var(--fg-primary);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.v6-notif-pinned-track {
+  height: 5px;
+}
+
 .v6-notif-controls-wrap {
   display: flex;
   flex-direction: column;
@@ -7626,7 +7714,11 @@ input[type='radio'] {
 .v6-notif-filter-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 13px;
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
   flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
@@ -7637,23 +7729,93 @@ input[type='radio'] {
 }
 
 .v6-notif-filter-chip {
-  flex-shrink: 0;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border-primary);
-  background: var(--bg-primary);
+  flex: 1 0 auto;
+  height: 29px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--fg-secondary);
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    background 160ms ease,
+    color 160ms ease,
+    transform 160ms var(--ease-sheet);
+}
+
+.v6-notif-filter-chip:active {
+  transform: scale(0.96);
 }
 
 .v6-notif-filter-chip.active {
   background: var(--pill-cta-bg);
   color: var(--pill-cta-fg);
   border-color: var(--pill-cta-bg);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+}
+
+.v6-notif-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+  padding: 26px 16px;
+  border-radius: 16px;
+  border: 1px dashed var(--border-primary);
+  background: color-mix(in srgb, var(--bg-primary) 75%, var(--bg-secondary));
+}
+
+.v6-notif-empty strong {
+  font-size: 13px;
+  color: var(--fg-primary);
+}
+
+.v6-notif-empty-orb {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
+  color: var(--fg-secondary);
+  display: inline-grid;
+  place-items: center;
+  margin-bottom: 2px;
+}
+
+.v6-notif-summary-bar {
+  padding: 8px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
+}
+
+.v6-notif-summary-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.v6-notif-summary-chip {
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-secondary);
+}
+
+.v6-notif-summary-chip strong {
+  color: var(--fg-primary);
+}
+
+.v6-notif-feed-card {
+  animation: agy-card-enter 260ms var(--ease-spring) both;
 }
 
 .v6-notif-bulk-row {
