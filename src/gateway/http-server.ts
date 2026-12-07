@@ -1743,7 +1743,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
 
   // Bind optional external port-forward listener (e.g. 25569) alongside primary :3000 so router rules to either port work
   const requestedForwardPort =
-    !options.port && !isWorkerRole
+    options.port === undefined && !isWorkerRole
       ? (config.externalPort ?? DEFAULT_EXTERNAL_PORT)
       : 0;
   let forwardServer: http.Server | null = null;
@@ -1793,7 +1793,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
       ]);
       const closeHttp = (srv: http.Server | null) =>
         new Promise<void>((resolve, reject) => {
-          if (!srv) {
+          if (!srv || !srv.listening) {
             resolve();
             return;
           }
