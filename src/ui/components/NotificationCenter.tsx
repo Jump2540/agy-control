@@ -340,7 +340,11 @@ export function NotificationCenterModal({
               </span>
             </div>
             {pinnedEntries.map((p) => (
-              <div key={p.conversationId} className="v6-notif-pinned-card">
+              <div
+                key={p.conversationId}
+                className="v6-notif-pinned-card"
+                style={{ '--live-prog': String(Math.max(0.08, Math.min(1, (p.percent || 0) / 100))) } as React.CSSProperties}
+              >
                 <div className="v6-notif-pinned-top">
                   <button
                     type="button"

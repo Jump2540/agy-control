@@ -357,6 +357,7 @@ export function LiveTaskCard({
         } ${isRunning ? 'is-running' : ''} ${
           isPinnedToNotif ? 'is-pinned' : ''
         }`}
+        style={{ '--live-prog': String(Math.max(0.08, Math.min(1, pct / 100))) } as React.CSSProperties}
         onTouchStart={longPress.onTouchStart}
         onTouchMove={longPress.onTouchMove}
         onTouchEnd={longPress.onTouchEnd}
