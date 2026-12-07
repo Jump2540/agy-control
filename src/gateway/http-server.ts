@@ -15,6 +15,7 @@ import {
   resolveUiHtmlPath,
 } from '../server/server.js';
 import {
+  DEFAULT_EXTERNAL_PORT,
   formatExternalUrl,
   getOrCreateGatewayConfig,
 } from '../integrations/store.js';
@@ -99,7 +100,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
       : 0;
   let cachedExternalUrl: string | null = formatExternalUrl(
     config.externalHost,
-    config.externalPort ?? 967,
+    config.externalPort ?? DEFAULT_EXTERNAL_PORT,
   );
   let lastDiskTokenReloadAt = 0;
 
@@ -135,7 +136,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
         : 0;
       cachedExternalUrl = formatExternalUrl(
         latest.externalHost,
-        latest.externalPort ?? 967,
+        latest.externalPort ?? DEFAULT_EXTERNAL_PORT,
       );
     } catch {
       // Ignore transient read error
@@ -1726,30 +1727,60 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     s.on('error', reject);
   });
 
-  // Tune HTTP/1.1 persistent connections and TCP sockets to avoid Android/mobile Wi-Fi stalls
-  server.keepAliveTimeout = 65_000;
-  server.headersTimeout = 70_000;
-  server.on('connection', (socket) => {
-    socket.setNoDelay(true);
-    socket.setKeepAlive(true, 15_000);
-  });
+  const tuneHttpServer = (srv: http.Server) => {
+    srv.keepAliveTimeout = 65_000;
+    srv.headersTimeout = 70_000;
+    srv.on('connection', (socket) => {
+      socket.setNoDelay(true);
+      socket.setKeepAlive(true, 15_000);
+    });
+  };
+  tuneHttpServer(server);
+
+  const addr = server.address();
+  const actualPort = typeof addr === 'object' && addr ? addr.port : port;
+  actualListenPort = actualPort;
+
+  // Bind optional external port-forward listener (e.g. 25569) alongside primary :3000 so router rules to either port work
+  const requestedForwardPort =
+    !options.port && !isWorkerRole
+      ? (config.externalPort ?? DEFAULT_EXTERNAL_PORT)
+      : 0;
+  let forwardServer: http.Server | null = null;
+  if (
+    requestedForwardPort > 0 &&
+    requestedForwardPort !== actualPort &&
+    requestedForwardPort !== 80 &&
+    requestedForwardPort !== 443
+  ) {
+    forwardServer = await new Promise<http.Server | null>((resolve) => {
+      const fsrv = app.listen(requestedForwardPort, host, () => resolve(fsrv));
+      fsrv.once('error', () => resolve(null));
+    });
+    if (forwardServer) {
+      tuneHttpServer(forwardServer);
+    }
+  }
+  const activeForwardPort =
+    forwardServer && typeof forwardServer.address() === 'object'
+      ? ((forwardServer.address() as { port?: number } | null)?.port ?? null)
+      : null;
 
   if (process.env.AGY_DISABLE_RUNTIME_MONITOR !== '1') {
     engine.startRuntimeHealthMonitor();
   }
 
-  const addr = server.address();
-  const actualPort = typeof addr === 'object' && addr ? addr.port : port;
-  actualListenPort = actualPort;
   const connectHost =
     host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
   const baseUrl = `http://${connectHost}:${actualPort}`;
 
   return {
     server,
+    forwardServer,
     engine,
     host,
     port: actualPort,
+    forwardPort: activeForwardPort,
     baseUrl,
     token: activeToken,
     close: async () => {
@@ -1760,10 +1791,16 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
         internalMcpClient.close(),
         internalMcpServer.close(),
       ]);
-      await new Promise<void>((resolve, reject) => {
-        server.closeAllConnections?.();
-        server.close((err) => (err ? reject(err) : resolve()));
-      });
+      const closeHttp = (srv: http.Server | null) =>
+        new Promise<void>((resolve, reject) => {
+          if (!srv) {
+            resolve();
+            return;
+          }
+          srv.closeAllConnections?.();
+          srv.close((err) => (err ? reject(err) : resolve()));
+        });
+      await Promise.all([closeHttp(server), closeHttp(forwardServer)]);
     },
   };
 }

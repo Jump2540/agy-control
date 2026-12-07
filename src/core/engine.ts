@@ -73,6 +73,7 @@ import {
 import { deleteTemplate, saveTemplate } from '../server/services/templates.js';
 import {
   ALL_EVENT_TYPES,
+  DEFAULT_EXTERNAL_PORT,
   deleteStoredWebhook,
   formatExternalUrl,
   getOrCreateGatewayConfig,
@@ -2057,7 +2058,7 @@ export class AgyControlEngine {
 
     const connectHost = this.resolveConnectHost(gw.host);
     const baseUrl = `http://${connectHost}:${gw.port}`;
-    const externalPort = gw.externalPort ?? 967;
+    const externalPort = gw.externalPort ?? DEFAULT_EXTERNAL_PORT;
     const lanAddresses = this.getLanIpv4Addresses();
     let running = false;
     try {
@@ -2132,7 +2133,7 @@ export class AgyControlEngine {
   }) {
     const paths = await this.getPaths();
     const updated = await updateGatewayNetworkConfig(paths, input);
-    const externalPort = updated.externalPort ?? 967;
+    const externalPort = updated.externalPort ?? DEFAULT_EXTERNAL_PORT;
     const externalUrl = formatExternalUrl(updated.externalHost, externalPort);
     const lanOrigins = this.getLanIpv4Addresses().map(
       (ip) => `http://${ip}:${updated.port}`,
@@ -2181,7 +2182,7 @@ export class AgyControlEngine {
         {
           host: gw.host,
           port: gw.port,
-          externalPort: gw.externalPort ?? 967,
+          externalPort: gw.externalPort ?? DEFAULT_EXTERNAL_PORT,
           externalHost: state.publicUrl,
           externalUrl: state.publicUrl,
           lanOrigins: this.getLanIpv4Addresses().map(
@@ -2210,7 +2211,7 @@ export class AgyControlEngine {
         {
           host: gw.host,
           port: gw.port,
-          externalPort: gw.externalPort ?? 967,
+          externalPort: gw.externalPort ?? DEFAULT_EXTERNAL_PORT,
           externalHost: null,
           externalUrl: null,
           lanOrigins: this.getLanIpv4Addresses().map(
@@ -2232,7 +2233,7 @@ export class AgyControlEngine {
     const gw = await rotateGatewayToken(paths);
     const externalUrl = formatExternalUrl(
       gw.externalHost,
-      gw.externalPort ?? 967,
+      gw.externalPort ?? DEFAULT_EXTERNAL_PORT,
     );
     const lanOrigins = this.getLanIpv4Addresses().map(
       (ip) => `http://${ip}:${gw.port}`,
@@ -3372,7 +3373,7 @@ export class AgyControlEngine {
       if (this.lastObservedLanKey !== null && lanKey !== this.lastObservedLanKey) {
         const externalUrl = formatExternalUrl(
           gw.externalHost,
-          gw.externalPort ?? 967,
+          gw.externalPort ?? DEFAULT_EXTERNAL_PORT,
         );
         await this.emitEvent(
           'gateway.network_updated',

@@ -1038,7 +1038,7 @@ function StandaloneAppShell() {
                   void applySyncPacket(pasted, true);
                 }
               }}
-              placeholder="http://<공인IP>:967 또는 동기화 링크 붙여넣기"
+              placeholder="http://<공인IP>:25569 또는 동기화 링크 붙여넣기"
               required
             />
             <div className="row" style={{ marginTop: 6, gap: 6, flexWrap: 'wrap' }}>
@@ -1065,10 +1065,10 @@ function StandaloneAppShell() {
                     .replace(/^https?:\/\//i, '')
                     .split(':')[0]
                     .split('/')[0];
-                  setInputUrl(`http://${host || '공인IP'}:967`);
+                  setInputUrl(`http://${host || '공인IP'}:25569`);
                 }}
               >
-                외부 포트포워딩 (:967)
+                외부 포트포워딩 (:25569)
               </button>
               {savedEndpoints.length > 0 && (
                 <button

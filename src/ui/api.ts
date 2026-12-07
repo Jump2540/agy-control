@@ -1336,7 +1336,7 @@ export function parseGatewaySyncInput(raw: string): ParsedGatewaySyncPayload | n
         candidates.push(`http://${h}:${obj.port}`);
       }
       if (typeof obj.externalHost === 'string' && obj.externalHost) {
-        const ep = typeof obj.externalPort === 'number' ? obj.externalPort : 967;
+        const ep = typeof obj.externalPort === 'number' ? obj.externalPort : 25569;
         candidates.push(`http://${obj.externalHost}:${ep}`);
       }
       if (Array.isArray(obj.lanOrigins)) {

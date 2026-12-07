@@ -94,6 +94,7 @@ export function IntegrationsTab({
   const [copyingPairing, setCopyingPairing] = useState<'app' | 'web' | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [extHostInput, setExtHostInput] = useState<string | null>(null);
+  const [extPortInput, setExtPortInput] = useState<string | null>(null);
   const [savingNet, setSavingNet] = useState(false);
   const [tunnelBusy, setTunnelBusy] = useState(false);
   const [repoInput, setRepoInput] = useState(() => getConfiguredGithubRepo());
@@ -251,11 +252,16 @@ export function IntegrationsTab({
     if (!gw) return;
     try {
       setSavingNet(true);
+      const parsedPort = Number(extPortInput ?? gw.externalPort ?? 25569);
+      const validPort =
+        Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535
+          ? parsedPort
+          : (gw.externalPort ?? 25569);
       await callTool(app, 'app_update_gateway_network', {
         externalHost: (extHostInput ?? gw.externalHost ?? '').trim(),
-        externalPort: gw.externalPort ?? 967,
+        externalPort: validPort,
       });
-      onToast('success', '외부 접속 주소 설정을 저장했습니다.');
+      onToast('success', `외부 접속 설정(:${validPort})을 저장했습니다.`);
       onReload();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
@@ -661,7 +667,7 @@ const unsubscribe = agy.subscribeEvents((ev) => {
               <CopyField label="Socket" value={`${gw.host}:${gw.port}`} />
               <CopyField
                 label="Forward"
-                value={`외부 :${gw.externalPort ?? 967} → 내부 :${gw.port}`}
+                value={`외부 :${gw.externalPort ?? 25569} → 내부 :${gw.port} / :${gw.externalPort ?? 25569}`}
               />
               <CopyField label="Web App" value={`${gw.baseUrl}/`} />
               <CopyField label="REST" value={`${gw.baseUrl}/api/v1`} />
@@ -680,7 +686,7 @@ const unsubscribe = agy.subscribeEvents((ev) => {
                 value={
                   gw.externalUrl
                     ? `${gw.externalUrl}/`
-                    : `http://<공인IP 또는 도메인>:${gw.externalPort ?? 967}/`
+                    : `http://<공인IP 또는 도메인>:${gw.externalPort ?? 25569}/`
                 }
               />
             </div>
@@ -695,14 +701,25 @@ const unsubscribe = agy.subscribeEvents((ev) => {
                 style={{ flex: '1 1 180px', minWidth: 160 }}
                 value={extHostInput ?? gw.externalHost ?? ''}
                 onChange={(e) => setExtHostInput(e.target.value)}
-                placeholder="공인 IP 또는 DDNS 도메인 (예: home.example.com)"
+                placeholder="공인 IP 또는 DDNS 도메인 (예: 118.217.18.105)"
+              />
+              <input
+                className="input mono"
+                type="number"
+                min={1}
+                max={65535}
+                style={{ width: 92 }}
+                aria-label="외부 포트"
+                value={extPortInput ?? String(gw.externalPort ?? 25569)}
+                onChange={(e) => setExtPortInput(e.target.value)}
+                placeholder="25569"
               />
               <button
                 type="submit"
                 className="btn btn-sm"
                 disabled={savingNet}
               >
-                {savingNet ? '저장 중...' : '외부 호스트 저장'}
+                {savingNet ? '저장 중...' : '외부 호스트·포트 저장'}
               </button>
               <button
                 type="button"

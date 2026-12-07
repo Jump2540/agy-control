@@ -1383,22 +1383,24 @@ input[type='radio'] {
   top: calc(58px + var(--safe-top));
   z-index: 290;
   width: fit-content;
-  min-width: min(260px, calc(100vw - 24px));
-  max-width: min(390px, calc(100vw - 24px));
-  padding: 9px 12px 11px 13px;
-  border-radius: 13px;
-  border: 1px solid var(--border-primary);
-  border-left: 3px solid var(--fg-secondary);
-  background: color-mix(in srgb, var(--bg-secondary) 94%, transparent);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  min-width: min(248px, calc(100vw - 24px));
+  max-width: min(392px, calc(100vw - 24px));
+  padding: 9px 11px 10px 10px;
+  border-radius: 18px;
+  border: 1px solid color-mix(in srgb, var(--border-primary) 90%, var(--fg-primary) 10%);
+  background: color-mix(in srgb, var(--bg-secondary) 92%, transparent);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
   color: var(--fg-primary);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 14px 36px rgba(0, 0, 0, 0.4);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   font-size: 12.5px;
+  font-weight: 500;
   animation: agy-toast-in 220ms var(--ease-spring) both;
 }
 
@@ -1414,12 +1416,13 @@ input[type='radio'] {
   height: 26px;
   border-radius: 999px;
   border: 1px solid transparent;
-  background: transparent;
+  background: color-mix(in srgb, var(--bg-tertiary) 75%, transparent);
   color: var(--fg-tertiary);
   display: inline-grid;
   place-items: center;
   cursor: pointer;
   flex-shrink: 0;
+  transition: background 140ms ease, color 140ms ease;
 }
 
 .toast-close-btn:hover {
@@ -1429,12 +1432,13 @@ input[type='radio'] {
 
 .toast-timer-bar {
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 12px;
+  right: 12px;
   bottom: 0;
   height: 2px;
+  border-radius: 999px;
   background: var(--fg-primary);
-  opacity: 0.28;
+  opacity: 0.34;
   transform-origin: left center;
   animation: agy-toast-timer 4.2s linear forwards;
 }
@@ -1447,15 +1451,21 @@ input[type='radio'] {
 }
 
 .toast-banner.error {
-  border-color: var(--fg-danger);
-  border-left-color: var(--fg-danger);
-  background: color-mix(in srgb, var(--bg-secondary) 96%, transparent);
+  border-color: color-mix(in srgb, var(--fg-danger) 46%, var(--border-primary));
+}
+
+.toast-banner.error .toast-timer-bar {
+  background: var(--fg-danger);
+  opacity: 0.72;
 }
 
 .toast-banner.success {
-  border-color: var(--fg-success);
-  border-left-color: var(--fg-success);
-  background: color-mix(in srgb, var(--bg-secondary) 96%, transparent);
+  border-color: color-mix(in srgb, var(--fg-success) 42%, var(--border-primary));
+}
+
+.toast-banner.success .toast-timer-bar {
+  background: var(--fg-success);
+  opacity: 0.68;
 }
 
 .empty-state {
@@ -3342,21 +3352,28 @@ input[type='radio'] {
 }
 
 .toast-icon {
-  display: inline-flex;
-  align-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
   flex-shrink: 0;
+  background: color-mix(in srgb, var(--fg-info) 14%, transparent);
 }
 
 .toast-banner.success .toast-icon {
   color: var(--fg-success);
+  background: color-mix(in srgb, var(--fg-success) 16%, transparent);
 }
 
 .toast-banner.error .toast-icon {
   color: var(--fg-danger);
+  background: color-mix(in srgb, var(--fg-danger) 16%, transparent);
 }
 
 .toast-banner.info .toast-icon {
   color: var(--fg-info);
+  background: color-mix(in srgb, var(--fg-info) 16%, transparent);
 }
 
 .connection-pill {
@@ -7230,38 +7247,68 @@ input[type='radio'] {
   pointer-events: auto;
   position: relative;
   overflow: hidden;
-  border-radius: 14px;
-  border: 1px solid var(--border-primary);
-  background: color-mix(in srgb, var(--bg-secondary) 94%, transparent);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
-  animation: agy-inapp-drop 220ms var(--ease-spring) both;
+  border-radius: 18px;
+  border: 1px solid color-mix(in srgb, var(--border-primary) 88%, var(--fg-primary) 12%);
+  background: color-mix(in srgb, var(--bg-secondary) 92%, transparent);
+  backdrop-filter: blur(20px) saturate(165%);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 18px 42px rgba(0, 0, 0, 0.42);
+  animation: agy-inapp-drop 240ms var(--ease-spring) both;
   transition: transform 0.14s ease, opacity 0.14s ease;
 }
 
+.v6-inapp-banner::before {
+  content: '';
+  position: absolute;
+  top: 10px;
+  bottom: 12px;
+  left: 0;
+  width: 3px;
+  border-radius: 0 999px 999px 0;
+  background: var(--fg-primary);
+  opacity: 0.72;
+}
+
+.v6-inapp-banner.is-task::before {
+  background: var(--fg-success);
+  opacity: 0.92;
+}
+
 .v6-inapp-banner.is-alert {
-  border-color: var(--fg-primary);
+  border-color: color-mix(in srgb, var(--fg-danger) 48%, var(--border-primary));
+}
+
+.v6-inapp-banner.is-alert::before {
+  background: var(--fg-danger);
+  opacity: 0.96;
 }
 
 .v6-inapp-banner-main {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 11px 12px;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 12px 13px 14px;
 }
 
 .v6-inapp-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: 9px;
-  background: var(--bg-tertiary);
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--bg-tertiary) 90%, var(--fg-primary) 6%);
   border: 1px solid var(--border-secondary);
   color: var(--fg-primary);
   display: inline-grid;
   place-items: center;
   flex-shrink: 0;
-  margin-top: 1px;
+}
+
+.v6-inapp-banner.is-task .v6-inapp-icon,
+.v6-notif-feed-card.is-task .v6-inapp-icon {
+  background: color-mix(in srgb, var(--fg-success) 14%, var(--bg-tertiary));
+  border-color: color-mix(in srgb, var(--fg-success) 34%, var(--border-secondary));
+  color: var(--fg-success);
 }
 
 .v6-inapp-banner.is-alert .v6-inapp-icon,
@@ -7289,7 +7336,7 @@ input[type='radio'] {
 .v6-inapp-kind {
   font-size: 10px;
   font-weight: 700;
-  padding: 1px 6px;
+  padding: 1.5px 7px;
   border-radius: 999px;
   background: var(--bg-tertiary);
   border: 1px solid var(--border-secondary);
@@ -7298,9 +7345,22 @@ input[type='radio'] {
   white-space: nowrap;
 }
 
+.v6-inapp-kind.is-task {
+  color: var(--fg-success);
+  border-color: color-mix(in srgb, var(--fg-success) 28%, var(--border-secondary));
+  background: color-mix(in srgb, var(--fg-success) 10%, var(--bg-tertiary));
+}
+
+.v6-inapp-kind.is-alert {
+  color: var(--fg-danger);
+  border-color: color-mix(in srgb, var(--fg-danger) 30%, var(--border-secondary));
+  background: color-mix(in srgb, var(--fg-danger) 10%, var(--bg-tertiary));
+}
+
 .v6-inapp-title {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 700;
+  letter-spacing: -0.01em;
   color: var(--fg-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -7308,9 +7368,17 @@ input[type='radio'] {
   min-width: 0;
 }
 
+.v6-inapp-time {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--fg-tertiary);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .v6-inapp-body {
   font-size: 12px;
-  line-height: 1.38;
+  line-height: 1.4;
   color: var(--fg-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -7322,17 +7390,16 @@ input[type='radio'] {
 .v6-inapp-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex-shrink: 0;
-  margin-top: 1px;
 }
 
 .v6-inapp-go-btn {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 26px;
-  padding: 0 9px;
+  height: 28px;
+  padding: 0 10px;
   border-radius: 999px;
   border: 1px solid var(--pill-cta-bg);
   background: var(--pill-cta-bg);
@@ -7341,18 +7408,24 @@ input[type='radio'] {
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
+  transition: transform 120ms ease, opacity 120ms ease;
+}
+
+.v6-inapp-go-btn:active {
+  transform: scale(0.96);
 }
 
 .v6-inapp-close-btn {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: 999px;
   border: 1px solid transparent;
-  background: transparent;
+  background: color-mix(in srgb, var(--bg-tertiary) 72%, transparent);
   color: var(--fg-tertiary);
   display: inline-grid;
   place-items: center;
   cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
 }
 
 .v6-inapp-close-btn:hover {
@@ -7362,20 +7435,32 @@ input[type='radio'] {
 
 .v6-inapp-timer-track {
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 12px;
+  right: 12px;
   bottom: 0;
-  height: 2px;
-  background: transparent;
+  height: 2.5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border-secondary) 60%, transparent);
+  overflow: hidden;
 }
 
 .v6-inapp-timer-fill {
   width: 100%;
   height: 100%;
   background: var(--fg-primary);
-  opacity: 0.38;
+  opacity: 0.45;
   transform-origin: left center;
   animation: agy-toast-timer linear forwards;
+}
+
+.v6-inapp-banner.is-task .v6-inapp-timer-fill {
+  background: var(--fg-success);
+  opacity: 0.72;
+}
+
+.v6-inapp-banner.is-alert .v6-inapp-timer-fill {
+  background: var(--fg-danger);
+  opacity: 0.78;
 }
 
 .v6-inapp-banner.is-paused .v6-inapp-timer-fill {
@@ -7407,11 +7492,12 @@ input[type='radio'] {
 .v6-notif-pinned-card {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 9px 11px;
-  border-radius: 12px;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 15px;
   border: 1px solid var(--border-primary);
-  background: var(--bg-primary);
+  background: color-mix(in srgb, var(--bg-secondary) 65%, var(--bg-primary));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 .v6-notif-pinned-top {
@@ -7498,18 +7584,20 @@ input[type='radio'] {
 }
 
 .v6-notif-feed-card {
+  position: relative;
+  overflow: hidden;
   width: 100%;
   display: flex;
   flex-direction: row;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 11px;
-  border-radius: 12px;
+  gap: 11px;
+  padding: 11px 12px 11px 13px;
+  border-radius: 15px;
   border: 1px solid var(--border-secondary);
   background: var(--bg-primary);
   color: var(--fg-primary);
   cursor: pointer;
-  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, transform var(--dur-fast) ease;
 }
 
 .v6-notif-feed-card:hover {
@@ -7517,8 +7605,19 @@ input[type='radio'] {
 }
 
 .v6-notif-feed-card.is-unread {
-  border-color: var(--fg-primary);
-  background: color-mix(in srgb, var(--bg-secondary) 88%, var(--fg-primary) 4%);
+  border-color: color-mix(in srgb, var(--fg-primary) 42%, var(--border-primary));
+  background: color-mix(in srgb, var(--bg-secondary) 86%, var(--fg-primary) 4%);
+}
+
+.v6-notif-feed-card.is-unread::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 0 999px 999px 0;
+  background: var(--fg-primary);
 }
 
 .v6-notif-feed-body {

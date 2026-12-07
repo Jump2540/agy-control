@@ -8,12 +8,15 @@ async function main() {
   const info = await gw.engine.getIntegrationsData();
   const gwCfg = info.gateway;
   console.log(`AGY Control Gateway bound to ${gw.host}:${gw.port}`);
+  if (gw.forwardPort) {
+    console.log(`- Forward Socket: ${gw.host}:${gw.forwardPort} (port-forward ready)`);
+  }
   console.log(`- Local App:      ${gw.baseUrl}/`);
   for (const lanIp of gwCfg.lanAddresses ?? []) {
     console.log(`- LAN App:        http://${lanIp}:${gw.port}/`);
   }
   console.log(
-    `- Port Forward:   external :${gwCfg.externalPort ?? 967} -> internal :${gw.port}` +
+    `- Port Forward:   external :${gwCfg.externalPort ?? 25569} -> internal :${gw.forwardPort ?? gw.port}` +
       (gwCfg.externalUrl ? ` (${gwCfg.externalUrl}/)` : ''),
   );
   console.log(`- REST API:       ${gw.baseUrl}/api/v1`);

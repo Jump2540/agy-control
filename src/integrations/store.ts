@@ -222,9 +222,11 @@ export async function deleteStoredWebhook(
   return updated;
 }
 
+export const DEFAULT_EXTERNAL_PORT = 25569;
+
 export function formatExternalUrl(
   externalHost: string | undefined,
-  externalPort = 967,
+  externalPort = DEFAULT_EXTERNAL_PORT,
 ): string | null {
   const raw = externalHost?.trim();
   if (!raw) return null;
@@ -267,7 +269,7 @@ export async function getOrCreateGatewayConfig(
         externalPort:
           envExtPort && Number.isFinite(envExtPort)
             ? envExtPort
-            : (stored.externalPort ?? 967),
+            : (stored.externalPort ?? DEFAULT_EXTERNAL_PORT),
         externalHost: envExtHost || stored.externalHost || undefined,
         token: envToken || stored.token,
         previousToken: stored.previousToken,
@@ -281,7 +283,9 @@ export async function getOrCreateGatewayConfig(
     host: envHost || '0.0.0.0',
     port: envPort && Number.isFinite(envPort) ? envPort : 3000,
     externalPort:
-      envExtPort && Number.isFinite(envExtPort) ? envExtPort : 967,
+      envExtPort && Number.isFinite(envExtPort)
+        ? envExtPort
+        : DEFAULT_EXTERNAL_PORT,
     externalHost: envExtHost || undefined,
     token: envToken || `agy_${crypto.randomBytes(24).toString('hex')}`,
     corsOrigin: envCors || '*',
@@ -316,7 +320,7 @@ export async function updateGatewayNetworkConfig(
     patch.externalPort >= 1 &&
     patch.externalPort <= 65535
       ? patch.externalPort
-      : current.externalPort ?? 967;
+      : current.externalPort ?? DEFAULT_EXTERNAL_PORT;
   const nextHost = patch.host?.trim() || current.host;
   const nextExtHost =
     patch.externalHost !== undefined

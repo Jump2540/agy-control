@@ -131,12 +131,17 @@ function InAppBannerCard({
         style={{ cursor: hasTarget ? 'pointer' : 'default' }}
       >
         <span className={`v6-inapp-icon is-${item.kind}`} aria-hidden="true">
-          <NotifKindIcon kind={item.kind} size={15} />
+          <NotifKindIcon kind={item.kind} size={16} />
         </span>
         <div className="v6-inapp-copy">
           <div className="v6-inapp-head">
-            <span className="v6-inapp-kind">{getKindLabel(item.kind)}</span>
+            <span className={`v6-inapp-kind is-${item.kind}`}>
+              {getKindLabel(item.kind)}
+            </span>
             <strong className="v6-inapp-title">{item.title}</strong>
+            <span className="v6-inapp-time mono">
+              {formatRelativeTime(item.timestamp)}
+            </span>
           </div>
           <div className="v6-inapp-body">{item.body}</div>
         </div>
@@ -151,7 +156,7 @@ function InAppBannerCard({
                 onOpen(item);
               }}
             >
-              <span>보기</span>
+              <span>열기</span>
               <ArrowRight size={11} />
             </button>
           )}
@@ -462,7 +467,7 @@ export function NotificationCenterModal({
                 </span>
                 <div className="v6-notif-feed-body">
                   <div className="v6-notif-feed-top">
-                    <span className="v6-inapp-kind">
+                    <span className={`v6-inapp-kind is-${item.kind}`}>
                       {getKindLabel(item.kind)}
                     </span>
                     <strong className="v6-notif-feed-title">{item.title}</strong>
