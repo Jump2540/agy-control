@@ -74,6 +74,7 @@ import { deleteTemplate, saveTemplate } from '../server/services/templates.js';
 import {
   ALL_EVENT_TYPES,
   deleteStoredWebhook,
+  formatExternalUrl,
   getOrCreateGatewayConfig,
   listStoredWebhooks,
   maskToken,
@@ -83,6 +84,13 @@ import {
   toWebhookSummary,
   updateGatewayNetworkConfig,
 } from '../integrations/store.js';
+import {
+  getExternalTunnelStatus,
+  startExternalTunnel,
+  stopExternalTunnel,
+  type ExternalTunnelProvider,
+  type ExternalTunnelState,
+} from '../integrations/tunnel.js';
 import {
   deliverWebhook,
   dispatchEventToWebhooks,
@@ -2038,35 +2046,13 @@ export class AgyControlEngine {
     return out;
   }
 
-  private formatExternalUrl(
-    externalHost: string | undefined,
-    externalPort: number,
-  ): string | null {
-    const raw = externalHost?.trim();
-    if (!raw) return null;
-    if (/^https?:\/\//i.test(raw)) {
-      try {
-        const u = new URL(raw);
-        if (!u.port && externalPort !== 80 && externalPort !== 443) {
-          u.port = String(externalPort);
-        }
-        return u.toString().replace(/\/+$/, '');
-      } catch {
-        return raw;
-      }
-    }
-    const cleanHost = raw.replace(/\/+$/, '');
-    return cleanHost.includes(':')
-      ? `http://${cleanHost}`
-      : `http://${cleanHost}:${externalPort}`;
-  }
-
   async getIntegrationsData(): Promise<IntegrationsData> {
     const paths = await this.getPaths();
-    const [gw, webhooks, globalConfig] = await Promise.all([
+    const [gw, webhooks, globalConfig, tunnel] = await Promise.all([
       getOrCreateGatewayConfig(paths),
       listStoredWebhooks(paths),
       readGlobalConfigReadOnly(paths),
+      getExternalTunnelStatus(paths),
     ]);
 
     const connectHost = this.resolveConnectHost(gw.host);
@@ -2100,14 +2086,18 @@ export class AgyControlEngine {
       ? candidateGateway
       : this.resolveGatewayScriptPath();
 
+    const effectiveExternalHost =
+      (tunnel.running && tunnel.publicUrl ? tunnel.publicUrl : undefined) ??
+      gw.externalHost;
+
     return {
       gateway: {
         host: gw.host,
         port: gw.port,
         baseUrl,
         externalPort,
-        externalHost: gw.externalHost ?? null,
-        externalUrl: this.formatExternalUrl(gw.externalHost, externalPort),
+        externalHost: effectiveExternalHost ?? null,
+        externalUrl: formatExternalUrl(effectiveExternalHost, externalPort),
         lanAddresses,
         mcpUrl: `${baseUrl}/mcp`,
         sseUrl: `${baseUrl}/api/v1/events`,
@@ -2117,6 +2107,7 @@ export class AgyControlEngine {
         sidecarRegistered,
         sidecarEnabled,
         gatewayScriptPath,
+        tunnel,
       },
       webhooks: webhooks.map(toWebhookSummary),
       supportedEvents: ALL_EVENT_TYPES,
@@ -2142,7 +2133,7 @@ export class AgyControlEngine {
     const paths = await this.getPaths();
     const updated = await updateGatewayNetworkConfig(paths, input);
     const externalPort = updated.externalPort ?? 967;
-    const externalUrl = this.formatExternalUrl(updated.externalHost, externalPort);
+    const externalUrl = formatExternalUrl(updated.externalHost, externalPort);
     const lanOrigins = this.getLanIpv4Addresses().map(
       (ip) => `http://${ip}:${updated.port}`,
     );
@@ -2169,6 +2160,69 @@ export class AgyControlEngine {
     };
   }
 
+  async startGatewayTunnel(
+    provider: ExternalTunnelProvider = 'auto',
+  ): Promise<ExternalTunnelState> {
+    const paths = await this.getPaths();
+    const gw = await getOrCreateGatewayConfig(paths);
+    const state = await startExternalTunnel({
+      paths,
+      localPort: gw.port,
+      provider,
+    });
+    if (state.publicUrl) {
+      await updateGatewayNetworkConfig(paths, {
+        externalHost: state.publicUrl,
+      });
+      await this.emitEvent(
+        'gateway.network_updated',
+        'gateway',
+        `외부 HTTPS 터널(${state.provider})이 시작되었습니다: ${state.publicUrl}`,
+        {
+          host: gw.host,
+          port: gw.port,
+          externalPort: gw.externalPort ?? 967,
+          externalHost: state.publicUrl,
+          externalUrl: state.publicUrl,
+          lanOrigins: this.getLanIpv4Addresses().map(
+            (ip) => `http://${ip}:${gw.port}`,
+          ),
+        },
+        paths,
+      );
+    }
+    return state;
+  }
+
+  async stopGatewayTunnel(): Promise<ExternalTunnelState> {
+    const paths = await this.getPaths();
+    const gw = await getOrCreateGatewayConfig(paths);
+    const { stoppedUrl, state } = await stopExternalTunnel(paths);
+    if (
+      stoppedUrl &&
+      gw.externalHost?.trim().replace(/\/+$/, '') === stoppedUrl.replace(/\/+$/, '')
+    ) {
+      await updateGatewayNetworkConfig(paths, { externalHost: '' });
+      await this.emitEvent(
+        'gateway.network_updated',
+        'gateway',
+        '외부 HTTPS 터널이 중지되었습니다.',
+        {
+          host: gw.host,
+          port: gw.port,
+          externalPort: gw.externalPort ?? 967,
+          externalHost: null,
+          externalUrl: null,
+          lanOrigins: this.getLanIpv4Addresses().map(
+            (ip) => `http://${ip}:${gw.port}`,
+          ),
+        },
+        paths,
+      );
+    }
+    return state;
+  }
+
   async rotateGatewayToken(): Promise<{
     token: string;
     tokenPreview: string;
@@ -2176,7 +2230,7 @@ export class AgyControlEngine {
   }> {
     const paths = await this.getPaths();
     const gw = await rotateGatewayToken(paths);
-    const externalUrl = this.formatExternalUrl(
+    const externalUrl = formatExternalUrl(
       gw.externalHost,
       gw.externalPort ?? 967,
     );
@@ -3316,7 +3370,7 @@ export class AgyControlEngine {
       const lanAddresses = this.getLanIpv4Addresses();
       const lanKey = lanAddresses.join(',');
       if (this.lastObservedLanKey !== null && lanKey !== this.lastObservedLanKey) {
-        const externalUrl = this.formatExternalUrl(
+        const externalUrl = formatExternalUrl(
           gw.externalHost,
           gw.externalPort ?? 967,
         );

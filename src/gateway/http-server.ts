@@ -14,7 +14,10 @@ import {
   createAgyControlServer,
   resolveUiHtmlPath,
 } from '../server/server.js';
-import { getOrCreateGatewayConfig } from '../integrations/store.js';
+import {
+  formatExternalUrl,
+  getOrCreateGatewayConfig,
+} from '../integrations/store.js';
 import { APP_VERSION } from '../shared/version.js';
 import {
   AGY_CONTROL_LOGO_SVG,
@@ -94,9 +97,10 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     !options.token && config.previousTokenExpiresAt
       ? Date.parse(config.previousTokenExpiresAt)
       : 0;
-  let cachedExternalUrl: string | null = config.externalHost
-    ? `http://${config.externalHost}:${config.externalPort ?? 967}`
-    : null;
+  let cachedExternalUrl: string | null = formatExternalUrl(
+    config.externalHost,
+    config.externalPort ?? 967,
+  );
   let lastDiskTokenReloadAt = 0;
 
   const unsubscribeTokenSync = engine.onEvent((ev) => {
@@ -129,9 +133,10 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
       graceExpiresAtMs = latest.previousTokenExpiresAt
         ? Date.parse(latest.previousTokenExpiresAt)
         : 0;
-      cachedExternalUrl = latest.externalHost
-        ? `http://${latest.externalHost}:${latest.externalPort ?? 967}`
-        : null;
+      cachedExternalUrl = formatExternalUrl(
+        latest.externalHost,
+        latest.externalPort ?? 967,
+      );
     } catch {
       // Ignore transient read error
     }
@@ -153,7 +158,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
   const corsOrigin = options.corsOrigin ?? config.corsOrigin;
 
   const app = express();
-  app.set('trust proxy', false);
+  app.set('trust proxy', 1);
   const stdJsonParser = express.json({ limit: '2mb' });
   const uploadJsonParser = express.json({ limit: '15mb' });
   app.use((req, res, next) => {
@@ -180,7 +185,7 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     );
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, mcp-session-id, Last-Event-ID',
+      'Content-Type, Authorization, mcp-session-id, Last-Event-ID, ngrok-skip-browser-warning',
     );
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -1504,6 +1509,26 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     requireCoordinator,
     wrap(async (_req, res) => {
       res.json(await engine.rotateGatewayToken());
+    }),
+  );
+
+  app.post(
+    '/api/v1/integrations/gateway/tunnel/start',
+    requireCoordinator,
+    wrap(async (req, res) => {
+      const rawProvider = typeof req.body?.provider === 'string' ? req.body.provider : 'auto';
+      const provider = ['auto', 'ngrok', 'cloudflared', 'ssh'].includes(rawProvider)
+        ? (rawProvider as 'auto' | 'ngrok' | 'cloudflared' | 'ssh')
+        : 'auto';
+      res.json(await engine.startGatewayTunnel(provider));
+    }),
+  );
+
+  app.post(
+    '/api/v1/integrations/gateway/tunnel/stop',
+    requireCoordinator,
+    wrap(async (_req, res) => {
+      res.json(await engine.stopGatewayTunnel());
     }),
   );
 

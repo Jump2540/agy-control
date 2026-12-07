@@ -23,6 +23,7 @@ export function useLongPressHandlers(
   const timerRef = useRef<number | null>(null);
   const startPosRef = useRef<{ x: number; y: number } | null>(null);
   const triggeredRef = useRef(false);
+  const triggeredAtRef = useRef(0);
 
   const clearTimer = () => {
     if (timerRef.current !== null) {
@@ -38,11 +39,13 @@ export function useLongPressHandlers(
       if (!enabled || e.touches.length !== 1) return;
       const touch = e.touches[0];
       triggeredRef.current = false;
+      triggeredAtRef.current = 0;
       startPosRef.current = { x: touch.clientX, y: touch.clientY };
       clearTimer();
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null;
         triggeredRef.current = true;
+        triggeredAtRef.current = Date.now();
         triggerHaptic('medium');
         onLongPress();
       }, 450);
@@ -54,23 +57,35 @@ export function useLongPressHandlers(
       const touch = e.touches[0];
       const dx = touch.clientX - startPosRef.current.x;
       const dy = touch.clientY - startPosRef.current.y;
-      if (dx * dx + dy * dy > 100) {
+      // Allow slight finger wobble (~18px radius) on high-DPI mobile screens
+      if (dx * dx + dy * dy > 324) {
         clearTimer();
       }
     },
-    onTouchEnd: () => {
+    onTouchEnd: (e: React.TouchEvent) => {
       clearTimer();
+      if (triggeredRef.current) {
+        // Prevent browser from dispatching a trailing synthetic click on the newly mounted backdrop
+        if (e.cancelable) e.preventDefault();
+      }
     },
     onTouchCancel: () => {
       clearTimer();
-      triggeredRef.current = false;
+      // Only reset triggered flag if menu didn't already open
+      if (!triggeredAtRef.current || Date.now() - triggeredAtRef.current > 800) {
+        triggeredRef.current = false;
+      }
     },
     onContextMenu: (e: React.MouseEvent) => {
       if (!enabled) return;
       e.preventDefault();
       e.stopPropagation();
       clearTimer();
+      if (triggeredAtRef.current && Date.now() - triggeredAtRef.current < 900) {
+        return;
+      }
       triggeredRef.current = true;
+      triggeredAtRef.current = Date.now();
       triggerHaptic('light');
       onLongPress();
     },
@@ -103,8 +118,13 @@ export function ProgressPinContextMenu({
   onTogglePin: () => void;
   onClose: () => void;
 }) {
+  const openedAtRef = useRef(0);
+  const backdropDownRef = useRef(false);
+
   useEffect(() => {
     if (!open || typeof window === 'undefined') return;
+    openedAtRef.current = Date.now();
+    backdropDownRef.current = false;
     const win = window as unknown as {
       __agyCloseActiveOverlay?: (() => boolean) | null;
     };
@@ -135,14 +155,23 @@ export function ProgressPinContextMenu({
     <div
       className="live-task-menu-backdrop"
       role="presentation"
+      onPointerDown={(e) => {
+        backdropDownRef.current =
+          e.target === e.currentTarget && Date.now() - openedAtRef.current > 120;
+      }}
       onClick={(e) => {
         e.stopPropagation();
+        if (e.target !== e.currentTarget) return;
+        // Guard against ghost/release clicks fired immediately from the held touch that opened this sheet
+        if (!backdropDownRef.current && Date.now() - openedAtRef.current < 650) {
+          return;
+        }
+        backdropDownRef.current = false;
         onClose();
       }}
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
       }}
     >
       <div

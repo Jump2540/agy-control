@@ -95,6 +95,7 @@ export function IntegrationsTab({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [extHostInput, setExtHostInput] = useState<string | null>(null);
   const [savingNet, setSavingNet] = useState(false);
+  const [tunnelBusy, setTunnelBusy] = useState(false);
   const [repoInput, setRepoInput] = useState(() => getConfiguredGithubRepo());
   const [autoUpdateOn, setAutoUpdateOn] = useState(() => getAutoUpdateEnabled());
   const appInfo = getInstalledAppVersion();
@@ -260,6 +261,33 @@ export function IntegrationsTab({
       onToast('error', err instanceof Error ? err.message : String(err));
     } finally {
       setSavingNet(false);
+    }
+  }
+
+  async function handleToggleTunnel(provider: 'auto' | 'ngrok' | 'cloudflared' | 'ssh' = 'auto') {
+    if (!gw || tunnelBusy) return;
+    try {
+      setTunnelBusy(true);
+      if (gw.tunnel?.running) {
+        await callTool(app, 'app_stop_gateway_tunnel', {});
+        setExtHostInput('');
+        onToast('info', '외부 HTTPS 터널을 중지했습니다.');
+      } else {
+        const res = await callTool<{ publicUrl?: string; provider?: string }>(
+          app,
+          'app_start_gateway_tunnel',
+          { provider },
+        );
+        if (res.publicUrl) {
+          setExtHostInput(res.publicUrl);
+          onToast('success', `외부 HTTPS 접속 활성화 (${res.provider ?? 'tunnel'})`);
+        }
+      }
+      onReload();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setTunnelBusy(false);
     }
   }
 
@@ -687,6 +715,23 @@ const unsubscribe = agy.subscribeEvents((ev) => {
               >
                 {savingNet ? '저장 중...' : '외부 호스트 저장'}
               </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${gw.tunnel?.running ? 'btn-danger' : 'btn-primary'}`}
+                disabled={tunnelBusy}
+                onClick={() => void handleToggleTunnel('auto')}
+              >
+                {tunnelBusy ? (
+                  <Loader2 size={12} className="spin" />
+                ) : (
+                  <Globe size={12} />
+                )}
+                {tunnelBusy
+                  ? '터널 연결 중...'
+                  : gw.tunnel?.running
+                    ? `터널 중지 (${gw.tunnel.provider})`
+                    : '외부 터널 켜기 (HTTPS)'}
+              </button>
               {gw.externalUrl && (
                 <button
                   type="button"
@@ -698,6 +743,17 @@ const unsubscribe = agy.subscribeEvents((ev) => {
                 </button>
               )}
             </form>
+
+            {gw.tunnel?.running && gw.tunnel.publicUrl && (
+              <div className="notice" style={{ padding: '8px 10px' }}>
+                <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 12 }}>
+                    <strong>HTTPS 터널 활성</strong> ({gw.tunnel.provider}) · 외부 4G/5G에서도 아래 링크로 즉시 접속됩니다.
+                  </span>
+                  <span className="pill pill-success">LIVE</span>
+                </div>
+              </div>
+            )}
 
             <div
               className="row"

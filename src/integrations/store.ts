@@ -222,6 +222,26 @@ export async function deleteStoredWebhook(
   return updated;
 }
 
+export function formatExternalUrl(
+  externalHost: string | undefined,
+  externalPort = 967,
+): string | null {
+  const raw = externalHost?.trim();
+  if (!raw) return null;
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      const u = new URL(raw);
+      return u.toString().replace(/\/+$/, '');
+    } catch {
+      return raw.replace(/\/+$/, '');
+    }
+  }
+  const cleanHost = raw.replace(/\/+$/, '');
+  return cleanHost.includes(':')
+    ? `http://${cleanHost}`
+    : `http://${cleanHost}:${externalPort}`;
+}
+
 export async function getOrCreateGatewayConfig(
   paths: AntigravityPaths,
 ): Promise<GatewayConfigFile> {
@@ -250,6 +270,8 @@ export async function getOrCreateGatewayConfig(
             : (stored.externalPort ?? 967),
         externalHost: envExtHost || stored.externalHost || undefined,
         token: envToken || stored.token,
+        previousToken: stored.previousToken,
+        previousTokenExpiresAt: stored.previousTokenExpiresAt,
         corsOrigin: envCors || stored.corsOrigin || '*',
       };
     }

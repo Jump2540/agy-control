@@ -33,10 +33,15 @@ import { AgyControlEngine } from '../src/core/engine.js';
 import { startGatewayServer } from '../src/gateway/http-server.js';
 import { AgyControlClient } from '../src/sdk/client.js';
 import {
+  formatExternalUrl,
+  getOrCreateGatewayConfig,
   maskSecretUrl,
+  rotateGatewayToken,
   saveStoredWebhook,
   toWebhookSummary,
+  updateGatewayNetworkConfig,
 } from '../src/integrations/store.js';
+import { getExternalTunnelStatus } from '../src/integrations/tunnel.js';
 import { formatWebhookPayload } from '../src/integrations/webhook-dispatcher.js';
 import { DiscordBotAdapter } from '../src/integrations/discord-bot.js';
 import {
@@ -1903,6 +1908,82 @@ test('Durable conversation message queue supports enqueue, reorder, edit, pause/
     assert.equal(delRes.status, 200);
     const delJson = (await delRes.json()) as { queue: { items: unknown[] } };
     assert.equal(delJson.queue.items.length, 0);
+  } finally {
+    await engine.shutdownRuntimes();
+    await gw.close();
+    if (prevDisableMonitor === undefined) delete process.env.AGY_DISABLE_RUNTIME_MONITOR;
+    else process.env.AGY_DISABLE_RUNTIME_MONITOR = prevDisableMonitor;
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('External HTTPS tunnel URL formatting, grace-token persistence, and CORS headers behave cleanly', async () => {
+  assert.equal(
+    formatExternalUrl('https://agy-demo.ngrok-free.app/', 967),
+    'https://agy-demo.ngrok-free.app',
+  );
+  assert.equal(
+    formatExternalUrl('https://demo.trycloudflare.com', 967),
+    'https://demo.trycloudflare.com',
+  );
+  assert.equal(
+    formatExternalUrl('home.example.com', 967),
+    'http://home.example.com:967',
+  );
+  assert.equal(
+    formatExternalUrl('home.example.com:8443', 967),
+    'http://home.example.com:8443',
+  );
+
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-ext-url-'));
+  const paths: AntigravityPaths = {
+    homeDir: root,
+    configDir: path.join(root, '.gemini', 'config'),
+    antigravityConfigDir: path.join(root, '.gemini', 'config'),
+    appDataDir: path.join(root, '.gemini', 'antigravity'),
+    pluginDataDir: path.join(root, '.gemini', 'config', 'plugins', 'agy-control'),
+  };
+  await fs.mkdir(paths.pluginDataDir, { recursive: true });
+  await fs.mkdir(path.join(paths.appDataDir, 'brain'), { recursive: true });
+
+  const prevDisableMonitor = process.env.AGY_DISABLE_RUNTIME_MONITOR;
+  process.env.AGY_DISABLE_RUNTIME_MONITOR = '1';
+
+  class TestEngine extends AgyControlEngine {
+    override async getPaths() {
+      return paths;
+    }
+  }
+  const engine = new TestEngine({ disableGatewayProxy: true });
+  engine.api.isConfigured = () => false;
+
+  const initial = await getOrCreateGatewayConfig(paths);
+  const rotated = await rotateGatewayToken(paths);
+  const reloaded = await getOrCreateGatewayConfig(paths);
+  assert.equal(reloaded.previousToken, initial.token);
+  assert.equal(reloaded.token, rotated.token);
+  assert.ok(reloaded.previousTokenExpiresAt);
+
+  await updateGatewayNetworkConfig(paths, {
+    externalHost: 'https://tunnel-test.ngrok-free.app',
+    externalPort: 967,
+  });
+
+  const gw = await startGatewayServer({ engine, host: '127.0.0.1', port: 0 });
+  try {
+    const authRes = await fetch(`${gw.baseUrl}/api/v1/auth/check`, {
+      headers: {
+        Authorization: `Bearer ${rotated.token}`,
+        'ngrok-skip-browser-warning': '1',
+      },
+    });
+    assert.equal(authRes.status, 200);
+    const authBody = (await authRes.json()) as { externalUrl?: string | null };
+    assert.equal(authBody.externalUrl, 'https://tunnel-test.ngrok-free.app');
+
+    const tunnelStatus = await getExternalTunnelStatus(paths);
+    assert.equal(tunnelStatus.running, false);
+    assert.ok(Array.isArray(tunnelStatus.availableProviders));
   } finally {
     await engine.shutdownRuntimes();
     await gw.close();

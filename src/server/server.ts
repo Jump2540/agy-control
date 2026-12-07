@@ -66,7 +66,7 @@ export function createAgyControlServer(options?: {
   const server = new McpServer(
     {
       name: 'agy-control',
-      version: '1.5.16',
+      version: '1.5.17',
     },
     {
       capabilities: {
@@ -1182,6 +1182,46 @@ export function createAgyControlServer(options?: {
       try {
         const res = await engine.registerGatewaySidecar();
         return jsonResult(`Registered gateway sidecar at ${res.filePath}`, res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_start_gateway_tunnel',
+    {
+      description:
+        'Start an HTTPS external access tunnel (ngrok/cloudflared/ssh) pointing to the local gateway and sync its public URL',
+      inputSchema: z.object({
+        provider: z.enum(['auto', 'ngrok', 'cloudflared', 'ssh']).optional(),
+      }),
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const state = await engine.startGatewayTunnel(args.provider ?? 'auto');
+        return jsonResult(
+          `Started ${state.provider ?? 'external'} tunnel: ${state.publicUrl ?? ''}`,
+          state,
+        );
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_stop_gateway_tunnel',
+    {
+      description: 'Stop the active HTTPS external access tunnel',
+      inputSchema: z.object({}),
+      _meta: APP_ONLY,
+    },
+    async () => {
+      try {
+        const state = await engine.stopGatewayTunnel();
+        return jsonResult('Stopped external access tunnel', state);
       } catch (err) {
         return errorResult(err);
       }

@@ -1,5 +1,5 @@
-export const APP_VERSION = '1.5.16';
-export const APP_VERSION_CODE = 10516;
+export const APP_VERSION = '1.5.17';
+export const APP_VERSION_CODE = 10517;
 export const DEFAULT_GITHUB_REPO = 'Jump2540/agy-control';
 
 export interface GitHubReleaseAsset {

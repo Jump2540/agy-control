@@ -553,6 +553,16 @@ export interface WebhookSummary {
   lastError?: string;
 }
 
+export interface GatewayTunnelStatus {
+  running: boolean;
+  provider?: 'ngrok' | 'cloudflared' | 'ssh';
+  publicUrl?: string | null;
+  localPort?: number;
+  pid?: number;
+  startedAt?: string;
+  availableProviders: Array<'ngrok' | 'cloudflared' | 'ssh'>;
+}
+
 export interface GatewaySummary {
   host: string;
   port: number;
@@ -569,6 +579,7 @@ export interface GatewaySummary {
   sidecarRegistered: boolean;
   sidecarEnabled: boolean;
   gatewayScriptPath: string;
+  tunnel?: GatewayTunnelStatus;
 }
 
 export interface CommandField {

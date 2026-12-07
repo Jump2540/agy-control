@@ -309,6 +309,17 @@ export function clearCachedBootstrap(): void {
   }
 }
 
+function buildGatewayHeaders(
+  token: string,
+  extra?: Record<string, string>,
+): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    'ngrok-skip-browser-warning': '1',
+    ...extra,
+  };
+}
+
 export async function checkGatewayAuth(
   baseUrl: string,
   token: string,
@@ -316,7 +327,7 @@ export async function checkGatewayAuth(
 ): Promise<GatewayAuthCheckResult> {
   const cleanUrl = baseUrl.trim().replace(/\/+$/, '');
   const started = performance.now();
-  const headers = { Authorization: `Bearer ${token.trim()}` };
+  const headers = buildGatewayHeaders(token.trim());
   try {
     let usedAuthCheck = true;
     let res = await fetchWithTimeout(
@@ -449,7 +460,7 @@ export function createStandaloneBridge(options: {
             `${baseUrl}/api/v1/bootstrap${qs}`,
             {
               method: 'GET',
-              headers: { Authorization: `Bearer ${token}` },
+              headers: buildGatewayHeaders(token),
             },
             DEFAULT_READ_TIMEOUT_MS,
             'bootstrap',
@@ -507,10 +518,9 @@ export function createStandaloneBridge(options: {
             `${baseUrl}/api/v1/tools/${encodeURIComponent(name)}`,
             {
               method: 'POST',
-              headers: {
-                Authorization: `Bearer ${token}`,
+              headers: buildGatewayHeaders(token, {
                 'Content-Type': 'application/json',
-              },
+              }),
               body: JSON.stringify(args),
             },
             timeoutMs,
@@ -601,7 +611,7 @@ export function createStandaloneBridge(options: {
           `${baseUrl}/api/v1/files/raw?${params.toString()}`,
           {
             method: 'GET',
-            headers: { Authorization: `Bearer ${token}` },
+            headers: buildGatewayHeaders(token),
           },
           DEFAULT_READ_TIMEOUT_MS,
           'files/raw',
