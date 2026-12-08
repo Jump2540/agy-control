@@ -105,7 +105,10 @@ import {
   type SwitchTimingOptions,
 } from '../server/services/account-manager.js';
 import { AcpClientService } from '../server/services/acp-client.js';
-import { RuntimeBroker } from '../server/services/runtime-broker.js';
+import {
+  LOCAL_PRIMARY_RUNTIME_ID,
+  RuntimeBroker,
+} from '../server/services/runtime-broker.js';
 import { runAgyHeadlessPrompt } from '../server/services/quota.js';
 import {
   collectSelfWorkerTelemetry,
@@ -113,6 +116,15 @@ import {
   verifySelfWorkerModel,
   WorkerLifecycleManager,
 } from '../server/services/worker-lifecycle.js';
+import {
+  appendQuotaFailoverHistory,
+  buildQuotaFailoverSnapshot,
+  evaluateFailoverCandidates,
+  isQuotaExhaustionErrorMessage,
+  readQuotaFailoverStore,
+  updateQuotaFailoverPolicyStore,
+  writeQuotaFailoverStore,
+} from '../server/services/quota-failover.js';
 import { RuntimeRouter } from './runtime-router.js';
 import type {
   AccountPreferredSwitchMode,
@@ -145,6 +157,10 @@ import type {
   MessageQueueManageAction,
   ModelQuotaSnapshot,
   QuotaBucket,
+  QuotaFailoverExecuteResult,
+  QuotaFailoverPolicy,
+  QuotaFailoverSnapshot,
+  QuotaFailoverTrigger,
   RuntimeBrokerSnapshot,
   RuntimeDescriptor,
   RuntimeIsolationDriver,
@@ -175,6 +191,7 @@ function buildQuotaSummaryItem(params: {
   bp: BrowserProfileRecord | null;
   fallbackSourceKind: AccountQuotaSummaryItem['sourceKind'];
   activeAccountId: string | null;
+  isLocalRuntimeActive: boolean;
   activeSessionEmailLower: string | null;
   activeSessionValid: boolean | null;
   localQuota: AccountQuotaData;
@@ -190,24 +207,27 @@ function buildQuotaSummaryItem(params: {
     null;
   const emailLower = email?.toLowerCase() ?? null;
 
-  const isActive = Boolean(
-    rt?.isActive ||
+  const matchesLocalSession = Boolean(
+    rt?.isPrimaryLocal ||
       (acc?.id && params.activeAccountId === acc.id) ||
       (params.activeSessionEmailLower &&
         emailLower === params.activeSessionEmailLower),
   );
+  const isActive = rt
+    ? Boolean(rt.isActive)
+    : Boolean(params.isLocalRuntimeActive && matchesLocalSession);
   const isLiveIsolated = Boolean(
     rt && !rt.isPrimaryLocal && rt.status === 'online',
   );
-  const isLiveQueryable = Boolean(
-    (isActive && (localQuota.available || params.activeSessionValid)) ||
-      isLiveIsolated,
+  const isLiveLocal = Boolean(
+    matchesLocalSession && (localQuota.available || params.activeSessionValid),
   );
+  const isLiveQueryable = isLiveLocal || isLiveIsolated;
 
   let chosenQuota: AccountQuotaData | null = null;
   if (isLiveIsolated && rt?.quotaSnapshot?.available) {
     chosenQuota = rt.quotaSnapshot;
-  } else if (isActive && localQuota.available) {
+  } else if (matchesLocalSession && localQuota.available) {
     chosenQuota = localQuota;
   } else if (acc?.quotaSnapshot?.available) {
     chosenQuota = acc.quotaSnapshot;
@@ -343,6 +363,11 @@ export class AgyControlEngine {
   private queueSweepInFlight = false;
   private readonly queueDispatchInFlight = new Set<string>();
   private readonly lastQueueDispatchAt = new Map<string, number>();
+  private quotaFailoverInFlight = false;
+  private disposed = false;
+  private activeQuotaSweepPromise: Promise<void> | null = null;
+  private lastQuotaMonitorAt = 0;
+  private lastQuotaMonitorForceAt = 0;
 
   constructor(options?: {
     api?: AntigravityApiClient;
@@ -568,20 +593,53 @@ export class AgyControlEngine {
       const [
         overview,
         projects,
-        quota,
-        allAccountsQuota,
+        localQuota,
         accounts,
         localSessions,
         queueCounts,
+        failoverStore,
       ] = await Promise.all([
         this.localGetOverview(undefined, { fast: true }),
         this.getProjectsAndSettings(),
-        this.getAccountQuota(false),
-        this.getAllAccountsQuota({ refresh: false }),
+        this.localGetAccountQuota(false, true).catch(
+          (err): AccountQuotaData => ({
+            available: false,
+            source: 'none',
+            cliInstalled: false,
+            cliPath: null,
+            fetchedAt: null,
+            groups: [],
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        ),
         this.getAccountsSnapshot(false),
         listLocalBrainSessions(paths).catch(() => []),
         getMessageQueueCounts(paths).catch(() => new Map<string, number>()),
+        readQuotaFailoverStore(paths),
       ]);
+      const runtimesSnap = await this.runtimeBroker.getFastCachedSnapshot(accounts);
+      const activeRt = runtimesSnap.runtimes.find(
+        (r) => r.runtimeId === runtimesSnap.activeRuntimeId,
+      );
+      const quota =
+        activeRt && !activeRt.isPrimaryLocal && activeRt.quotaSnapshot?.available
+          ? activeRt.quotaSnapshot
+          : localQuota;
+
+      const allAccountsQuota = await this.computeAllAccountsQuota({
+        refresh: false,
+        localQuota,
+        accountsSnap: accounts,
+        runtimesSnap,
+      });
+
+      const failoverPlan = evaluateFailoverCandidates({
+        allQuota: allAccountsQuota,
+        accountsSnap: accounts,
+        runtimesSnap,
+        policy: failoverStore.policy,
+      });
+      const quotaFailover = buildQuotaFailoverSnapshot(failoverStore, failoverPlan);
 
       return {
         timestamp: new Date().toISOString(),
@@ -601,9 +659,11 @@ export class AgyControlEngine {
               : localSessions,
         },
         accounts,
+        quotaFailover,
       };
     }
 
+    const paths = await this.getPaths();
     const [
       overview,
       projects,
@@ -611,6 +671,7 @@ export class AgyControlEngine {
       allAccountsQuota,
       conversations,
       accounts,
+      failoverStore,
     ] = await Promise.all([
       this.getOverview(),
       this.getProjectsAndSettings(),
@@ -618,7 +679,17 @@ export class AgyControlEngine {
       this.getAllAccountsQuota({ refresh: false }),
       this.listConversations({ pageSize: 100, includeArchived: false }),
       this.getAccountsSnapshot(false),
+      readQuotaFailoverStore(paths),
     ]);
+    const runtimesSnap = await this.runtimeBroker.getFastCachedSnapshot(accounts);
+
+    const failoverPlan = evaluateFailoverCandidates({
+      allQuota: allAccountsQuota,
+      accountsSnap: accounts,
+      runtimesSnap,
+      policy: failoverStore.policy,
+    });
+    const quotaFailover = buildQuotaFailoverSnapshot(failoverStore, failoverPlan);
 
     return {
       timestamp: new Date().toISOString(),
@@ -628,6 +699,7 @@ export class AgyControlEngine {
       allAccountsQuota,
       conversations,
       accounts,
+      quotaFailover,
     };
   }
 
@@ -1081,6 +1153,26 @@ export class AgyControlEngine {
         };
       }
 
+      if (
+        !dispatched.ok &&
+        dispatched.error &&
+        isQuotaExhaustionErrorMessage(dispatched.error)
+      ) {
+        const recovered = await this.recoverSendFromQuotaError(
+          paths,
+          {
+            conversationId,
+            message: claimed.message,
+            model: claimed.model,
+          },
+          dispatched.error,
+          options.source || 'queue',
+        ).catch(() => null);
+        if (recovered?.ok) {
+          dispatched = recovered;
+        }
+      }
+
       if (dispatched.ok) {
         this.lastQueueDispatchAt.set(conversationId, Date.now());
       }
@@ -1150,7 +1242,113 @@ export class AgyControlEngine {
       if (proxied) return proxied;
     }
 
-    return this.runtimeRouter.routeSendMessage(input, source);
+    let sendResult: SendConversationMessageResult | null = null;
+    let sendThrown: unknown = null;
+    try {
+      sendResult = await this.runtimeRouter.routeSendMessage(input, source);
+    } catch (err) {
+      sendThrown = err;
+    }
+
+    const failedErr = sendThrown
+      ? sendThrown instanceof Error
+        ? sendThrown.message
+        : String(sendThrown)
+      : sendResult && !sendResult.ok
+        ? sendResult.error || ''
+        : '';
+
+    if (
+      !input.runtimeId &&
+      failedErr &&
+      isQuotaExhaustionErrorMessage(failedErr)
+    ) {
+      const recovered = await this.recoverSendFromQuotaError(
+        paths,
+        input,
+        failedErr,
+        source,
+      ).catch(() => null);
+      if (recovered) {
+        return recovered;
+      }
+    }
+
+    if (sendThrown) {
+      throw sendThrown;
+    }
+    return sendResult!;
+  }
+
+  private async recoverSendFromQuotaError(
+    paths: AntigravityPaths,
+    input: {
+      conversationId: string;
+      message: string;
+      model?: string;
+      allowContinueFallback?: boolean;
+    },
+    failedErr: string,
+    source: string,
+  ): Promise<SendConversationMessageResult | null> {
+    const store = await readQuotaFailoverStore(paths).catch(() => null);
+    if (!store?.policy.enabled || !store.policy.switchOnQuotaError) {
+      return null;
+    }
+    const routerStateBefore = await this.runtimeBroker.readRouterState(paths);
+    const convBoundBefore =
+      routerStateBefore.conversationBindings[input.conversationId] ??
+      routerStateBefore.activeRuntimeId;
+    const fo = await this.executeQuotaFailover({
+      trigger: 'api_quota_error',
+      reason: `메시지 전송 중 계정 할당량 소진 감지 (${failedErr.slice(0, 120)})`,
+      failedError: failedErr,
+    }).catch(() => null);
+    if (!fo?.switched || !store.policy.retryFailedMessageAfterSwitch) {
+      return null;
+    }
+    const afterRuntimeId = fo.snapshot.activeRuntimeId;
+    const switchedEmail =
+      fo.event?.toEmail || fo.snapshot.activeEmail || fo.event?.toRuntimeId || null;
+    if (afterRuntimeId && afterRuntimeId !== convBoundBefore) {
+      const prev = await this.runtimeRouter
+        .routeGetTranscript(input.conversationId, 12)
+        .catch(() => null);
+      const recentContext = (prev?.turns ?? [])
+        .slice(-6)
+        .map(
+          (t) =>
+            `[${t.role === 'user' ? 'User' : 'Assistant'}]: ${t.text.slice(0, 500)}`,
+        )
+        .join('\n\n');
+      const prompt = recentContext
+        ? `이전 대화(${prev?.title || input.conversationId})의 계정 할당량이 소진되어 새 계정(${switchedEmail ?? afterRuntimeId})으로 자동 전환해 이어갑니다.\n\n--- 최근 맥락 ---\n${recentContext}\n\n--- 새 요청 ---\n${input.message}`
+        : input.message;
+      const continued = await this.runtimeRouter.routeCreateConversation(
+        {
+          title: prev?.title
+            ? `[자동전환] ${prev.title}`
+            : `[자동전환] ${input.message.slice(0, 32)}`,
+          model: input.model,
+          projectId: prev?.projectId || undefined,
+          tags: ['quota-failover-continued'],
+          prompt,
+        },
+        source,
+      );
+      return {
+        ok: true,
+        conversationId: input.conversationId,
+        mode: 'continued_conversation',
+        newConversationId: continued.id,
+        failoverSwitchedTo: switchedEmail,
+      };
+    }
+    const retried = await this.runtimeRouter.routeSendMessage(input, source);
+    return {
+      ...retried,
+      failoverSwitchedTo: switchedEmail,
+    };
   }
 
   private async localSendConversationMessage(
@@ -1236,10 +1434,11 @@ export class AgyControlEngine {
 
   private async localGetAccountQuota(
     forceRefresh = false,
+    cacheOnly = false,
   ): Promise<AccountQuotaData> {
     const paths = await this.getPaths();
-    const quota = await getAccountQuota(paths, { forceRefresh });
-    if (quota.available) {
+    const quota = await getAccountQuota(paths, { forceRefresh, cacheOnly });
+    if (quota.available && !cacheOnly) {
       await this.accountManager
         .recordUsageForActiveVerifiedAccount(quota)
         .catch(() => undefined);
@@ -1269,7 +1468,6 @@ export class AgyControlEngine {
       }
     }
 
-    const nowMs = Date.now();
     const localQuota = await this.localGetAccountQuota(refresh).catch(
       (err): AccountQuotaData => ({
         available: false,
@@ -1287,6 +1485,23 @@ export class AgyControlEngine {
       this.runtimeBroker.getSnapshot(refresh),
     ]);
 
+    return this.computeAllAccountsQuota({
+      refresh,
+      localQuota,
+      accountsSnap,
+      runtimesSnap,
+    });
+  }
+
+  private async computeAllAccountsQuota(params: {
+    refresh: boolean;
+    localQuota: AccountQuotaData;
+    accountsSnap: AccountsSystemSnapshot;
+    runtimesSnap: RuntimeBrokerSnapshot;
+  }): Promise<AllAccountsQuotaSummary> {
+    const { localQuota, accountsSnap, runtimesSnap } = params;
+    const nowMs = Date.now();
+
     const items: AccountQuotaSummaryItem[] = [];
     const seenEmailMap = new Map<string, number>();
     const seenRuntimeIds = new Set<string>();
@@ -1296,6 +1511,8 @@ export class AgyControlEngine {
     );
     const activeSessionEmailLower =
       accountsSnap.activeSession.email?.trim().toLowerCase() || null;
+    const isLocalRuntimeActive =
+      runtimesSnap.activeRuntimeId === LOCAL_PRIMARY_RUNTIME_ID;
 
     const addOrMerge = (
       acc: AccountProfile | null,
@@ -1309,6 +1526,7 @@ export class AgyControlEngine {
         bp,
         fallbackSourceKind,
         activeAccountId: accountsSnap.activeAccountId,
+        isLocalRuntimeActive,
         activeSessionEmailLower,
         activeSessionValid: accountsSnap.activeSession.hasValidAuth,
         localQuota,
@@ -1461,7 +1679,17 @@ export class AgyControlEngine {
     payload: Record<string, unknown>,
   ): Promise<AccountQuotaData> {
     const paths = await this.getPaths();
-    return saveStatusLineQuota(paths, payload);
+    const quota = await saveStatusLineQuota(paths, payload);
+    const hasLowBucket = quota.groups.some((g) =>
+      g.buckets.some((b) => b.remainingPercent <= 50),
+    );
+    if (hasLowBucket && !this.disposed) {
+      void this.monitorQuotaFailoverSweep({
+        forceEval: true,
+        allowRefresh: false,
+      }).catch(() => undefined);
+    }
+    return quota;
   }
 
   async getUsageMetrics(
@@ -1588,10 +1816,52 @@ export class AgyControlEngine {
       );
       if (proxied) return proxied;
     }
-    return this.runtimeRouter.routeCreateConversation(
-      { ...input, prompt: input.prompt ?? '' },
-      source,
-    );
+    // Proactive pre-check: if active account is already below threshold and an auto-target exists, switch before starting new task
+    if (!input.runtimeId && !this.quotaFailoverInFlight) {
+      const store = await readQuotaFailoverStore(paths).catch(() => null);
+      if (store?.policy.enabled) {
+        const snap = await this.getQuotaFailoverSnapshot({
+          evaluate: true,
+          refresh: false,
+        }).catch(() => null);
+        if (
+          snap &&
+          snap.isBelowThreshold &&
+          snap.eligibleAutoTargetsCount > 0 &&
+          snap.cooldownRemainingSec === 0
+        ) {
+          await this.executeQuotaFailover({
+            trigger: 'threshold_low',
+            reason: `새 대화 시작 전 잔여 할당량(${snap.activeRemainingPercent ?? '-'}%) 임계치(${snap.policy.thresholdPercent}%) 이하 감지`,
+          }).catch(() => null);
+        }
+      }
+    }
+
+    try {
+      return await this.runtimeRouter.routeCreateConversation(
+        { ...input, prompt: input.prompt ?? '' },
+        source,
+      );
+    } catch (err) {
+      if (!input.runtimeId && isQuotaExhaustionErrorMessage(err)) {
+        const store = await readQuotaFailoverStore(paths).catch(() => null);
+        if (store?.policy.enabled && store.policy.switchOnQuotaError) {
+          const fo = await this.executeQuotaFailover({
+            trigger: 'api_quota_error',
+            reason: '새 대화 생성 중 계정 할당량 소진 감지',
+            failedError: err instanceof Error ? err.message : String(err),
+          }).catch(() => null);
+          if (fo?.switched && store.policy.retryFailedMessageAfterSwitch) {
+            return await this.runtimeRouter.routeCreateConversation(
+              { ...input, prompt: input.prompt ?? '' },
+              source,
+            );
+          }
+        }
+      }
+      throw err;
+    }
   }
 
   private async localCreateConversation(
@@ -2912,6 +3182,658 @@ export class AgyControlEngine {
     await this.accountManager.shutdown();
   }
 
+  // --- Automatic Quota Failover Policy, Evaluation & Execution ---
+
+  async getQuotaFailoverSnapshot(
+    options: { evaluate?: boolean; refresh?: boolean } = {},
+  ): Promise<QuotaFailoverSnapshot> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const qs = options.refresh ? '?refresh=true' : '';
+      const proxied = await tryProxyGateway<QuotaFailoverSnapshot>(
+        paths,
+        'GET',
+        `/api/v1/accounts/failover${qs}`,
+        undefined,
+        options.refresh ? 50_000 : 12_000,
+      ).catch(() => null);
+      if (proxied && proxied.policy) {
+        return proxied;
+      }
+    }
+
+    const refresh = Boolean(options.refresh);
+    const [store, allQuota, accountsSnap] = await Promise.all([
+      readQuotaFailoverStore(paths),
+      this.getAllAccountsQuota({ refresh }),
+      this.accountManager.getSnapshot(refresh),
+    ]);
+    const runtimesSnap = refresh
+      ? await this.runtimeBroker.getSnapshot(true)
+      : await this.runtimeBroker.getFastCachedSnapshot(accountsSnap);
+
+    if (options.evaluate !== false) {
+      store.lastEvaluatedAt = new Date().toISOString();
+      await writeQuotaFailoverStore(paths, store).catch(() => undefined);
+    }
+
+    const plan = evaluateFailoverCandidates({
+      allQuota,
+      accountsSnap,
+      runtimesSnap,
+      policy: store.policy,
+    });
+    return buildQuotaFailoverSnapshot(store, plan);
+  }
+
+  async updateQuotaFailoverPolicy(
+    patch: Partial<QuotaFailoverPolicy>,
+  ): Promise<QuotaFailoverSnapshot> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<QuotaFailoverSnapshot>(
+        paths,
+        'PATCH',
+        '/api/v1/accounts/failover/policy',
+        patch,
+      ).catch(() => null);
+      if (proxied && proxied.policy) {
+        return proxied;
+      }
+    }
+
+    const updatedStore = await updateQuotaFailoverPolicyStore(paths, patch);
+    await this.emitEvent(
+      'account.updated',
+      'quota-failover',
+      `자동 계정 전환 정책 저장 (활성=${updatedStore.policy.enabled ? 'ON' : 'OFF'}, 임계값=${updatedStore.policy.thresholdPercent}%)`,
+      { failoverPolicy: updatedStore.policy },
+      paths,
+    );
+    return this.getQuotaFailoverSnapshot({ evaluate: true, refresh: false });
+  }
+
+  async executeQuotaFailover(
+    options: {
+      trigger?: QuotaFailoverTrigger;
+      targetKey?: string;
+      force?: boolean;
+      reason?: string;
+      failedError?: string;
+    } = {},
+  ): Promise<QuotaFailoverExecuteResult> {
+    const paths = await this.getPaths();
+    if (!this.api.isConfigured() && this.canProxyGateway()) {
+      const proxied = await tryProxyGateway<QuotaFailoverExecuteResult>(
+        paths,
+        'POST',
+        '/api/v1/accounts/failover/execute',
+        options,
+        35_000,
+      ).catch(() => null);
+      if (proxied && proxied.snapshot) {
+        return proxied;
+      }
+    }
+
+    const trigger: QuotaFailoverTrigger = options.trigger ?? 'manual_failover';
+    const force = Boolean(options.force);
+    const reason =
+      options.reason?.trim() ||
+      (trigger === 'api_quota_error'
+        ? 'API 할당량 소진 오류 감지'
+        : trigger === 'threshold_low'
+          ? '남은 토큰 할당량이 설정 임계치 이하로 하락'
+          : '사용자 수동 여유 계정 전환 요청');
+
+    if (this.quotaFailoverInFlight) {
+      const snapshot = await this.getQuotaFailoverSnapshot({
+        evaluate: false,
+        refresh: false,
+      });
+      return {
+        ok: false,
+        switched: false,
+        actionTaken: 'skipped',
+        mode: 'runtime_auto',
+        message: '이미 자동 계정 전환 작업이 진행 중입니다.',
+        event: null,
+        snapshot,
+      };
+    }
+
+    this.quotaFailoverInFlight = true;
+    try {
+      const shouldRefresh =
+        trigger === 'api_quota_error' || trigger === 'manual_failover';
+      const [store, allQuota, accountsSnap, runtimesSnap] = await Promise.all([
+        readQuotaFailoverStore(paths),
+        this.getAllAccountsQuota({ refresh: shouldRefresh }).catch(() =>
+          this.getAllAccountsQuota({ refresh: false }),
+        ),
+        this.accountManager.getSnapshot(shouldRefresh),
+        this.runtimeBroker.getSnapshot(shouldRefresh),
+      ]);
+
+      const plan = evaluateFailoverCandidates({
+        allQuota,
+        accountsSnap,
+        runtimesSnap,
+        policy: store.policy,
+        trigger,
+        explicitTargetKey: options.targetKey,
+      });
+      const currentSnapshot = buildQuotaFailoverSnapshot(store, plan);
+
+      if (!store.policy.enabled && !(trigger === 'manual_failover' && force)) {
+        return {
+          ok: false,
+          switched: false,
+          actionTaken: 'skipped',
+          mode: 'runtime_auto',
+          message: '자동 계정 전환 기능이 비활성화되어 있습니다.',
+          event: null,
+          snapshot: currentSnapshot,
+        };
+      }
+
+      if (
+        trigger === 'threshold_low' &&
+        !force &&
+        !plan.isBelowThreshold
+      ) {
+        return {
+          ok: true,
+          switched: false,
+          actionTaken: 'skipped',
+          mode: 'runtime_auto',
+          message: `현재 잔여량(${plan.activeRemainingPercent ?? '-'}%)이 임계치(${store.policy.thresholdPercent}%)보다 여유 있어 전환하지 않았습니다.`,
+          event: null,
+          snapshot: currentSnapshot,
+        };
+      }
+
+      const lastSwitchMs = store.lastSwitchAt ? Date.parse(store.lastSwitchAt) : 0;
+      const elapsedSinceLastSwitchSec =
+        lastSwitchMs > 0 ? (Date.now() - lastSwitchMs) / 1000 : Infinity;
+      const effectiveCooldownSec =
+        trigger === 'api_quota_error'
+          ? Math.min(15, store.policy.cooldownSeconds)
+          : store.policy.cooldownSeconds;
+
+      if (
+        !force &&
+        trigger !== 'manual_failover' &&
+        elapsedSinceLastSwitchSec < effectiveCooldownSec
+      ) {
+        return {
+          ok: true,
+          switched: false,
+          actionTaken: 'skipped',
+          mode: 'runtime_auto',
+          message: `쿨다운(${Math.ceil(effectiveCooldownSec - elapsedSinceLastSwitchSec)}초 남음) 중이라 중복 전환을 건너뜁니다.`,
+          event: null,
+          snapshot: currentSnapshot,
+        };
+      }
+
+      const allPool = [...plan.autoCandidates, ...plan.chromeCandidates];
+      const chosen = options.targetKey
+        ? (allPool.find((c) => c.key === options.targetKey) ?? null)
+        : (plan.autoCandidates[0] ??
+          (trigger === 'manual_failover' || store.policy.chromeFallbackMode !== 'off'
+            ? (plan.chromeCandidates[0] ?? null)
+            : null));
+
+      if (!chosen) {
+        const msg =
+          '전환 가능한 여유 계정이 없습니다. 다른 계정을 추가하거나 리셋 시각을 기다려 주세요.';
+        const { store: nextStore, record } = await appendQuotaFailoverHistory(paths, {
+          trigger,
+          reason,
+          fromAccountId: plan.activeAccountId,
+          fromRuntimeId: plan.activeRuntimeId,
+          fromEmail: plan.activeEmail,
+          fromRemainingPercent: plan.activeRemainingPercent,
+          toAccountId: null,
+          toRuntimeId: null,
+          toEmail: null,
+          toRemainingPercent: null,
+          mode: 'notify_recommendation',
+          outcome: 'skipped',
+          error: options.failedError ?? msg,
+        });
+        return {
+          ok: false,
+          switched: false,
+          actionTaken: 'skipped',
+          mode: 'notify_recommendation',
+          message: msg,
+          event: record,
+          snapshot: buildQuotaFailoverSnapshot(nextStore, plan),
+        };
+      }
+
+      // Path 1: Zero-Click Isolated Runtime Switch (Worker / Local Primary / Peer)
+      if (chosen.switchMechanism === 'runtime_auto' && chosen.runtimeId) {
+        try {
+          const report = await this.runtimeRouter.switchActiveRuntime(
+            chosen.runtimeId,
+          );
+          if (report.ok) {
+            const toEmail = report.targetEmail ?? chosen.email;
+            const summary = `토큰 부족 자동 전환 완료: ${
+              plan.activeEmail ?? plan.activeRuntimeId ?? '현재 계정'
+            }(${plan.activeRemainingPercent ?? '--'}%) -> ${
+              toEmail ?? chosen.alias
+            }(${chosen.effectiveRemainingPercent ?? '--'}%)`;
+            const { store: nextStore, record } = await appendQuotaFailoverHistory(
+              paths,
+              {
+                trigger,
+                reason,
+                fromAccountId: plan.activeAccountId,
+                fromRuntimeId: plan.activeRuntimeId,
+                fromEmail: plan.activeEmail,
+                fromRemainingPercent: plan.activeRemainingPercent,
+                toAccountId: chosen.accountId,
+                toRuntimeId: chosen.runtimeId,
+                toEmail,
+                toRemainingPercent: chosen.effectiveRemainingPercent,
+                mode: 'runtime_auto',
+                outcome: 'switched',
+                retriedPrompt: trigger === 'api_quota_error' && store.policy.retryFailedMessageAfterSwitch,
+              },
+              { markSwitched: true },
+            );
+            const postSnap = await this.getQuotaFailoverSnapshot({
+              evaluate: false,
+              refresh: false,
+            }).catch(() => buildQuotaFailoverSnapshot(nextStore, plan));
+            await this.emitEvent(
+              'account.quota_failover',
+              'quota-failover',
+              summary,
+              {
+                outcome: 'switched',
+                mode: 'runtime_auto',
+                trigger,
+                fromEmail: plan.activeEmail,
+                fromRemainingPercent: plan.activeRemainingPercent,
+                toEmail,
+                toRuntimeId: chosen.runtimeId,
+                toRemainingPercent: chosen.effectiveRemainingPercent,
+                targetKey: chosen.key,
+              },
+              paths,
+            );
+            return {
+              ok: true,
+              switched: true,
+              actionTaken: 'switched',
+              mode: 'runtime_auto',
+              message: summary,
+              event: record,
+              snapshot: postSnap,
+            };
+          }
+
+          const errMsg =
+            report.errorMessage || `런타임 자동 전환 실패 (${report.errorCode})`;
+          const { store: nextStore, record } = await appendQuotaFailoverHistory(
+            paths,
+            {
+              trigger,
+              reason,
+              fromAccountId: plan.activeAccountId,
+              fromRuntimeId: plan.activeRuntimeId,
+              fromEmail: plan.activeEmail,
+              fromRemainingPercent: plan.activeRemainingPercent,
+              toAccountId: chosen.accountId,
+              toRuntimeId: chosen.runtimeId,
+              toEmail: chosen.email,
+              toRemainingPercent: chosen.effectiveRemainingPercent,
+              mode: 'runtime_auto',
+              outcome: 'failed',
+              error: errMsg,
+            },
+          );
+          await this.emitEvent(
+            'account.quota_failover',
+            'quota-failover',
+            `자동 계정 전환 실패: ${errMsg}`,
+            {
+              outcome: 'failed',
+              mode: 'runtime_auto',
+              trigger,
+              toEmail: chosen.email,
+              toRuntimeId: chosen.runtimeId,
+              error: errMsg,
+            },
+            paths,
+          );
+          return {
+            ok: false,
+            switched: false,
+            actionTaken: 'failed',
+            mode: 'runtime_auto',
+            message: errMsg,
+            event: record,
+            snapshot: buildQuotaFailoverSnapshot(nextStore, plan),
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const { store: nextStore, record } = await appendQuotaFailoverHistory(
+            paths,
+            {
+              trigger,
+              reason,
+              fromAccountId: plan.activeAccountId,
+              fromRuntimeId: plan.activeRuntimeId,
+              fromEmail: plan.activeEmail,
+              fromRemainingPercent: plan.activeRemainingPercent,
+              toAccountId: chosen.accountId,
+              toRuntimeId: chosen.runtimeId,
+              toEmail: chosen.email,
+              toRemainingPercent: chosen.effectiveRemainingPercent,
+              mode: 'runtime_auto',
+              outcome: 'failed',
+              error: msg,
+            },
+          );
+          return {
+            ok: false,
+            switched: false,
+            actionTaken: 'failed',
+            mode: 'runtime_auto',
+            message: msg,
+            event: record,
+            snapshot: buildQuotaFailoverSnapshot(nextStore, plan),
+          };
+        }
+      }
+
+      // Path 2: Isolated API Key / Vertex ADC Automatic Account Switch
+      if (chosen.switchMechanism === 'isolated_env' && chosen.accountId) {
+        const targetAcc = accountsSnap.accounts.find(
+          (a) => a.id === chosen.accountId,
+        );
+        if (targetAcc) {
+          const session = await this.accountManager.startSwitch({
+            operation: 'switch',
+            targetAccountId: targetAcc.id,
+            authMethod: targetAcc.authMethod,
+            confirmed: true,
+            ignoreConflicts: true,
+          });
+          const ok = session.state === 'COMPLETED';
+          const summary = ok
+            ? `토큰 부족으로 격리 프로필 '${targetAcc.alias}'로 자동 전환 완료`
+            : `격리 프로필 전환 실패: ${session.errorMessage || session.state}`;
+          const { store: nextStore, record } = await appendQuotaFailoverHistory(
+            paths,
+            {
+              trigger,
+              reason,
+              fromAccountId: plan.activeAccountId,
+              fromRuntimeId: plan.activeRuntimeId,
+              fromEmail: plan.activeEmail,
+              fromRemainingPercent: plan.activeRemainingPercent,
+              toAccountId: targetAcc.id,
+              toRuntimeId: chosen.runtimeId,
+              toEmail: targetAcc.email,
+              toRemainingPercent: chosen.effectiveRemainingPercent,
+              mode: 'isolated_env',
+              outcome: ok ? 'switched' : 'failed',
+              error: ok ? null : session.errorMessage ?? session.state,
+            },
+            ok ? { markSwitched: true } : undefined,
+          );
+          const postSnap = ok
+            ? await this.getQuotaFailoverSnapshot({
+                evaluate: false,
+                refresh: false,
+              }).catch(() => buildQuotaFailoverSnapshot(nextStore, plan))
+            : buildQuotaFailoverSnapshot(nextStore, plan);
+          await this.emitEvent(
+            'account.quota_failover',
+            'quota-failover',
+            summary,
+            {
+              outcome: ok ? 'switched' : 'failed',
+              mode: 'isolated_env',
+              trigger,
+              toAccountId: targetAcc.id,
+              toAlias: targetAcc.alias,
+            },
+            paths,
+          );
+          return {
+            ok,
+            switched: ok,
+            actionTaken: ok ? 'switched' : 'failed',
+            mode: 'isolated_env',
+            message: summary,
+            event: record,
+            snapshot: postSnap,
+          };
+        }
+      }
+
+      // Path 3: Chrome / Local Browser Profile Fallback
+      const shouldLaunchChrome =
+        trigger === 'manual_failover' ||
+        store.policy.chromeFallbackMode === 'launch_chrome';
+
+      if (shouldLaunchChrome) {
+        const session = await this.accountManager.startSwitch({
+          operation: 'switch',
+          targetAccountId: chosen.accountId ?? undefined,
+          authMethod: 'oauth-personal',
+          expectedEmail: chosen.email ?? undefined,
+          switchMode: 'browser-semi-auto',
+          browserProfileId: chosen.browserProfileId ?? undefined,
+          confirmed: true,
+          ignoreConflicts: true,
+        });
+        const isDone = session.state === 'COMPLETED';
+        const outcome: QuotaFailoverExecuteResult['actionTaken'] = isDone
+          ? 'switched'
+          : session.state === 'FAILED' || session.state === 'CANCELLED'
+            ? 'failed'
+            : 'pending_user_action';
+        const summary = isDone
+          ? `여유 계정 '${chosen.alias}'(${chosen.effectiveRemainingPercent ?? '--'}%) 전환 완료`
+          : outcome === 'pending_user_action'
+            ? `할당량 부족 — '${chosen.alias}'(${chosen.effectiveRemainingPercent ?? '--'}%) Chrome 창에서 '계속' 클릭 대기 중`
+            : `Chrome 전환 실패: ${session.errorMessage || session.state}`;
+        const { store: nextStore, record } = await appendQuotaFailoverHistory(
+          paths,
+          {
+            trigger,
+            reason,
+            fromAccountId: plan.activeAccountId,
+            fromRuntimeId: plan.activeRuntimeId,
+            fromEmail: plan.activeEmail,
+            fromRemainingPercent: plan.activeRemainingPercent,
+            toAccountId: chosen.accountId,
+            toRuntimeId: null,
+            toEmail: chosen.email,
+            toRemainingPercent: chosen.effectiveRemainingPercent,
+            mode: 'chrome_handoff',
+            outcome,
+            error: outcome === 'failed' ? session.errorMessage ?? session.state : null,
+          },
+          isDone
+            ? { markSwitched: true }
+            : {
+                recommendationKey: `${plan.activeRuntimeId ?? 'local'}:${plan.activeEmail ?? ''}=>${chosen.key}`,
+              },
+        );
+        await this.emitEvent(
+          'account.quota_failover',
+          'quota-failover',
+          summary,
+          {
+            outcome,
+            mode: 'chrome_handoff',
+            trigger,
+            actionRequired: outcome === 'pending_user_action',
+            toEmail: chosen.email,
+            toAlias: chosen.alias,
+            toRemainingPercent: chosen.effectiveRemainingPercent,
+            targetKey: chosen.key,
+          },
+          paths,
+        );
+        return {
+          ok: outcome !== 'failed',
+          switched: isDone,
+          actionTaken: outcome,
+          mode: 'chrome_handoff',
+          message: summary,
+          event: record,
+          snapshot: buildQuotaFailoverSnapshot(nextStore, plan),
+        };
+      }
+
+      // Chrome notify-only recommendation (deduplicated per cooldown window)
+      const recKey = `${plan.activeRuntimeId ?? 'local'}:${plan.activeEmail ?? ''}=>${chosen.key}`;
+      const lastRecMs = store.lastNotifiedRecommendationAt
+        ? Date.parse(store.lastNotifiedRecommendationAt)
+        : 0;
+      if (
+        !force &&
+        store.lastNotifiedRecommendationKey === recKey &&
+        lastRecMs > 0 &&
+        Date.now() - lastRecMs < store.policy.cooldownSeconds * 1000
+      ) {
+        return {
+          ok: true,
+          switched: false,
+          actionTaken: 'skipped',
+          mode: 'notify_recommendation',
+          message: '동일한 여유 계정 전환 권장 알림을 이미 전송했습니다.',
+          event: null,
+          snapshot: currentSnapshot,
+        };
+      }
+
+      const recSummary = `할당량 부족 (${plan.activeRemainingPercent ?? '--'}%) · 여유 계정 '${chosen.alias}'(${chosen.effectiveRemainingPercent ?? '--'}%)으로 전환할 수 있습니다.`;
+      const { store: recStore, record } = await appendQuotaFailoverHistory(
+        paths,
+        {
+          trigger,
+          reason,
+          fromAccountId: plan.activeAccountId,
+          fromRuntimeId: plan.activeRuntimeId,
+          fromEmail: plan.activeEmail,
+          fromRemainingPercent: plan.activeRemainingPercent,
+          toAccountId: chosen.accountId,
+          toRuntimeId: null,
+          toEmail: chosen.email,
+          toRemainingPercent: chosen.effectiveRemainingPercent,
+          mode: 'notify_recommendation',
+          outcome: 'recommended',
+        },
+        { recommendationKey: recKey },
+      );
+      await this.emitEvent(
+        'account.quota_failover',
+        'quota-failover',
+        recSummary,
+        {
+          outcome: 'recommended',
+          mode: 'notify_recommendation',
+          notifyOnly: true,
+          trigger,
+          fromEmail: plan.activeEmail,
+          fromRemainingPercent: plan.activeRemainingPercent,
+          toEmail: chosen.email,
+          toAlias: chosen.alias,
+          toRemainingPercent: chosen.effectiveRemainingPercent,
+          targetKey: chosen.key,
+          accountId: chosen.accountId,
+          browserProfileId: chosen.browserProfileId,
+        },
+        paths,
+      );
+      return {
+        ok: true,
+        switched: false,
+        actionTaken: 'recommended',
+        mode: 'notify_recommendation',
+        message: recSummary,
+        event: record,
+        snapshot: buildQuotaFailoverSnapshot(recStore, plan),
+      };
+    } finally {
+      this.quotaFailoverInFlight = false;
+    }
+  }
+
+  private async monitorQuotaFailoverSweep(
+    options: { forceEval?: boolean; allowRefresh?: boolean } = {},
+  ): Promise<void> {
+    if (this.disposed || this.quotaFailoverInFlight) return;
+    const now = Date.now();
+    if (!options.forceEval && now - this.lastQuotaMonitorAt < 40_000) {
+      return;
+    }
+    this.lastQuotaMonitorAt = now;
+
+    const run = (async () => {
+      const paths = await this.getPaths();
+      if (this.disposed) return;
+      const store = await readQuotaFailoverStore(paths).catch(() => null);
+      if (!store?.policy.enabled || this.disposed) return;
+
+      const doRefresh =
+        Boolean(options.allowRefresh) &&
+        now - this.lastQuotaMonitorForceAt >= 90_000;
+      if (doRefresh) {
+        this.lastQuotaMonitorForceAt = now;
+      }
+
+      const [allQuota, accountsSnap, runtimesSnap] = await Promise.all([
+        this.getAllAccountsQuota({ refresh: doRefresh }),
+        this.accountManager.getSnapshot(false),
+        this.runtimeBroker.getSnapshot(false),
+      ]);
+      if (this.disposed) return;
+
+      const plan = evaluateFailoverCandidates({
+        allQuota,
+        accountsSnap,
+        runtimesSnap,
+        policy: store.policy,
+        trigger: 'threshold_low',
+      });
+
+      if (
+        !this.disposed &&
+        plan.isBelowThreshold &&
+        (plan.autoCandidates.length > 0 ||
+          (store.policy.chromeFallbackMode !== 'off' &&
+            plan.chromeCandidates.length > 0))
+      ) {
+        await this.executeQuotaFailover({
+          trigger: 'threshold_low',
+          reason: `주기 감시 중 잔여 할당량(${plan.activeRemainingPercent ?? '-'}%) 임계치(${store.policy.thresholdPercent}%) 이하 감지`,
+        }).catch(() => undefined);
+      }
+    })();
+
+    this.activeQuotaSweepPromise = run;
+    try {
+      await run;
+    } finally {
+      if (this.activeQuotaSweepPromise === run) {
+        this.activeQuotaSweepPromise = null;
+      }
+    }
+  }
+
   // --- Runtime Broker & Multi-Runtime Router ---
 
   async getLocalWorkerIdentity(): Promise<RuntimeWorkerIdentity> {
@@ -3479,6 +4401,10 @@ export class AgyControlEngine {
           this.lastObservedConvSig = nextConvSig;
         }
       }
+
+      await this.monitorQuotaFailoverSweep({ allowRefresh: true }).catch(
+        () => undefined,
+      );
     } finally {
       this.hostSweepInFlight = false;
     }
@@ -3610,6 +4536,7 @@ export class AgyControlEngine {
   }
 
   async shutdownRuntimes(): Promise<void> {
+    this.disposed = true;
     if (this.brainWatcher) {
       this.brainWatcher.close();
       this.brainWatcher = null;
@@ -3628,6 +4555,9 @@ export class AgyControlEngine {
     }
     this.workerLifecycle.stopMonitor();
     this.selfOAuthLogin.stop();
-    await this.runtimeBroker.shutdown();
+    await Promise.allSettled([
+      this.activeQuotaSweepPromise ?? Promise.resolve(),
+      this.runtimeBroker.shutdown(),
+    ]);
   }
 }

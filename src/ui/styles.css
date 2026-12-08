@@ -9839,6 +9839,139 @@ textarea.input:focus {
   box-shadow: none;
 }
 
+/* Automatic Quota Failover Card & Home Strip (v1.6.0 TECO Style) */
+.teco-failover-banner {
+  width: 100%;
+  max-width: 680px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--fg-primary) 34%, var(--border-primary));
+  background: var(--bg-surface);
+  animation: teBannerIn 220ms var(--tm-ease) both;
+}
+
+.teco-failover-banner-lead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  color: var(--fg-primary);
+}
+
+.teco-failover-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 13px 14px;
+}
+
+.teco-failover-card.is-low {
+  border-color: color-mix(in srgb, var(--fg-primary) 48%, var(--border-primary));
+}
+
+.teco-failover-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.teco-failover-title-wrap {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.teco-failover-head-ctrl {
+  flex-shrink: 0;
+}
+
+.teco-failover-head-ctrl .v6-switch-row {
+  padding: 4px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
+  gap: 8px;
+}
+
+.teco-failover-target-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-secondary);
+}
+
+.teco-failover-target-info {
+  min-width: 0;
+  flex: 1 1 210px;
+}
+
+.teco-failover-mini-kicker {
+  display: block;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--fg-tertiary);
+}
+
+.teco-failover-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.teco-failover-config {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding-top: 11px;
+  border-top: 1px solid var(--border-secondary);
+  animation: teSectionEnter 180ms var(--tm-ease) both;
+}
+
+.teco-failover-cfg-block {
+  min-width: 0;
+}
+
+.teco-failover-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.teco-failover-history {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-primary);
+  border-radius: 11px;
+  background: var(--bg-secondary);
+  overflow: hidden;
+  animation: teSectionEnter 180ms var(--tm-ease) both;
+}
+
+.teco-failover-hist-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.teco-failover-hist-row:last-child {
+  border-bottom: none;
+}
+
 
 
 

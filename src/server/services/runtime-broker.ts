@@ -15,6 +15,20 @@ import type {
   RuntimeIsolationDriver,
   RuntimeWorkerIdentity,
 } from '../../shared/types.js';
+
+interface AccountsSystemSnapshotLike {
+  activeAccountId: string | null;
+  accounts: AccountProfile[];
+  activeSession?: {
+    lsConnected?: boolean;
+    hasValidAuth?: boolean | null;
+    expiredDetected?: boolean;
+    email?: string | null;
+    userTierName?: string | null;
+    planName?: string | null;
+    error?: string | null;
+  };
+}
 import type { AntigravityApiClient } from '../antigravity-api.js';
 import type { AntigravityPaths } from '../paths.js';
 import { readJsonFile, sanitizeSlug, writeJsonAtomic } from '../paths.js';
@@ -802,6 +816,109 @@ export class RuntimeBroker {
     );
     const evaluated = this.applyTruthfulEligibility([local, ...list], state.activeRuntimeId);
     return evaluated.find((r) => r.runtimeId === rt.runtimeId) ?? rt;
+  }
+
+  async getFastCachedSnapshot(
+    accountsSnap?: AccountsSystemSnapshotLike,
+  ): Promise<RuntimeBrokerSnapshot> {
+    const paths = await this.getPathsFn();
+    const [state, list, reg] = await Promise.all([
+      this.readRouterState(paths),
+      this.readPersistedRuntimes(paths),
+      readAccountsRegistry(paths),
+    ]);
+    const activeId = accountsSnap?.activeAccountId ?? reg.activeAccountId;
+    const activeProfile =
+      (accountsSnap?.accounts ?? reg.accounts).find((a) => a.id === activeId) ?? null;
+    const sess = accountsSnap?.activeSession;
+    const now = new Date().toISOString();
+    const local: RuntimeDescriptor = {
+      runtimeId: LOCAL_PRIMARY_RUNTIME_ID,
+      accountId: activeId ?? 'local-primary',
+      alias: activeProfile?.alias || sess?.email || '로컬 기본 Antigravity',
+      driver: 'local-host-oauth',
+      authCategory: 'google-oauth',
+      authMethod: activeProfile?.authMethod ?? 'oauth-personal',
+      status: sess?.expiredDetected
+        ? 'auth_expired'
+        : sess?.hasValidAuth === false
+          ? 'unauthenticated'
+          : 'online',
+      supportsAutoSwitch: sess ? Boolean(sess.hasValidAuth) : true,
+      autoSwitchReason: '기본 로컬 런타임',
+      independenceLevel: 'storage-only-shared-auth',
+      isPrimaryLocal: true,
+      isActive: state.activeRuntimeId === LOCAL_PRIMARY_RUNTIME_ID,
+      osUser: os.userInfo().username,
+      hostname: os.hostname(),
+      platform: os.platform(),
+      workerId: `local-${os.hostname()}-${os.userInfo().username}`.toLowerCase(),
+      peerUrl: null,
+      tokenPreview: null,
+      envVarRef: null,
+      adcCredentialsPath: null,
+      gcpProject: null,
+      gcpLocation: null,
+      geminiDir: paths.geminiDir,
+      appDataDir: paths.appDataDir,
+      verifiedEmail: sess?.email ?? activeProfile?.email ?? null,
+      expectedEmail: activeProfile?.email ?? null,
+      userTierName: sess?.userTierName ?? activeProfile?.userTierName ?? null,
+      planName: sess?.planName ?? activeProfile?.planName ?? null,
+      hasValidAuth: sess?.hasValidAuth ?? true,
+      authExpired: Boolean(sess?.expiredDetected),
+      lsConnected: sess?.lsConnected ?? this.api.isConfigured(),
+      acpConnected: true,
+      availableModels:
+        activeProfile?.availableModels?.length
+          ? activeProfile.availableModels
+          : this.cachedLocalModels,
+      quotaSnapshot: activeProfile?.quotaSnapshot ?? null,
+      runningConversationsCount: this.cachedRunningCount,
+      activeConversationsCount: Math.max(
+        this.cachedActiveCount,
+        Object.values(state.conversationBindings).filter(
+          (rid) => rid === LOCAL_PRIMARY_RUNTIME_ID,
+        ).length,
+      ),
+      pid: process.pid,
+      restartCount: 0,
+      autoRestartEnabled: false,
+      lastHeartbeatAt: now,
+      lastVerifiedAt: activeProfile?.lastVerifiedAt ?? now,
+      errorMessage: sess?.error ?? null,
+      createdAt: activeProfile?.createdAt ?? now,
+      updatedAt: now,
+    };
+
+    const runtimes = this.applyTruthfulEligibility(
+      [local, ...list],
+      state.activeRuntimeId,
+    );
+    const activeRt =
+      runtimes.find((r) => r.runtimeId === state.activeRuntimeId) ?? local;
+    return {
+      activeRuntimeId: activeRt.runtimeId,
+      activeAccountId: activeRt.accountId,
+      runtimes,
+      conversationBindings: state.conversationBindings,
+      lastSwitch: state.lastSwitch,
+      audit:
+        this.cachedAudit ?? {
+          checkedAt: now,
+          osEditionHost: `${os.type()} ${os.release()} (${os.arch()})`,
+          hostOsUser: `${os.userInfo().username}@${os.hostname()}`,
+          credentialManagerTarget: 'LegacyGeneric:target=gemini:antigravity',
+          cliVersion: null,
+          supportsInProcessMultiOAuth: false,
+          supportsStandaloneHeadlessLsOAuth: false,
+          standaloneHeadlessLsFinding: '',
+          supportsOsUserIsolation: true,
+          supportsVmPeerIsolation: true,
+          supportsApiKeyAndAdcIsolation: true,
+          policyNotes: [],
+        },
+    };
   }
 
   async getSnapshot(probeAll = false): Promise<RuntimeBrokerSnapshot> {

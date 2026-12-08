@@ -42,6 +42,7 @@ import type {
   IntegrationsData,
   OrchestrationData,
   ProjectsAndSettingsData,
+  QuotaFailoverSnapshot,
   SystemOverview,
   TabId,
   UsageMetricsData,
@@ -59,9 +60,11 @@ import {
   checkGatewayAuth,
   clearCachedBootstrap,
   createStandaloneBridge,
+  executeQuotaFailover,
   formatBytes,
   formatRelativeTime,
   getAllAccountsQuota,
+  getQuotaFailover,
   parseGatewaySyncInput,
   probeGatewayEndpoints,
   readCachedBootstrap,
@@ -725,9 +728,23 @@ function StandaloneAppShell() {
                 if (
                   ev.type === 'account.switched' ||
                   ev.type === 'account.logout' ||
+                  ev.type === 'account.quota_failover' ||
                   (ev.type.startsWith('worker.') && ev.type !== 'worker.reauth_required')
                 ) {
-                  showToast('info', `[실시간] ${ev.summary}`);
+                  const outcome =
+                    typeof ev.payload?.outcome === 'string'
+                      ? ev.payload.outcome
+                      : '';
+                  showToast(
+                    ev.type === 'account.quota_failover'
+                      ? outcome === 'switched'
+                        ? 'success'
+                        : outcome === 'failed'
+                          ? 'error'
+                          : 'info'
+                      : 'info',
+                    `[실시간] ${ev.summary}`,
+                  );
                 }
               }
             } catch {
@@ -1425,6 +1442,12 @@ function DashboardWorkspace({
     useState<AllAccountsQuotaSummary | null>(
       initialCachedBoot?.data.allAccountsQuota ?? null,
     );
+  const [quotaFailover, setQuotaFailover] =
+    useState<QuotaFailoverSnapshot | null>(
+      (initialCachedBoot?.data as { quotaFailover?: QuotaFailoverSnapshot } | undefined)
+        ?.quotaFailover ?? null,
+    );
+  const [failoverBusy, setFailoverBusy] = useState(false);
   const [quotaBadge, setQuotaBadge] = useState<AccountQuotaData | null>(
     initialCachedBoot?.data.quota ?? null,
   );
@@ -2076,6 +2099,18 @@ function DashboardWorkspace({
     [bridge, showToast],
   );
 
+  const loadQuotaFailover = useCallback(
+    async (refresh = false) => {
+      try {
+        const snap = await getQuotaFailover(bridge, refresh);
+        setQuotaFailover(snap);
+      } catch {
+        // Fallback rendered cleanly
+      }
+    },
+    [bridge],
+  );
+
   const loadConversations = useCallback(
     async (includeArchived = false, opts?: { silent?: boolean }) => {
       if (!opts?.silent) {
@@ -2100,6 +2135,47 @@ function DashboardWorkspace({
       }
     },
     [bridge, showToast],
+  );
+
+  const handleExecuteQuickFailover = useCallback(
+    async (targetKey?: string) => {
+      if (failoverBusy) return;
+      setFailoverBusy(true);
+      try {
+        const res = await executeQuotaFailover(bridge, {
+          trigger: 'manual_failover',
+          targetKey,
+          force: true,
+          reason: '홈 대시보드에서 여유 계정 전환 요청',
+        });
+        setQuotaFailover(res.snapshot);
+        showToast(
+          res.switched ? 'success' : res.ok ? 'info' : 'error',
+          res.message,
+        );
+        await Promise.allSettled([
+          loadAccounts(true),
+          loadAllAccountsQuota(false),
+          loadOverview({ silent: true }),
+          loadQuotaHeader(false),
+          loadConversations(false, { silent: true }),
+        ]);
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : String(err));
+      } finally {
+        setFailoverBusy(false);
+      }
+    },
+    [
+      bridge,
+      failoverBusy,
+      loadAccounts,
+      loadAllAccountsQuota,
+      loadConversations,
+      loadOverview,
+      loadQuotaHeader,
+      showToast,
+    ],
   );
 
   const loadCustomizations = useCallback(async (opts?: { silent?: boolean }) => {
@@ -2247,6 +2323,7 @@ function DashboardWorkspace({
         if (cancelled) return;
         void loadProjects();
         void loadAllAccountsQuota(false);
+        void loadQuotaFailover(false);
       }, 120);
     };
 
@@ -2274,6 +2351,7 @@ function DashboardWorkspace({
           allAccountsQuota: AllAccountsQuotaSummary;
           conversations: ConversationListResult;
           accounts: AccountsSystemSnapshot;
+          quotaFailover?: QuotaFailoverSnapshot;
         } | null>(bridge, '__gateway_bootstrap', { fast: true });
         if (cancelled) return;
         if (!boot || !boot.overview) {
@@ -2287,6 +2365,9 @@ function DashboardWorkspace({
         setQuotaBadge(boot.quota);
         setAllAccountsQuota(boot.allAccountsQuota);
         setAccountsData(boot.accounts);
+        if (boot.quotaFailover) {
+          setQuotaFailover(boot.quotaFailover);
+        }
         if (
           boot.conversations &&
           (boot.conversations.conversations.length > 0 ||
@@ -2302,12 +2383,18 @@ function DashboardWorkspace({
             quota: boot.quota,
             allAccountsQuota: boot.allAccountsQuota,
             accounts: boot.accounts,
+            quotaFailover: boot.quotaFailover,
           });
         }
         // Hydrate full live LS overview + conversations quietly without blocking initial render
         conversationsStarted = true;
         void loadOverview({ silent: true });
         void loadConversations(false);
+        if (!boot.quota?.available || boot.quota?.stale) {
+          void loadQuotaHeader(false);
+          void loadAllAccountsQuota(false);
+          void loadQuotaFailover(false);
+        }
       } catch {
         if (!cancelled) {
           hydrated = true;
@@ -2466,10 +2553,12 @@ function DashboardWorkspace({
       ) {
         void loadAccounts(false);
         void loadAllAccountsQuota(false);
+        void loadQuotaFailover(false);
         if (
           t === 'account.switched' ||
           t === 'account.logout' ||
           t === 'account.quota_updated' ||
+          t === 'account.quota_failover' ||
           t.startsWith('worker.') ||
           t.startsWith('runtime.')
         ) {
@@ -2535,9 +2624,11 @@ function DashboardWorkspace({
       if (!accountsData) {
         accountsSyncedAtRef.current = now;
         void loadAccounts(false);
+        void loadQuotaFailover(false);
       } else if (isStale) {
         accountsSyncedAtRef.current = now;
         void loadAccounts(true);
+        void loadQuotaFailover(false);
       }
     } else if (activeTab === 'customizations') {
       if (!customizationsData || isTabStale('customizations')) {
@@ -2562,6 +2653,7 @@ function DashboardWorkspace({
     } else if (activeTab === 'usage') {
       if (!usageData) void loadUsage(usageRange, false);
       if (!allAccountsQuota) void loadAllAccountsQuota(false);
+      if (!quotaFailover) void loadQuotaFailover(false);
     }
   }, [
     activeTab,
@@ -3258,6 +3350,9 @@ function DashboardWorkspace({
                 overview={overview}
                 quota={quotaBadge}
                 accounts={accountsData}
+                quotaFailover={quotaFailover}
+                failoverBusy={failoverBusy}
+                onExecuteFailover={(key) => void handleExecuteQuickFailover(key)}
                 conversations={conversationsData?.conversations}
                 localSessions={conversationsData?.localSessions}
                 loading={Boolean(loadingTab.overview)}
@@ -3347,12 +3442,15 @@ function DashboardWorkspace({
                 <AccountsTab
                   app={bridge}
                   snapshot={accountsData}
+                  quotaFailover={quotaFailover}
                   loading={Boolean(loadingTab.accounts)}
                   onRefreshSnapshot={(verify = true) => loadAccounts(verify)}
+                  onQuotaFailoverChange={setQuotaFailover}
                   onAfterAccountMutation={async () => {
                     await Promise.allSettled([
                       loadAccounts(true),
                       loadAllAccountsQuota(false),
+                      loadQuotaFailover(false),
                       loadOverview(),
                       loadQuotaHeader(false),
                       loadConversations(false),
@@ -3368,6 +3466,8 @@ function DashboardWorkspace({
                   data={usageData}
                   accounts={accountsData}
                   allAccountsQuota={allAccountsQuota}
+                  quotaFailover={quotaFailover}
+                  onQuotaFailoverChange={setQuotaFailover}
                   loadingAllAccountsQuota={Boolean(loadingTab.allQuota)}
                   refreshingAllAccounts={Boolean(loadingTab.refreshingAllQuota)}
                   range={usageRange}
@@ -3380,13 +3480,16 @@ function DashboardWorkspace({
                   onReload={() => {
                     void loadUsage(usageRange, false);
                     void loadAllAccountsQuota(false);
+                    void loadQuotaFailover(false);
                   }}
                   onRefreshQuota={() => {
                     void refreshQuotaOnly();
                     void loadAllAccountsQuota(true);
+                    void loadQuotaFailover(true);
                   }}
                   onRefreshAllAccounts={(force) => {
                     void loadAllAccountsQuota(force);
+                    void loadQuotaFailover(force);
                     if (force) void loadQuotaHeader(false);
                   }}
                   onRefreshAccounts={(verify = true) => loadAccounts(verify)}
@@ -3394,6 +3497,7 @@ function DashboardWorkspace({
                     await Promise.allSettled([
                       loadAccounts(true),
                       loadAllAccountsQuota(false),
+                      loadQuotaFailover(false),
                       loadOverview(),
                       loadQuotaHeader(false),
                       loadConversations(false),

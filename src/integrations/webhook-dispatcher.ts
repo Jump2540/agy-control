@@ -30,6 +30,7 @@ const EVENT_COLORS: Record<AgyEventType, number> = {
   'account.auth_state': 0x8b5cf6,
   'account.logout': 0xf59e0b,
   'account.quota_updated': 0x0ea5e9,
+  'account.quota_failover': 0xf59e0b,
   'account.browser_profile_updated': 0x3b82f6,
   'account.user_action_required': 0xf59e0b,
   'runtime.registered': 0x10b981,

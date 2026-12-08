@@ -66,7 +66,7 @@ export function createAgyControlServer(options?: {
   const server = new McpServer(
     {
       name: 'agy-control',
-      version: '1.5.22',
+      version: '1.6.0',
     },
     {
       capabilities: {
@@ -327,6 +327,93 @@ export function createAgyControlServer(options?: {
         });
         const text = `All accounts quota: ${data.fetchedAccountsCount}/${data.totalAccounts} fetched (${data.liveAccountsCount} live). Best=${data.bestAccountKey ?? 'none'}`;
         return jsonResult(text, data);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_get_quota_failover',
+    {
+      title: 'Get Auto Quota Failover State',
+      description:
+        'Return automatic account quota failover policy, best recommended spare account/runtime, threshold state, and switch history.',
+      inputSchema: z.object({
+        refresh: z.boolean().optional(),
+      }),
+      _meta: { ui: { visibility: ['model', 'app'] } },
+    },
+    async (args) => {
+      try {
+        const snap = await engine.getQuotaFailoverSnapshot({
+          evaluate: true,
+          refresh: Boolean(args?.refresh),
+        });
+        return jsonResult(
+          `Quota failover (${snap.policy.enabled ? 'ON' : 'OFF'}, threshold=${snap.policy.thresholdPercent}%): ${snap.statusNote}`,
+          snap,
+        );
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_update_quota_failover_policy',
+    {
+      title: 'Update Auto Quota Failover Policy',
+      description:
+        'Configure automatic account switching thresholds, metric preference, cooldown, quota-error retry, and Chrome fallback mode.',
+      inputSchema: z.object({
+        enabled: z.boolean().optional(),
+        thresholdPercent: z.number().int().min(1).max(50).optional(),
+        hysteresisMarginPercent: z.number().int().min(0).max(50).optional(),
+        preferMetric: z.enum(['min_both', 'five_hour', 'weekly']).optional(),
+        cooldownSeconds: z.number().int().min(10).max(3600).optional(),
+        switchOnQuotaError: z.boolean().optional(),
+        retryFailedMessageAfterSwitch: z.boolean().optional(),
+        chromeFallbackMode: z.enum(['notify', 'launch_chrome', 'off']).optional(),
+        autoWakeStoppedWorkers: z.boolean().optional(),
+      }),
+      _meta: { ui: { visibility: ['model', 'app'] } },
+    },
+    async (args) => {
+      try {
+        const snap = await engine.updateQuotaFailoverPolicy(args ?? {});
+        return jsonResult(
+          `Updated failover policy: enabled=${snap.policy.enabled}, threshold=${snap.policy.thresholdPercent}%, metric=${snap.policy.preferMetric}`,
+          snap,
+        );
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_execute_quota_failover',
+    {
+      title: 'Execute Quota Failover Switch',
+      description:
+        'Switch to the highest-quota spare account or isolated runtime immediately or upon quota shortage.',
+      inputSchema: z.object({
+        targetKey: z.string().optional(),
+        force: z.boolean().optional(),
+        reason: z.string().optional(),
+      }),
+      _meta: { ui: { visibility: ['model', 'app'] } },
+    },
+    async (args) => {
+      try {
+        const res = await engine.executeQuotaFailover({
+          trigger: 'manual_failover',
+          targetKey: args?.targetKey,
+          force: args?.force ?? true,
+          reason: args?.reason,
+        });
+        return jsonResult(res.message, res);
       } catch (err) {
         return errorResult(err);
       }

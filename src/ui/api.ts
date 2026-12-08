@@ -10,6 +10,10 @@ import type {
   BrowserOAuthCapabilityReport,
   BrowserProfileRecord,
   InstalledBrowserBinary,
+  QuotaFailoverExecuteResult,
+  QuotaFailoverPolicy,
+  QuotaFailoverSnapshot,
+  QuotaFailoverTrigger,
 } from '../shared/types.js';
 
 export interface FilePreviewPayload {
@@ -99,6 +103,7 @@ const SLOW_TOOLS = new Set([
   'confirm_account_switch',
   'scan_browser_profiles',
   'send_conversation_message',
+  'app_execute_quota_failover',
 ]);
 
 const ALWAYS_RETRYABLE_READ_TOOLS = new Set([
@@ -115,6 +120,7 @@ const ALWAYS_RETRYABLE_READ_TOOLS = new Set([
   'get_orchestration_data',
   'app_get_integrations',
   'app_list_runtimes',
+  'app_get_quota_failover',
 ]);
 
 function isRetryableReadTool(
@@ -126,6 +132,7 @@ function isRetryableReadTool(
   }
   if (name === 'get_account_quota') return !args.forceRefresh;
   if (name === 'get_all_accounts_quota') return !args.refresh;
+  if (name === 'app_get_quota_failover') return !args.refresh;
   if (name === 'get_usage_metrics') return !args.refreshQuota;
   return false;
 }
@@ -138,6 +145,7 @@ function resolveToolTimeoutMs(
     SLOW_TOOLS.has(name) ||
     (name === 'get_account_quota' && Boolean(args.forceRefresh)) ||
     (name === 'get_all_accounts_quota' && Boolean(args.refresh)) ||
+    (name === 'app_get_quota_failover' && Boolean(args.refresh)) ||
     (name === 'get_accounts_status' && Boolean(args.verifyLive))
   ) {
     return SLOW_OPERATION_TIMEOUT_MS;
@@ -1163,6 +1171,42 @@ export async function getAllAccountsQuota(
   return callTool<AllAccountsQuotaSummary>(app, 'app_get_all_accounts_quota', {
     refresh,
   });
+}
+
+export async function getQuotaFailover(
+  app: AppOrBridge,
+  refresh = false,
+): Promise<QuotaFailoverSnapshot> {
+  return callTool<QuotaFailoverSnapshot>(app, 'app_get_quota_failover', {
+    refresh,
+  });
+}
+
+export async function updateQuotaFailoverPolicy(
+  app: AppOrBridge,
+  patch: Partial<QuotaFailoverPolicy>,
+): Promise<QuotaFailoverSnapshot> {
+  return callTool<QuotaFailoverSnapshot>(
+    app,
+    'app_update_quota_failover_policy',
+    patch as Record<string, unknown>,
+  );
+}
+
+export async function executeQuotaFailover(
+  app: AppOrBridge,
+  options: {
+    trigger?: QuotaFailoverTrigger;
+    targetKey?: string;
+    force?: boolean;
+    reason?: string;
+  } = {},
+): Promise<QuotaFailoverExecuteResult> {
+  return callTool<QuotaFailoverExecuteResult>(
+    app,
+    'app_execute_quota_failover',
+    options as Record<string, unknown>,
+  );
 }
 
 function encodeBase64UrlUtf8(text: string): string {

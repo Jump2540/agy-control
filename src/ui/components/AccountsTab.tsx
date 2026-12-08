@@ -20,6 +20,7 @@ import {
 import type {
   AccountProfile,
   AccountsSystemSnapshot,
+  QuotaFailoverSnapshot,
 } from '../../shared/types.js';
 import {
   type AppOrBridge,
@@ -33,6 +34,7 @@ import {
   updateAccountAlias,
 } from '../api.js';
 import { ChromeSwitchBanner, useChromeSwitch } from './ChromeSwitchBanner.js';
+import { QuotaFailoverCard } from './QuotaFailoverCard.js';
 import {
   AccountAvatar,
   IndexBadge,
@@ -56,15 +58,19 @@ function findPrimaryBucketPct(acc: AccountProfile, windowKey: '5h' | 'weekly') {
 export function AccountsTab({
   app,
   snapshot,
+  quotaFailover,
   loading,
   onRefreshSnapshot,
+  onQuotaFailoverChange,
   onAfterAccountMutation,
   onToast,
 }: {
   app: AppOrBridge;
   snapshot: AccountsSystemSnapshot | null;
+  quotaFailover?: QuotaFailoverSnapshot | null;
   loading: boolean;
   onRefreshSnapshot: (verifyLive?: boolean) => Promise<void> | void;
+  onQuotaFailoverChange?: (next: QuotaFailoverSnapshot) => void;
   onAfterAccountMutation: () => Promise<void> | void;
   onToast: (kind: 'info' | 'success' | 'error', msg: string) => void;
 }) {
@@ -409,6 +415,16 @@ export function AccountsTab({
         onAfterAccountMutation={onAfterAccountMutation}
         onToast={onToast}
       />
+
+      {quotaFailover && onQuotaFailoverChange && (
+        <QuotaFailoverCard
+          app={app}
+          snapshot={quotaFailover}
+          onSnapshotChange={onQuotaFailoverChange}
+          onAfterFailover={onAfterAccountMutation}
+          onToast={onToast}
+        />
+      )}
 
       {/* Unified Account Switch + Quota Cards */}
       <div>

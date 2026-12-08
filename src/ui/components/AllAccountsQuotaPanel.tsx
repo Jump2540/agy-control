@@ -21,9 +21,11 @@ import type {
   AccountQuotaSummaryItem,
   AccountsSystemSnapshot,
   AllAccountsQuotaSummary,
+  QuotaFailoverSnapshot,
 } from '../../shared/types.js';
 import { type AppOrBridge, formatRelativeTime } from '../api.js';
 import { ChromeSwitchBanner, useChromeSwitch } from './ChromeSwitchBanner.js';
+import { QuotaFailoverCard } from './QuotaFailoverCard.js';
 import {
   AccountAvatar,
   IndexBadge,
@@ -85,6 +87,8 @@ export function AllAccountsQuotaPanel({
   app,
   summary,
   accountsSnapshot,
+  quotaFailover,
+  onQuotaFailoverChange,
   loading,
   refreshing,
   onRefresh,
@@ -95,6 +99,8 @@ export function AllAccountsQuotaPanel({
   app: AppOrBridge;
   summary: AllAccountsQuotaSummary | null;
   accountsSnapshot?: AccountsSystemSnapshot | null;
+  quotaFailover?: QuotaFailoverSnapshot | null;
+  onQuotaFailoverChange?: (next: QuotaFailoverSnapshot) => void;
   loading: boolean;
   refreshing: boolean;
   onRefresh: (force: boolean) => void;
@@ -313,6 +319,16 @@ export function AllAccountsQuotaPanel({
         </div>
       </div>
 
+      {quotaFailover && onQuotaFailoverChange && onToast && (
+        <QuotaFailoverCard
+          app={app}
+          snapshot={quotaFailover}
+          onSnapshotChange={onQuotaFailoverChange}
+          onAfterFailover={noopMutation}
+          onToast={onToast}
+        />
+      )}
+
       {/* Unified Controls Toolbar */}
       <div className="card" style={{ padding: '11px 13px' }}>
         <div className="all-quota-toolbar">
@@ -466,6 +482,12 @@ export function AllAccountsQuotaPanel({
                               <Crown size={10} /> 여유 1위
                             </span>
                           )}
+                          {quotaFailover?.recommendedTarget?.key === item.key &&
+                            !item.isActive && (
+                              <span className="pill pill-success">
+                                다음 자동 전환
+                              </span>
+                            )}
                         </div>
                         <div
                           className="muted mono line-clamp-1"

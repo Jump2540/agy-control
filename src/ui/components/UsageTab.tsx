@@ -20,6 +20,7 @@ import {
 import type {
   AccountsSystemSnapshot,
   AllAccountsQuotaSummary,
+  QuotaFailoverSnapshot,
   UsageMetricsData,
   UsageRange,
 } from '../../shared/types.js';
@@ -44,6 +45,8 @@ export function UsageTab({
   data,
   accounts,
   allAccountsQuota,
+  quotaFailover,
+  onQuotaFailoverChange,
   loadingAllAccountsQuota,
   refreshingAllAccounts,
   range,
@@ -61,6 +64,8 @@ export function UsageTab({
   data: UsageMetricsData | null;
   accounts?: AccountsSystemSnapshot | null;
   allAccountsQuota?: AllAccountsQuotaSummary | null;
+  quotaFailover?: QuotaFailoverSnapshot | null;
+  onQuotaFailoverChange?: (next: QuotaFailoverSnapshot) => void;
   loadingAllAccountsQuota?: boolean;
   refreshingAllAccounts?: boolean;
   range: UsageRange;
@@ -139,6 +144,8 @@ export function UsageTab({
             app={app}
             summary={allAccountsQuota ?? null}
             accountsSnapshot={accounts}
+            quotaFailover={quotaFailover}
+            onQuotaFailoverChange={onQuotaFailoverChange}
             loading={Boolean(loadingAllAccountsQuota)}
             refreshing={Boolean(refreshingAllAccounts)}
             onRefresh={(force) => onRefreshAllAccounts?.(force)}

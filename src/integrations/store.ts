@@ -36,6 +36,7 @@ export const ALL_EVENT_TYPES: AgyEventType[] = [
   'account.auth_state',
   'account.logout',
   'account.quota_updated',
+  'account.quota_failover',
   'runtime.registered',
   'runtime.switched',
   'runtime.status',

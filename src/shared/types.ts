@@ -307,6 +307,7 @@ export interface SendConversationMessageResult {
   mode?: 'agentapi' | 'agentapi_as_user' | 'continued_conversation';
   newConversationId?: string;
   crossProjectBlocked?: boolean;
+  failoverSwitchedTo?: string | null;
   error?: string;
 }
 
@@ -513,6 +514,7 @@ export type AgyEventType =
   | 'account.auth_state'
   | 'account.logout'
   | 'account.quota_updated'
+  | 'account.quota_failover'
   | 'account.browser_profile_updated'
   | 'account.user_action_required'
   | 'runtime.registered'
@@ -1330,6 +1332,101 @@ export interface AllAccountsQuotaSummary {
   accounts: AccountQuotaSummaryItem[];
 }
 
+export type QuotaFailoverMetric = 'min_both' | 'five_hour' | 'weekly';
+
+export type QuotaFailoverChromeFallbackMode = 'notify' | 'launch_chrome' | 'off';
+
+export type QuotaFailoverTrigger =
+  | 'threshold_low'
+  | 'api_quota_error'
+  | 'manual_failover';
+
+export type QuotaFailoverMode =
+  | 'runtime_auto'
+  | 'isolated_env'
+  | 'chrome_handoff'
+  | 'notify_recommendation';
+
+export type QuotaFailoverOutcome =
+  | 'switched'
+  | 'pending_user_action'
+  | 'recommended'
+  | 'skipped'
+  | 'failed';
+
+export interface QuotaFailoverPolicy {
+  enabled: boolean;
+  thresholdPercent: number;
+  hysteresisMarginPercent: number;
+  preferMetric: QuotaFailoverMetric;
+  cooldownSeconds: number;
+  switchOnQuotaError: boolean;
+  retryFailedMessageAfterSwitch: boolean;
+  chromeFallbackMode: QuotaFailoverChromeFallbackMode;
+  autoWakeStoppedWorkers: boolean;
+}
+
+export interface QuotaFailoverCandidate {
+  key: string;
+  accountId: string | null;
+  runtimeId: string | null;
+  browserProfileId: string | null;
+  alias: string;
+  email: string | null;
+  fiveHourRemainingPercent: number | null;
+  weeklyRemainingPercent: number | null;
+  effectiveRemainingPercent: number | null;
+  supportsAutoSwitch: boolean;
+  switchMechanism: 'runtime_auto' | 'isolated_env' | 'chrome_handoff';
+  reason: string;
+}
+
+export interface QuotaFailoverHistoryEntry {
+  id: string;
+  timestamp: string;
+  trigger: QuotaFailoverTrigger;
+  reason: string;
+  fromAccountId: string | null;
+  fromRuntimeId: string | null;
+  fromEmail: string | null;
+  fromRemainingPercent: number | null;
+  toAccountId: string | null;
+  toRuntimeId: string | null;
+  toEmail: string | null;
+  toRemainingPercent: number | null;
+  mode: QuotaFailoverMode;
+  outcome: QuotaFailoverOutcome;
+  retriedPrompt?: boolean;
+  error?: string | null;
+}
+
+export interface QuotaFailoverSnapshot {
+  policy: QuotaFailoverPolicy;
+  lastEvaluatedAt: string | null;
+  lastSwitchAt: string | null;
+  cooldownRemainingSec: number;
+  activeAccountId: string | null;
+  activeRuntimeId: string | null;
+  activeEmail: string | null;
+  activeRemainingPercent: number | null;
+  isBelowThreshold: boolean;
+  recommendedTarget: QuotaFailoverCandidate | null;
+  eligibleAutoTargetsCount: number;
+  chromeCandidatesCount: number;
+  statusNote: string;
+  history: QuotaFailoverHistoryEntry[];
+}
+
+export interface QuotaFailoverExecuteResult {
+  ok: boolean;
+  switched: boolean;
+  actionTaken: QuotaFailoverOutcome;
+  mode: QuotaFailoverMode;
+  message: string;
+  event: QuotaFailoverHistoryEntry | null;
+  snapshot: QuotaFailoverSnapshot;
+}
+
 export interface GatewayBootstrapData {
   timestamp: string;
   overview: SystemOverview;
@@ -1338,4 +1435,5 @@ export interface GatewayBootstrapData {
   allAccountsQuota: AllAccountsQuotaSummary;
   conversations: ConversationListResult;
   accounts: AccountsSystemSnapshot;
+  quotaFailover?: QuotaFailoverSnapshot;
 }

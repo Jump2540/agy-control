@@ -33,6 +33,10 @@ export const AVAILABLE_COMMANDS = [
     description: '현재 활성 계정 및 저장된 프로필·브라우저 연동·전환 상태(FSM) 요약 조회',
   },
   {
+    command: 'failover [switch]',
+    description: '토큰 부족 시 자동 계정 전환 정책·후보 상태 조회 및 즉시 여유 계정 전환 실행',
+  },
+  {
     command: 'browser-profiles',
     description: '감지된 Chrome/Edge 프로필, OS 기본 브라우저, OAuth 자동화 조건 조회',
   },
@@ -749,6 +753,73 @@ export async function executeCommand(
       fields,
       discordEmbed: makeEmbed('브라우저 프로필 연동 & OAuth 조사 결과', summary, 0x10b981, fields),
       data: scan,
+    };
+  }
+
+  if (cmd === 'failover' || cmd === 'autoswitch' || cmd === 'auto-failover') {
+    if (rest.toLowerCase() === 'switch' || rest.toLowerCase() === 'now') {
+      const exec = await engine.executeQuotaFailover({
+        trigger: 'manual_failover',
+        force: true,
+        reason: '원격 커맨드 요청',
+      });
+      return {
+        ok: exec.ok,
+        command: 'failover',
+        title: '자동 계정 전환 실행',
+        summary: exec.message,
+        fields: [
+          { name: '모드', value: exec.mode, inline: true },
+          { name: '결과', value: exec.actionTaken, inline: true },
+          {
+            name: '대상 계정',
+            value:
+              exec.event?.toEmail ??
+              exec.snapshot.recommendedTarget?.email ??
+              exec.snapshot.recommendedTarget?.alias ??
+              '-',
+            inline: true,
+          },
+        ],
+        discordEmbed: makeEmbed(
+          '자동 계정 전환 실행',
+          exec.message,
+          exec.switched ? 0x10b981 : 0xf59e0b,
+          [],
+        ),
+        data: exec,
+      };
+    }
+    const snap = await engine.getQuotaFailoverSnapshot({ evaluate: true, refresh: false });
+    const fields: CommandField[] = [
+      { name: '자동 전환', value: snap.policy.enabled ? '활성 (ON)' : '꺼짐 (OFF)', inline: true },
+      { name: '임계치', value: `${snap.policy.thresholdPercent}% 이하`, inline: true },
+      {
+        name: '현재 활성',
+        value: `${snap.activeEmail ?? snap.activeRuntimeId ?? '미확인'} (${snap.activeRemainingPercent ?? '--'}%)`,
+        inline: true,
+      },
+      {
+        name: '추천 대상',
+        value: snap.recommendedTarget
+          ? `${snap.recommendedTarget.alias} (${snap.recommendedTarget.effectiveRemainingPercent ?? '--'}% · ${snap.recommendedTarget.switchMechanism})`
+          : '없음',
+        inline: false,
+      },
+    ];
+    return {
+      ok: true,
+      command: 'failover',
+      title: '할당량 부족 자동 전환 상태',
+      summary: snap.statusNote,
+      fields,
+      discordEmbed: makeEmbed(
+        '할당량 부족 자동 전환 상태',
+        snap.statusNote,
+        snap.isBelowThreshold ? 0xf59e0b : 0x10b981,
+        fields,
+      ),
+      data: snap,
     };
   }
 

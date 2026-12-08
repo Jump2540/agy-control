@@ -417,6 +417,8 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
     'app_sync_worker_version',
     'app_update_worker_config',
     'app_remove_worker',
+    'app_update_quota_failover_policy',
+    'app_execute_quota_failover',
   ]);
 
   app.post(
@@ -761,6 +763,49 @@ export async function startGatewayServer(options: GatewayOptions = {}) {
           operation: 'logout',
           confirmed: req.body?.confirmed === true,
           ignoreConflicts: req.body?.ignoreConflicts === true,
+        }),
+      );
+    }),
+  );
+
+  app.get(
+    '/api/v1/accounts/failover',
+    wrap(async (req, res) => {
+      const refresh = req.query.refresh === 'true';
+      const evaluate = req.query.evaluate !== 'false';
+      res.json(await engine.getQuotaFailoverSnapshot({ evaluate, refresh }));
+    }),
+  );
+
+  app.patch(
+    '/api/v1/accounts/failover/policy',
+    requireCoordinator,
+    wrap(async (req, res) => {
+      const patch =
+        req.body && typeof req.body === 'object' ? req.body : {};
+      res.json(await engine.updateQuotaFailoverPolicy(patch));
+    }),
+  );
+
+  app.post(
+    '/api/v1/accounts/failover/execute',
+    requireCoordinator,
+    wrap(async (req, res) => {
+      res.json(
+        await engine.executeQuotaFailover({
+          trigger:
+            req.body?.trigger === 'threshold_low' ||
+            req.body?.trigger === 'api_quota_error' ||
+            req.body?.trigger === 'manual_failover'
+              ? req.body.trigger
+              : 'manual_failover',
+          targetKey:
+            typeof req.body?.targetKey === 'string'
+              ? req.body.targetKey
+              : undefined,
+          force: req.body?.force !== false,
+          reason:
+            typeof req.body?.reason === 'string' ? req.body.reason : undefined,
         }),
       );
     }),

@@ -495,6 +495,27 @@ export function mapSseEventToNotification(
     };
   }
 
+  if (ev.type === 'account.quota_failover') {
+    if (!prefs.accountAlerts) return null;
+    const outcome = typeof payload.outcome === 'string' ? payload.outcome : '';
+    const title =
+      outcome === 'switched'
+        ? '토큰 부족 · 계정 자동 전환 완료'
+        : outcome === 'pending_user_action'
+          ? '토큰 부족 · Chrome 확인 필요'
+          : outcome === 'failed'
+            ? '자동 계정 전환 실패'
+            : '할당량 부족 · 여유 계정 전환 가능';
+    return {
+      id: ev.id || `qfo-${Date.now()}`,
+      kind: 'alert',
+      title,
+      body: ev.summary || '계정 할당량 부족으로 다른 계정 전환 이벤트가 발생했습니다.',
+      timestamp: ev.timestamp || new Date().toISOString(),
+      tab: outcome === 'switched' ? 'usage' : 'accounts',
+    };
+  }
+
   return null;
 }
 

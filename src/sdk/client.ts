@@ -24,6 +24,10 @@ import type {
   ManagedWorkerRecord,
   OrchestrationData,
   ProjectsAndSettingsData,
+  QuotaFailoverExecuteResult,
+  QuotaFailoverPolicy,
+  QuotaFailoverSnapshot,
+  QuotaFailoverTrigger,
   RuntimeBrokerSnapshot,
   RuntimeDescriptor,
   RuntimeIsolationDriver,
@@ -296,6 +300,33 @@ export class AgyControlClient {
 
   verifyAccountSession(refreshUsage = true): Promise<AccountsSystemSnapshot> {
     return this.request('POST', '/api/v1/accounts/verify', { refreshUsage });
+  }
+
+  getQuotaFailoverSnapshot(
+    options: { evaluate?: boolean; refresh?: boolean } = {},
+  ): Promise<QuotaFailoverSnapshot> {
+    const sp = new URLSearchParams();
+    if (options.refresh) sp.set('refresh', 'true');
+    if (options.evaluate === false) sp.set('evaluate', 'false');
+    const qs = sp.toString();
+    return this.request('GET', `/api/v1/accounts/failover${qs ? `?${qs}` : ''}`);
+  }
+
+  updateQuotaFailoverPolicy(
+    patch: Partial<QuotaFailoverPolicy>,
+  ): Promise<QuotaFailoverSnapshot> {
+    return this.request('PATCH', '/api/v1/accounts/failover/policy', patch);
+  }
+
+  executeQuotaFailover(
+    options: {
+      trigger?: QuotaFailoverTrigger;
+      targetKey?: string;
+      force?: boolean;
+      reason?: string;
+    } = {},
+  ): Promise<QuotaFailoverExecuteResult> {
+    return this.request('POST', '/api/v1/accounts/failover/execute', options);
   }
 
   addAccountProfile(input: {

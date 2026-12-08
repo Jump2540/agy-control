@@ -283,6 +283,7 @@ export async function getAccountQuota(
   options: {
     forceRefresh?: boolean;
     cacheTtlMs?: number;
+    cacheOnly?: boolean;
     runCliUsage?: (binPath: string) => Promise<string>;
   } = {},
 ): Promise<AccountQuotaData> {
@@ -309,6 +310,50 @@ export async function getAccountQuota(
         planTier: statusLine?.planTier ?? cached.planTier ?? null,
       };
     }
+  }
+
+  if (options.cacheOnly && !forceRefresh) {
+    if (cached?.available) {
+      return {
+        ...cached,
+        source: 'cache',
+        stale: true,
+        cliInstalled: Boolean(cliPath),
+        cliPath,
+        planTier: statusLine?.planTier ?? cached.planTier ?? null,
+      };
+    }
+    if (statusLine && statusLine.buckets.length > 0) {
+      return {
+        available: true,
+        source: 'statusline',
+        cliInstalled: Boolean(cliPath),
+        cliPath,
+        fetchedAt: statusLine.updatedAt,
+        stale: true,
+        planTier: statusLine.planTier,
+        description: null,
+        groups: [
+          {
+            name: 'CLI StatusLine Quota',
+            description: 'Antigravity CLI statusLine snapshot',
+            buckets: statusLine.buckets,
+          },
+        ],
+      };
+    }
+    return {
+      available: false,
+      source: cliPath ? 'cache' : 'none',
+      cliInstalled: Boolean(cliPath),
+      cliPath,
+      fetchedAt: null,
+      stale: true,
+      groups: [],
+      error: cliPath
+        ? undefined
+        : 'Antigravity CLI (agy)가 설치되어 있지 않아 남은 할당량을 조회할 수 없습니다.',
+    };
   }
 
   if (!cliPath) {

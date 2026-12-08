@@ -24,6 +24,7 @@ import type {
   ConversationItem,
   ConversationLiveTask,
   LocalSessionSummary,
+  QuotaFailoverSnapshot,
   SystemOverview,
   TabId,
 } from '../../shared/types.js';
@@ -46,6 +47,9 @@ export function OverviewTab({
   overview,
   quota,
   accounts,
+  quotaFailover,
+  failoverBusy,
+  onExecuteFailover,
   conversations,
   localSessions,
   loading,
@@ -65,6 +69,9 @@ export function OverviewTab({
   overview: SystemOverview | null;
   quota?: AccountQuotaData | null;
   accounts?: AccountsSystemSnapshot | null;
+  quotaFailover?: QuotaFailoverSnapshot | null;
+  failoverBusy?: boolean;
+  onExecuteFailover?: (targetKey?: string) => void;
   conversations?: ConversationItem[];
   localSessions?: LocalSessionSummary[];
   loading: boolean;
@@ -198,7 +205,7 @@ export function OverviewTab({
       ? `실시간 진행률 · ${activeLiveDone}/${activeLiveSteps.length} 단계`
       : '실행 상태 · LIVE'
     : heroPrimaryBucket
-      ? `${formatQuotaWindowLabel(heroPrimaryBucket)} 한도 · ${formatQuotaCountdown(heroPrimaryBucket.resetTime)}`
+      ? `${formatQuotaWindowLabel(heroPrimaryBucket)} · ${formatQuotaCountdown(heroPrimaryBucket.resetTime)}`
       : '활성 대화 · 워크스페이스';
   const heroMetricValue = activeTaskConv
     ? activeLivePct !== null
@@ -352,6 +359,44 @@ export function OverviewTab({
                   </button>
                 )}
               </div>
+            </div>
+          )}
+
+        {/* Quota Failover Action Alert Strip (when active quota is below threshold and spare target exists) */}
+        {quotaFailover?.policy.enabled &&
+          quotaFailover.isBelowThreshold &&
+          quotaFailover.recommendedTarget && (
+            <div className="teco-failover-banner" role="status">
+              <div className="teco-failover-banner-lead">
+                <ArrowRightLeft size={14} style={{ flexShrink: 0 }} />
+                <span className="nav-title-ellipsis" style={{ fontSize: 12.5 }}>
+                  잔여 토큰 {quotaFailover.activeRemainingPercent ?? '--'}% ·{' '}
+                  <strong>{quotaFailover.recommendedTarget.alias}</strong>
+                  {quotaFailover.recommendedTarget.effectiveRemainingPercent !== null
+                    ? ` (${quotaFailover.recommendedTarget.effectiveRemainingPercent}%)`
+                    : ''}
+                  로 전환 가능
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={Boolean(failoverBusy)}
+                onClick={() =>
+                  onExecuteFailover
+                    ? onExecuteFailover(quotaFailover.recommendedTarget?.key)
+                    : onNavigate('accounts')
+                }
+              >
+                {failoverBusy ? (
+                  <Loader2 size={12} className="spin" />
+                ) : (
+                  <ArrowRightLeft size={12} />
+                )}
+                {quotaFailover.recommendedTarget.supportsAutoSwitch
+                  ? '자동 전환'
+                  : '계정 전환'}
+              </button>
             </div>
           )}
 
