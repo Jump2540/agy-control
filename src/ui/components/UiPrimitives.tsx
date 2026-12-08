@@ -83,10 +83,12 @@ export function Toast({
   onClose: () => void;
 }) {
   const [dragX, setDragX] = React.useState(0);
+  const [dragging, setDragging] = React.useState(false);
   const startXRef = React.useRef<number | null>(null);
 
   useEffect(() => {
     setDragX(0);
+    setDragging(false);
     startXRef.current = null;
   }, [toast?.id]);
 
@@ -103,15 +105,19 @@ export function Toast({
       className={`toast-banner ${toast.kind}`}
       role={toast.kind === 'error' ? 'alert' : 'status'}
       style={
-        dragX !== 0
+        dragX !== 0 || dragging
           ? {
               transform: `translate3d(${dragX}px, 0, 0)`,
               opacity: Math.max(0.25, 1 - Math.abs(dragX) / 140),
+              transition: dragging ? 'none' : undefined,
             }
           : undefined
       }
       onTouchStart={(e) => {
-        if (e.touches.length === 1) startXRef.current = e.touches[0].clientX;
+        if (e.touches.length === 1) {
+          startXRef.current = e.touches[0].clientX;
+          setDragging(true);
+        }
       }}
       onTouchMove={(e) => {
         if (startXRef.current !== null && e.touches.length === 1) {
@@ -119,12 +125,18 @@ export function Toast({
         }
       }}
       onTouchEnd={() => {
+        setDragging(false);
         if (Math.abs(dragX) > 54) {
           triggerHaptic('light');
           onClose();
         } else {
           setDragX(0);
         }
+        startXRef.current = null;
+      }}
+      onTouchCancel={() => {
+        setDragging(false);
+        setDragX(0);
         startXRef.current = null;
       }}
     >

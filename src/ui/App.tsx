@@ -2729,7 +2729,7 @@ function DashboardWorkspace({
 
   const counts = overview?.counts;
   const projects = projectsData?.projects ?? [];
-  const lsConnected = Boolean(overview?.environment.lsConnected);
+  const lsConnected = Boolean(overview?.environment?.lsConnected);
   const mobileDrawerOpenRef = useRef(mobileDrawerOpen);
   mobileDrawerOpenRef.current = mobileDrawerOpen;
 
@@ -3586,12 +3586,17 @@ function DashboardWorkspace({
         </div>
       )}
 
-      {/* Floating Heads-Up In-App Notification Banners */}
-      <InAppBannerStack
-        banners={inAppBanners}
-        onOpenBanner={markNotifReadAndNavigate}
-        onDismissBanner={dismissInAppBanner}
-      />
+      {/* Unified Centered Top Alert & Toast Dock (zero overlap, symmetric viewport bounds) */}
+      {(inAppBanners.length > 0 || toast) && (
+        <div className="v6-top-alert-dock">
+          <InAppBannerStack
+            banners={inAppBanners}
+            onOpenBanner={markNotifReadAndNavigate}
+            onDismissBanner={dismissInAppBanner}
+          />
+          <Toast toast={toast} onClose={onDismissToast} />
+        </div>
+      )}
 
       {/* Notification Center & Quick Controls Modal */}
       {notifModalOpen && (
@@ -3865,8 +3870,6 @@ function DashboardWorkspace({
           </div>
         </Modal>
       )}
-
-      <Toast toast={toast} onClose={onDismissToast} />
     </div>
   );
 }

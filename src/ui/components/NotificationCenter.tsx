@@ -52,6 +52,7 @@ function InAppBannerCard({
   onDismiss: (id: string) => void;
 }) {
   const [paused, setPaused] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({
     x: 0,
     y: 0,
@@ -73,24 +74,24 @@ function InAppBannerCard({
       className={`v6-inapp-banner is-${item.kind} ${paused ? 'is-paused' : ''}`}
       role="status"
       aria-live={item.kind === 'alert' ? 'assertive' : 'polite'}
-      style={{
-        transform:
-          dragOffset.x !== 0 || dragOffset.y !== 0
-            ? `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`
-            : undefined,
-        opacity:
-          dragOffset.x !== 0 || dragOffset.y !== 0
-            ? Math.max(
+      style={
+        dragOffset.x !== 0 || dragOffset.y !== 0 || dragging
+          ? {
+              transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
+              opacity: Math.max(
                 0.28,
                 1 - (Math.abs(dragOffset.x) + Math.abs(dragOffset.y)) / 140,
-              )
-            : undefined,
-      }}
+              ),
+              transition: dragging ? 'none' : undefined,
+            }
+          : undefined
+      }
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       onTouchStart={(e) => {
         if (e.touches.length !== 1) return;
         setPaused(true);
+        setDragging(true);
         touchStartRef.current = {
           x: e.touches[0].clientX,
           y: e.touches[0].clientY,
@@ -106,6 +107,7 @@ function InAppBannerCard({
         const shouldDismiss =
           Math.abs(dragOffset.x) > 58 || dragOffset.y < -36;
         touchStartRef.current = null;
+        setDragging(false);
         if (shouldDismiss) {
           triggerHaptic('light');
           onDismiss(item.id);
@@ -116,6 +118,7 @@ function InAppBannerCard({
       }}
       onTouchCancel={() => {
         touchStartRef.current = null;
+        setDragging(false);
         setDragOffset({ x: 0, y: 0 });
         setPaused(false);
       }}
@@ -131,46 +134,48 @@ function InAppBannerCard({
         style={{ cursor: hasTarget ? 'pointer' : 'default' }}
       >
         <span className={`v6-inapp-icon is-${item.kind}`} aria-hidden="true">
-          <NotifKindIcon kind={item.kind} size={16} />
+          <NotifKindIcon kind={item.kind} size={15} />
         </span>
         <div className="v6-inapp-copy">
-          <div className="v6-inapp-head">
-            <span className={`v6-inapp-kind is-${item.kind}`}>
-              {getKindLabel(item.kind)}
-            </span>
-            <strong className="v6-inapp-title">{item.title}</strong>
-            <span className="v6-inapp-time mono">
-              {formatRelativeTime(item.timestamp)}
-            </span>
+          <div className="v6-inapp-toprow">
+            <div className="v6-inapp-meta-left">
+              <span className={`v6-inapp-kind is-${item.kind}`}>
+                {getKindLabel(item.kind)}
+              </span>
+              <span className="v6-inapp-time mono">
+                {formatRelativeTime(item.timestamp)}
+              </span>
+            </div>
+            <div className="v6-inapp-actions">
+              {hasTarget && (
+                <button
+                  type="button"
+                  className="v6-inapp-go-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    triggerHaptic('light');
+                    onOpen(item);
+                  }}
+                >
+                  <span>열기</span>
+                  <ArrowRight size={11} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="v6-inapp-close-btn"
+                aria-label="배너 닫기"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDismiss(item.id);
+                }}
+              >
+                <X size={13} />
+              </button>
+            </div>
           </div>
+          <strong className="v6-inapp-title">{item.title}</strong>
           <div className="v6-inapp-body">{item.body}</div>
-        </div>
-        <div className="v6-inapp-actions">
-          {hasTarget && (
-            <button
-              type="button"
-              className="v6-inapp-go-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                triggerHaptic('light');
-                onOpen(item);
-              }}
-            >
-              <span>열기</span>
-              <ArrowRight size={11} />
-            </button>
-          )}
-          <button
-            type="button"
-            className="v6-inapp-close-btn"
-            aria-label="배너 닫기"
-            onClick={(e) => {
-              e.stopPropagation();
-              onDismiss(item.id);
-            }}
-          >
-            <X size={13} />
-          </button>
         </div>
       </div>
       <div className="v6-inapp-timer-track" aria-hidden="true">
@@ -497,7 +502,6 @@ export function NotificationCenterModal({
                     <span className={`v6-inapp-kind is-${item.kind}`}>
                       {getKindLabel(item.kind)}
                     </span>
-                    <strong className="v6-notif-feed-title">{item.title}</strong>
                     {!item.read && (
                       <span className="v6-notif-unread-dot" aria-label="읽지 않음" />
                     )}
@@ -505,6 +509,7 @@ export function NotificationCenterModal({
                       {formatRelativeTime(item.timestamp)}
                     </span>
                   </div>
+                  <strong className="v6-notif-feed-title">{item.title}</strong>
                   <div className="v6-notif-feed-msg">{item.body}</div>
                   {(item.conversationId || item.tab) && (
                     <div className="v6-notif-feed-link">
